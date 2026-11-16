@@ -928,6 +928,7 @@ export const en: Record<TranslationKey, string> = {
   "update.status.downloading": "Downloading update {percent}%",
   "update.status.ready": "Update ready, click to restart",
   "update.status.error": "Update error",
+  "update.busy": "Update in progress, please wait",
   "update.restartConfirmTitle": "Restart to Update",
   "update.restartConfirmBody": "Version {version} is ready. Restart now to apply update?",
   "update.notifyFoundTitle": "Update available",

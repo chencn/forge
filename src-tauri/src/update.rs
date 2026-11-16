@@ -374,16 +374,27 @@ pub async fn update_download_cached(
     block(move || write_cache_and_prune(&path, &bytes)).await
 }
 
+/// 同一进程的所有安装入口共享占用，避免并发启动会互相争抢主程序的安装器。
+static INSTALL_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
 /// 从缓存装包，装的是这个句柄自己那一版。
 ///
 /// 版本不另收参数：缓存文件名与验签用的版本号都从 `Update` 上取，两边不可能对不到
 /// 另一版去。Windows 上拉起安装器后当前进程直接退出；macOS 与 Linux 由调用方再请求重启。
+/// 安装失败或请求取消时释放占用，允许重试；已有安装在途时立即拒绝，不排队再装一遍。
+///
+/// # Errors
+///
+/// 返回带稳定错误码的字符串：`UPDATE_BUSY` 表示已有安装；`UPDATE_RID` 表示句柄失效；
+/// `IO` 表示缓存读取失败；验签错误表示缓存不可信；`UPDATE_INSTALL` 表示安装器调用失败。
 #[tauri::command]
 pub async fn update_install_cached(
     webview: tauri::Webview,
     app: AppHandle,
     rid: tauri::ResourceId,
 ) -> Result<(), String> {
+    // 必须在第一次 await 前占用，覆盖资源读取、验签和安装器启动的整个交接过程。
+    let _installation = INSTALL_LOCK.try_lock().map_err(|_| err("UPDATE_BUSY", ""))?;
     let update = webview
         .resources_table()
         .get::<Update>(rid)

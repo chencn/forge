@@ -50,6 +50,8 @@ pub struct Codex {
     /// 握手进度：0 未初始化、1 已发 initialize、2 已开线程、3 已开回合。
     /// 用它挡住乱序与重复的初始化请求。
     phase: u8,
+    /// initialized 通知已发送；临时登录与浏览器配置查询共用同一次握手。
+    initialized: bool,
     /// Browser routing is appended to the effective project developer instructions.
     browser: bool,
     /// 待答复请求：请求 id → (原始 id、方法名、参数)。答复时要按方法名决定回什么结构。
@@ -60,6 +62,8 @@ pub struct Codex {
     model: Option<String>,
     /// 本轮显式供应商，恢复已有线程也必须覆盖旧端点。
     model_provider: Option<String>,
+    /// 内置 OpenAI 供应商端点切换所需的进程内临时登录；消费后立即释放。
+    api_key: Option<String>,
     /// 用户选择的思考强度；为空则沿用 CLI 默认。是否支持由模型列表决定。
     effort: Option<String>,
     permission: super::options::PermissionMode,
@@ -248,11 +252,13 @@ impl Codex {
             recovery_turn: None,
             pending_turn_completions: HashMap::new(),
             phase: 0,
+            initialized: false,
             browser: false,
             pending: HashMap::new(),
             stopped: false,
             model: None,
             model_provider: None,
+            api_key: None,
             effort: None,
             permission: Default::default(),
             service_tier: "default".into(),
@@ -293,6 +299,11 @@ impl Codex {
     /// 指定本轮供应商；None 保留原有调用方的线程行为。
     pub fn with_provider(mut self, provider: Option<String>) -> Self {
         self.model_provider = provider;
+        self
+    }
+    /// 在恢复线程前完成临时 API 登录；启动命令必须启用 ephemeral 凭据存储。
+    pub fn with_api_key(mut self, api_key: Option<String>) -> Self {
+        self.api_key = api_key;
         self
     }
     /// 随首条消息附带的图片路径。
@@ -571,7 +582,10 @@ impl Codex {
             "thread/start"
         };
         let mut actions = Vec::new();
-        if !self.browser { actions.push(Action::Write(json!({"method":"initialized","params":{}}))); }
+        if !self.initialized {
+            actions.push(Action::Write(json!({"method":"initialized","params":{}})));
+            self.initialized = true;
+        }
         actions.push(Action::Write(json!({"id":2,"method":method,"params":params})));
         actions
     }
@@ -1096,14 +1110,28 @@ impl Protocol for Codex {
         }
         let result = message.get("result").ok_or("Codex 响应缺少结果")?;
         if self.stopped && self.phase < 3 { return Ok(vec![]); }
+        if id == 9_000_001 && result["type"] != "apiKey" {
+            return Err("Codex 未确认本轮临时 API 登录，未发送消息".into());
+        }
         match (self.phase, id) {
-            (1, 1) if self.browser => {
+            (1, 1) if self.api_key.is_some() => {
+                self.initialized = true;
                 Ok(vec![
                     Action::Write(json!({"method":"initialized","params":{}})),
-                    Action::Write(json!({"id":9_000_000,"method":"config/read","params":{"cwd":self.cwd,"includeLayers":false}})),
+                    Action::Write(json!({"id":9_000_001,"method":"account/login/start","params":{"type":"apiKey","apiKey":self.api_key.take().unwrap()}})),
                 ])
             }
-            (1, 1) | (1, 9_000_000) => Ok(self.open_thread(
+            (1, 1 | 9_000_001) if self.browser => {
+                // 临时登录已完成初始化时只读取浏览器指令，避免重复 initialized 通知。
+                let mut actions = Vec::new();
+                if !self.initialized {
+                    actions.push(Action::Write(json!({"method":"initialized","params":{}})));
+                    self.initialized = true;
+                }
+                actions.push(Action::Write(json!({"id":9_000_000,"method":"config/read","params":{"cwd":self.cwd,"includeLayers":false}})));
+                Ok(actions)
+            }
+            (1, 1 | 9_000_000 | 9_000_001) => Ok(self.open_thread(
                 result["config"]["developer_instructions"].as_str().unwrap_or(""),
             )),
             (2, 2) => {
@@ -1887,6 +1915,40 @@ mod tests {
                 assert!(protocol.receive(json!({"id":2,"result":{"thread":{"id":"existing-thread"},"modelProvider":"unexpected-provider"}})).is_err());
             }
         }
+    }
+    /// 临时认证只走 CLI 管道，认证成功前不能恢复线程或发送用户消息。
+    #[test]
+    fn builtin_provider_authentication_precedes_resume_and_respects_cancellation() {
+        for browser in [false, true] {
+            // 同一原线程的临时 API 登录不能更换其供应商身份。
+            let mut protocol = Codex::new("root".into(), "hello".into(), Some("native".into()))
+                .with_provider(Some("openai".into())).with_api_key(Some("fixture-key".into())).with_browser(browser);
+            protocol.start().unwrap();
+            // 登录动作不能提前附带用户提示词或产生对外事件。
+            let actions = protocol.receive(json!({"id":1,"result":{}})).unwrap();
+            assert!(actions.iter().all(|action| matches!(action, Action::Write(_))));
+            assert!(actions.iter().any(|action| matches!(action, Action::Write(value)
+                if value["method"] == "account/login/start" && value["params"]["apiKey"] == "fixture-key")));
+            assert!(!actions.iter().any(|action| matches!(action, Action::Write(value)
+                if value["method"] == "thread/resume" || value["method"] == "turn/start")));
+            // 浏览器配置查询必须仍保留在登录之后、恢复之前。
+            let mut resumed = protocol.receive(json!({"id":9_000_001,"result":{"type":"apiKey"}})).unwrap();
+            if browser {
+                assert!(resumed.iter().any(|action| matches!(action, Action::Write(value) if value["method"] == "config/read")));
+                resumed = protocol.receive(json!({"id":9_000_000,"result":{"config":{}}})).unwrap();
+            }
+            assert!(resumed.iter().any(|action| matches!(action, Action::Write(value)
+                if value["method"] == "thread/resume" && value["params"]["threadId"] == "native" && value["params"]["modelProvider"] == "openai")));
+            assert!(!resumed.iter().any(|action| matches!(action, Action::Write(value) if value["method"] == "initialized")));
+        }
+        // 用户停止后到达的登录回包不能恢复线程。
+        let mut stopped = Codex::new("root".into(), "hello".into(), Some("native".into())).with_api_key(Some("fixture-key".into()));
+        stopped.start().unwrap(); stopped.receive(json!({"id":1,"result":{}})).unwrap(); stopped.interrupt();
+        assert!(stopped.receive(json!({"id":9_000_001,"result":{"type":"apiKey"}})).unwrap().is_empty());
+        // 登录错误必须终止握手，不得退回原账号继续发送。
+        let mut failed = Codex::new("root".into(), "hello".into(), Some("native".into())).with_api_key(Some("fixture-key".into()));
+        failed.start().unwrap(); failed.receive(json!({"id":1,"result":{}})).unwrap();
+        assert!(failed.receive(json!({"id":9_000_001,"error":{"message":"denied"}})).is_err());
     }
     #[test]
     fn unexpected_sandbox_or_automatic_reviewer_prevents_turn_start() {

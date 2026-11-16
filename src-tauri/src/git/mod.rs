@@ -488,11 +488,11 @@ pub async fn git_discover(path: String) -> Result<Vec<String>, String> {
 ///
 /// 根目录读取失败时返回操作系统错误文本。
 fn git_discover_impl(path: &str) -> Result<Vec<String>, String> {
-    /// 显式验证根目录，避免把不存在或不可读的工作区报告成没有仓库。
+    // 显式验证根目录，避免把不存在或不可读的工作区报告成没有仓库。
     let _entries = std::fs::read_dir(path).map_err(|error| error.to_string())?;
-    /// 工作区所属仓库优先，保留从仓库子目录打开项目的行为。
+    // 工作区所属仓库优先，保留从仓库子目录打开项目的行为。
     let mut roots = Vec::new();
-    /// 使用与 probe 缓存相同的 Windows 路径归一规则去重。
+    // 使用与 probe 缓存相同的 Windows 路径归一规则去重。
     let mut seen = HashSet::new();
     if let Ok(result) = run_git(Path::new(path), &["rev-parse", "--show-toplevel"]) {
         if result.ok {
@@ -500,7 +500,7 @@ fn git_discover_impl(path: &str) -> Result<Vec<String>, String> {
             seen.insert(probe_cache_key(&roots[0]));
         }
     }
-    /// 不按深度截断，避免漏掉多层分组目录里的仓库。
+    // 不按深度截断，避免漏掉多层分组目录里的仓库。
     let entries = walkdir::WalkDir::new(path).follow_links(false).sort_by_file_name()
         .into_iter().filter_entry(|entry| {
             entry.depth() == 0 || entry.file_type().is_dir() && !matches!(
@@ -515,7 +515,7 @@ fn git_discover_impl(path: &str) -> Result<Vec<String>, String> {
         // Git 校验标记是否有效，空的 .git 目录不能变成可操作的仓库。
         if let Ok(result) = run_git(entry.path(), &["rev-parse", "--show-toplevel"]) {
             if result.ok {
-                /// Git 返回的真实工作树根，兼容 .git 指向外部元数据的情况。
+                // Git 返回的真实工作树根，兼容 .git 指向外部元数据的情况。
                 let root = trim_line(&result.stdout);
                 if seen.insert(probe_cache_key(&root)) {
                     roots.push(root);
@@ -1139,12 +1139,12 @@ fn git_commit_impl(
 ///
 /// 根已失效、Git 探测失败或实际仓库根不同于请求根时返回 `NO_REPO` 或 Git 原始错误。
 fn validate_commit_root(root: &Path) -> Result<(), String> {
-    /// 使用真实 Git 校验 gitfile、子模块和 worktree，避免只检查 `.git` 是否存在。
+    // 使用真实 Git 校验 gitfile、子模块和 worktree，避免只检查 `.git` 是否存在。
     let output = run_git(root, &["rev-parse", "--show-toplevel"])?;
     if !output.ok { return Err(fail(&output)); }
-    /// 标准化文件系统别名，保留 worktree 各自的工作树根身份。
+    // 标准化文件系统别名，保留 worktree 各自的工作树根身份。
     let requested = std::fs::canonicalize(root).map_err(|error| error.to_string())?;
-    /// Git 返回的工作树路径，元数据共用不等于工作树相同。
+    // Git 返回的工作树路径，元数据共用不等于工作树相同。
     let actual = std::fs::canonicalize(trim_line(&output.stdout)).map_err(|error| error.to_string())?;
     if requested != actual { return Err(err("NO_REPO", &root.to_string_lossy())); }
     Ok(())
@@ -3840,16 +3840,16 @@ mod tests {
     /// 真实 Git 只读发现覆盖分组目录、嵌套仓库、gitdir 文件、无效标记与剪枝。
     #[test]
     fn discovery_finds_nested_repositories_and_gitdir_files() {
-        /// 测试产物仅写项目 .tmp，使用唯一目录避免覆盖已有数据。
+        // 测试产物仅写项目 .tmp，使用唯一目录避免覆盖已有数据。
         let base = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap().join(".tmp")
             .join(format!("git-discovery-{}", uuid::Uuid::new_v4()));
-        /// 外层无效 .git 阻止 Git 向上误认项目自身，workspace 本身仍没有 .git。
+        // 外层无效 .git 阻止 Git 向上误认项目自身，workspace 本身仍没有 .git。
         let workspace = base.join("workspace");
         std::fs::create_dir_all(&workspace).unwrap();
         std::fs::write(base.join(".git"), "gitdir: missing\n").unwrap();
         // 不调用 git init：最小空仓库元数据足以验证真实 rev-parse 的发现契约。
         for relative in ["group/api/.git", "group/api/nested/.git", "group/web/.git", "node_modules/ignored/.git", ".hidden/tool/.git", "build/project/.git", "out/project/.git", "metadata"] {
-            /// 待创建的空仓库元数据目录。
+            // 待创建的空仓库元数据目录。
             let metadata = workspace.join(relative);
             std::fs::create_dir_all(metadata.join("objects")).unwrap();
             std::fs::create_dir_all(metadata.join("refs")).unwrap();
@@ -3860,15 +3860,15 @@ mod tests {
         std::fs::write(workspace.join("worktree/.git"), "gitdir: ../metadata\n").unwrap();
         std::fs::create_dir_all(workspace.join("invalid/.git")).unwrap();
         assert!(git_probe_impl(workspace.to_str().unwrap()).repo_root.is_none());
-        /// 公共命令的同步执行体，返回路径必须是真实 Git 认可的仓库根。
+        // 公共命令的同步执行体，返回路径必须是真实 Git 认可的仓库根。
         let roots = super::git_discover_impl(workspace.to_str().unwrap()).unwrap();
-        /// 统一分隔符后比较仓库相对路径，避免平台路径形式影响断言。
+        // 统一分隔符后比较仓库相对路径，避免平台路径形式影响断言。
         let relative: Vec<_> = roots.iter().map(|root| {
             Path::new(root).strip_prefix(&workspace).unwrap().to_string_lossy().replace('\\', "/")
         }).collect();
         assert_eq!(relative, [".hidden/tool", "build/project", "group/api", "group/api/nested", "group/web", "out/project", "worktree"]);
         std::fs::create_dir_all(workspace.join("group/api/src")).unwrap();
-        /// 从仓库内部打开时，仍返回所属仓库，而不是只找子目录。
+        // 从仓库内部打开时，仍返回所属仓库，而不是只找子目录。
         let inside = super::git_discover_impl(workspace.join("group/api/src").to_str().unwrap()).unwrap();
         assert_eq!(inside, vec![roots[2].clone()]);
         assert!(super::validate_commit_root(&workspace.join("group/api")).is_ok());

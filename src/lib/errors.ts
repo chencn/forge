@@ -32,6 +32,8 @@ function humanBytes(raw: string | undefined): string {
  * 代码对不上时退回原文：多半是新旧两端没同时更新，把话说全比猜一句更有用。
  */
 const CODES: Record<string, (parts: string[], t: Translate) => string> = {
+  /** 已有更新流程在途时拒绝重复安装。 */
+  UPDATE_BUSY: (_p, t) => t("update.busy"),
   IO: (p, t) => t("error.io", { path: p[0] ?? "", detail: p[1] ?? "" }),
   SHELL_REG: (p, t) => t("error.shellReg", { detail: p[0] ?? "" }),
   PATH_GONE: (p, t) => t("error.pathGone", { path: p[0] ?? "" }),

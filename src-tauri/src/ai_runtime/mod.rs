@@ -65,6 +65,9 @@ pub struct SendRequest {
     /// Codex 启动和恢复线程时显式传入的供应商 ID。
     #[serde(skip)]
     codex_provider: Option<String>,
+    /// 执行时解析的原线程身份及本轮端点定义；重连复用，不进入 IPC 或落盘。
+    #[serde(skip)]
+    codex_resume_route: Option<routes::CodexResumeRoute>,
     /// 工作区根路径；后端会规范化并校验它确实存在。
     workspace: String,
     /// 用户本轮输入。
@@ -274,6 +277,7 @@ fn spawn_runtime_process(request: &SendRequest, claude_mode: &str, native: Optio
     let refs = args.iter().map(String::as_str).collect::<Vec<_>>();
     let (mut command, version) = ai_cli::runtime_command(request.provider, &refs)?;
     if let Some(route) = &request.route { route.apply(&mut command); }
+    if let Some(route) = &request.codex_resume_route { route.apply(&mut command)?; }
     if let Some(lease) = browser { crate::browser::launch::environment(&mut command,lease); }
     else { command.env_remove("FORGE_BROWSER_ENDPOINT").env_remove("FORGE_BROWSER_TOKEN"); }
     Ok((Process::spawn(command, &request.workspace)?, version))
@@ -299,6 +303,7 @@ fn runtime_protocol(
                 .with_images(if recovering { vec![] } else { request.images.clone() })
                 .with_options(request.model.clone(), request.effort.clone())
                 .with_provider(request.codex_provider.clone())
+                .with_api_key(request.codex_resume_route.as_ref().and_then(|route| route.api_key.clone()))
                 .with_policy(request.permission, service_tier.to_owned())
                 .with_sandbox_policy(codex_policy.clone())
                 .with_command(if recovering { None } else { request.command })
@@ -1943,6 +1948,14 @@ impl Worker {
             Provider::Claude => None,
         };
         let native = self.store.meta.native_id.clone();
+        if request.provider == Provider::Codex {
+            if let Some(native) = native.as_deref() {
+                // 原线程身份固定，URL 与凭据来自本轮选择；查询放在执行时以覆盖排队首次建线程。
+                let route = options::codex_resume_route(&request.workspace, native, request.route.as_ref())?;
+                request.codex_provider = Some(route.provider.clone());
+                request.codex_resume_route = Some(route);
+            }
+        }
         // 专用命令没有 turn/start 的参数契约；不能吞掉设置后假装已经应用。
         if matches!(request.command, Some(commands::CommandIntent::CodexCompact | commands::CommandIntent::CodexReview)) {
             if request.command == Some(commands::CommandIntent::CodexReview) && !request.additional_dirs.is_empty() {
@@ -2474,6 +2487,7 @@ pub async fn ai_runtime_agent_forward(app: AppHandle, session_id: String, worksp
             provider_id: None,
             route: None,
             codex_provider: None,
+            codex_resume_route: None,
             codex_grant: None,
             command: None,
             plan_mode: false,
@@ -3453,6 +3467,7 @@ mod tests {
             provider_id: None,
             route: None,
             codex_provider: None,
+            codex_resume_route: None,
             codex_grant: None,
             command: None,
             plan_mode: false,
@@ -3490,6 +3505,7 @@ mod tests {
             provider_id: None,
             route: None,
             codex_provider: None,
+            codex_resume_route: None,
             codex_grant: None,
             command: None,
             plan_mode: false,

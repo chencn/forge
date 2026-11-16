@@ -906,6 +906,7 @@ export const zhTW: Record<TranslationKey, string> = {
   "update.status.downloading": "下載更新中 {percent}%",
   "update.status.ready": "新版本已就緒，點選重啟",
   "update.status.error": "更新異常",
+  "update.busy": "正在更新，請稍候",
   "update.restartConfirmTitle": "重啟以完成更新",
   "update.restartConfirmBody": "新版本 {version} 已準備就緒。是否立即重啟應用以應用更新？",
   "update.notifyFoundTitle": "發現新版本",

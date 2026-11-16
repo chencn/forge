@@ -1,7 +1,7 @@
-import { useEffect, useState } from "react";
+import { useEffect, useState, useSyncExternalStore } from "react";
 import { AlertCircle, ArrowUpCircle, Loader2, RotateCw } from "lucide-react";
 import { useI18n } from "../i18n";
-import { getUpdateStatus, watchUpdateStatus } from "../lib/updater";
+import { getUpdateStatus, isUpdateFlowBusy, watchUpdateFlowBusy, watchUpdateStatus } from "../lib/updater";
 import type { GlobalUpdateState } from "../lib/updater";
 
 /** 更新状态栏的入参。 */
@@ -29,6 +29,8 @@ export default function UpdateStatusBar({
 }: UpdateStatusBarProps) {
   const { t } = useI18n();
   const [status, setStatus] = useState<GlobalUpdateState>(getUpdateStatus());
+  /** 安装交接期间保持按钮禁用，避免再次打开确认弹窗。 */
+  const busy = useSyncExternalStore(watchUpdateFlowBusy, isUpdateFlowBusy, isUpdateFlowBusy);
 
   useEffect(() => {
     return watchUpdateStatus(setStatus);
@@ -107,11 +109,12 @@ export default function UpdateStatusBar({
       <button
         type="button"
         className="status-update is-ready"
+        disabled={busy}
         onClick={() => onRequestRestart(versionText)}
-        title={t("update.status.ready")}
+        title={t(busy ? "update.busy" : "update.status.ready")}
       >
         <RotateCw size={12} />
-        <span>{t("update.status.ready")}</span>
+        <span>{t(busy ? "update.busy" : "update.status.ready")}</span>
       </button>
     );
   }

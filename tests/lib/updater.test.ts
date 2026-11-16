@@ -4,6 +4,7 @@ import { check } from "@tauri-apps/plugin-updater";
 import {
   getUpdateStatus,
   installReadyUpdate,
+  isUpdateFlowBusy,
   runAutoUpdateFlow,
   setUpdateStatus,
   startAutoUpdateChecks,
@@ -42,6 +43,8 @@ const h = vi.hoisted(() => ({
   current: { value: "0.1.0" },
   /** 弹窗的回答；true=立即安装。 */
   promptAnswer: { value: true },
+  /** 安装边界可挂起或失败，用于验证重入及失败后的重试。 */
+  installation: { wait: null as Promise<void> | null, error: null as Error | null },
   calls: { check: 0, download: 0, install: 0, close: 0, cacheRemove: 0 },
   /** 流程发出来的通知，按顺序。 */
   notifies: [] as { level: string; title: string; content: string }[],
@@ -149,6 +152,8 @@ vi.mock("@tauri-apps/api/core", () => {
             throw new Error(`IO\u0001updates/${version}.bin\u0001entity not found`);
           }
           h.calls.install += 1;
+          await h.installation.wait;
+          if (h.installation.error) throw h.installation.error;
           return null;
         }
         case "update_cache_remove":
@@ -191,6 +196,8 @@ beforeEach(() => {
   h.nextRid.value = 10;
   h.current.value = "0.1.0";
   h.promptAnswer.value = true;
+  h.installation.wait = null;
+  h.installation.error = null;
   h.calls = { check: 0, download: 0, install: 0, close: 0, cacheRemove: 0 };
   h.notifies = [];
   setUpdateStatus({ phase: "idle", version: null, downloadProgress: null, error: null });
@@ -408,6 +415,69 @@ describe("每小时自动检查", () => {
     await vi.advanceTimersByTimeAsync(HOUR);
     expect(h.calls.check).toBe(2);
     expect(h.calls.download).toBe(1);
+  });
+});
+
+describe("安装互斥", () => {
+  it("安装未返回时拒绝第二次手动安装，只派发一次安装 IPC", async () => {
+    h.checkResult.current = { version: "0.2.0" };
+    h.cache.version = "0.2.0";
+    /** 安装完成前保持第一次请求在途。 */
+    let finish!: () => void;
+    h.installation.wait = new Promise<void>((resolve) => { finish = resolve; });
+    /** 首次安装在第二次请求结束前不能释放占用。 */
+    const first = installReadyUpdate("0.2.0");
+    try {
+      await vi.waitFor(() => expect(h.calls.install).toBe(1));
+      expect(isUpdateFlowBusy()).toBe(true);
+      await expect(installReadyUpdate("0.2.0")).rejects.toThrow("UPDATE_BUSY");
+      expect(h.calls.install).toBe(1);
+      expect(isUpdateFlowBusy()).toBe(true);
+      /** 手动安装期间自动流程也不能重新检查或派发安装。 */
+      const checks = h.calls.check;
+      await runAutoUpdateFlow(PREFS(true, true), makeHooks());
+      expect(h.calls.check).toBe(checks);
+      expect(h.calls.install).toBe(1);
+    } finally {
+      finish();
+      await first;
+    }
+    expect(isUpdateFlowBusy()).toBe(false);
+  });
+
+  it("安装失败释放占用，保留缓存并允许再次安装", async () => {
+    h.checkResult.current = { version: "0.2.0" };
+    h.cache.version = "0.2.0";
+    h.installation.error = new Error("installer launch failed");
+    await expect(installReadyUpdate("0.2.0")).rejects.toThrow("installer launch failed");
+    expect(isUpdateFlowBusy()).toBe(false);
+    expect(h.cache.version).toBe("0.2.0");
+
+    h.installation.error = null;
+    await installReadyUpdate("0.2.0");
+    expect(h.calls.install).toBe(2);
+    expect(h.calls.download).toBe(0);
+  });
+
+  it("自动更新等待安装确认时，手动入口不能越过互斥", async () => {
+    h.checkResult.current = { version: "0.2.0" };
+    /** 自动流程的确认保持在途，直到验证手动请求被拒绝。 */
+    let answer!: (now: boolean) => void;
+    /** 自动流程只挂起用户确认这一条边界。 */
+    const hooks = makeHooks();
+    hooks.onPromptInstall = () => new Promise<boolean>((resolve) => { answer = resolve; });
+    /** 自动流程占用必须持续到确认结束。 */
+    const automatic = runAutoUpdateFlow(PREFS(true, true), hooks);
+    try {
+      await vi.waitFor(() => expect(answer).toBeTypeOf("function"));
+      await expect(installReadyUpdate("0.2.0")).rejects.toThrow("UPDATE_BUSY");
+      expect(h.calls.install).toBe(0);
+      expect(isUpdateFlowBusy()).toBe(true);
+    } finally {
+      answer(false);
+      await automatic;
+    }
+    expect(isUpdateFlowBusy()).toBe(false);
   });
 });
 

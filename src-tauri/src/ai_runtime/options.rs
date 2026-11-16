@@ -671,6 +671,39 @@ pub(super) fn codex_project_config_for_route(cwd: &str, route: Option<&super::ro
     let result = response(&mut process, 2, deadline, "读取 Codex 项目配置")?;
     Ok(project_config_fields(&result))
 }
+
+/// 只读原线程身份与本轮有效供应商，构建启动时的端点映射。
+///
+/// 在线程真正执行时查询，排队首轮尚未绑定的线程也能使用最终身份。
+///
+/// # Errors
+///
+/// CLI 握手、线程读取、配置读取失败或响应身份不匹配时返回错误；不发送用户消息。
+pub(super) fn codex_resume_route(cwd: &str, native: &str, route: Option<&super::routes::Route>) -> Result<super::routes::CodexResumeRoute, String> {
+    // 与本轮启动一致的配置来源，显式供应商继续使用入队快照。
+    let (mut command, _) = ai_cli::runtime_command(Provider::Codex, &["app-server"])?;
+    if let Some(route) = route { route.apply(&mut command); }
+    // 捕获该进程的环境覆盖，内置供应商临时登录使用同一份凭据。
+    let environment = command.get_envs().map(|(key, value)| (key.to_owned(), value.map(std::ffi::OsStr::to_os_string))).collect();
+    // 短生命周期查询进程不会恢复线程或取得其写锁。
+    let mut process = Process::spawn(command, cwd)?;
+    // 配置查询与原线程查询共用同一截止时间。
+    let deadline = Instant::now() + Duration::from_secs(15);
+    process.write(&json!({"id":1,"method":"initialize","params":{"clientInfo":{"name":"forge","version":env!("CARGO_PKG_VERSION")},"capabilities":{"experimentalApi":false}}}))?;
+    response(&mut process, 1, deadline, "初始化 Codex 供应商查询")?;
+    process.write(&json!({"method":"initialized","params":{}}))?;
+    process.write(&json!({"id":2,"method":"thread/read","params":{"threadId":native,"includeTurns":false}}))?;
+    // 原生接口提供线程绑定标识，不依赖历史文件路径或报错文案。
+    let thread = response(&mut process, 2, deadline, "读取 Codex 原线程供应商")?;
+    if thread["thread"]["id"].as_str() != Some(native) { return Err("Codex 原线程身份不匹配，未发送消息".into()); }
+    // 缺失身份必须明确失败，不能退回 forge_session 再触发错误路由。
+    let provider = thread["thread"]["modelProvider"].as_str().ok_or("Codex 原线程缺少供应商标识，未发送消息")?;
+    process.write(&json!({"id":3,"method":"config/read","params":{"cwd":cwd,"includeLayers":false}}))?;
+    // 完整供应商定义只在后端内存中参与映射，不返回前端。
+    let config = response(&mut process, 3, deadline, "读取 Codex 本轮供应商配置")?;
+    super::routes::CodexResumeRoute::new(provider, &config["config"], &environment)
+}
+
 /// 从 `config/read` 响应投影出项目配置字段；官方组合映射成快捷权限名。
 fn project_config_fields(result: &Value) -> Value {
     let config = &result["config"];

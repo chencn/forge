@@ -168,17 +168,29 @@ export async function removeCache(version: string): Promise<void> {
 /**
  * 装上某一版：句柄不在手上先检查一次拿句柄，包不在缓存里就先下。
  * Windows 由安装器接管重启，其余平台由调用方接着请求 relaunch。
+ *
+ * @param version - 已就绪的目标版本
+ * @param options - 可选的更新代理配置
+ * @returns 安装完成；Windows 成功拉起安装器后进程直接退出
+ * @throws 更新流程已被占用、目标版本不可用或安装失败时 reject
  */
 export async function installReadyUpdate(
   version: string,
   options?: { proxyUrl?: string }
 ): Promise<void> {
-  const update = readyUpdates.get(version) ?? (await checkForUpdate(options))?.update;
-  if (!update || update.version !== version) {
-    throw new Error(codedError("UPDATE_GONE", version));
+  // 先同步占用，防止弹窗关闭到安装器接管之间再次确认安装。
+  if (!beginUpdateFlow()) throw new Error(codedError("UPDATE_BUSY"));
+  try {
+    /** 本次安装的元数据；句柄不存在时重新检查目标版本。 */
+    const update = readyUpdates.get(version) ?? (await checkForUpdate(options))?.update;
+    if (!update || update.version !== version) {
+      throw new Error(codedError("UPDATE_GONE", version));
+    }
+    await ensureCached(update);
+    await installFromCache(update);
+  } finally {
+    endUpdateFlow();
   }
-  await ensureCached(update);
-  await installFromCache(update);
 }
 
 /** 重启应用，让装好的新版本生效。 */

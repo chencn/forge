@@ -926,6 +926,7 @@ export const zh = {
   "update.status.downloading": "下载更新中 {percent}%",
   "update.status.ready": "新版本已就绪，点击重启",
   "update.status.error": "更新异常",
+  "update.busy": "正在更新，请稍候",
   "update.restartConfirmTitle": "重启以完成更新",
   "update.restartConfirmBody": "新版本 {version} 已准备就绪。是否立即重启应用以应用更新？",
   "update.notifyFoundTitle": "发现新版本",
