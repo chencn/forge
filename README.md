@@ -55,15 +55,21 @@ go tool mygo build -upload                           # 构建并传到 GitHub �
 **更新签名沿用原有那把密钥，没有另起一套。** 公钥钉在 `tauri.conf.json` 的 `plugins.updater.pubkey`（minisign 文本），私钥是 rsign 加密格式，备份在 `D:\app\备份\软件打包公钥私钥\forge\forge.key`（空密码），另有 `.tmp/forge-updater/` 一份。mygo 要的是裸 Ed25519，所以用 `tools/keyconv` 换编码，密钥本体不变：
 
 ```bash
-go run ./tools/keyconv -in "D:\app\备份\软件打包公钥私钥\forge\forge.key" -out %USERPROFILE%\forge-update-keys
+go run ./tools/keyconv -in .tmp/forge-updater/forge.key -out %USERPROFILE%\forge-update-keys -pub .tmp/forge-updater/forge.key.pub
 ```
 
-工具会打印 keynum 与公钥；keynum 必须与旧公钥文件里的 `A408F31758A200A0` 一致，公钥是 `8itcFe53zlZhlCQ0snrqeZB0evNmJESeI2BTy8wRW9g=`（已写进 `mygo.json` 的 `updates.publicKey`）。输出 `mygo-update.key`（base64 的 64 字节私钥）与 `mygo-update.pub`。
+工具会先核对公钥与私钥配套（不配套直接报错、不写文件），再打印密钥 id 与公钥；密钥 id 为 `A408F31758A200A0`，公钥为 `8itcFe53zlZhlCQ0snrqeZB0evNmJESeI2BTy8wRW9g=`（已写进 `mygo.json` 的 `updates.publicKey`）。输出 `mygo-update.key`（base64 的 64 字节私钥）与 `mygo-update.pub`。
 
-**私钥必须备份、绝不能入库**（`.gitignore` 已挡）。丢了它，已安装的用户再也收不到更新；泄露了，别人可以给你所有用户推代码。CI 里放 `MYGO_UPDATER_PRIVATE_KEY`，内容是转换后的 `mygo-update.key`（不是 1.x 的 `forge.key` 原文）：
+**私钥必须备份、绝不能入库**（`.gitignore` 已挡两项：`mygo-update.*` 与 `.tmp/`）。丢了它，已安装的用户再也收不到更新；泄露了，别人可以给你所有用户推代码。CI 里放两个 secret：
+
+| secret | 内容 | 用途 |
+| --- | --- | --- |
+| `MYGO_UPDATER_PRIVATE_KEY` | 转换后的 `mygo-update.key` | 新客户端校验的裸 Ed25519 签名 |
+| `TAURI_SIGNING_PRIVATE_KEY` | 原样的 `forge.key`（整份 base64） | 给安装包做 minisign 签名，老客户端校验 |
 
 ```bash
 gh secret set MYGO_UPDATER_PRIVATE_KEY < %USERPROFILE%\forge-update-keys\mygo-update.key
+gh secret set TAURI_SIGNING_PRIVATE_KEY --body "$(cat .tmp/forge-updater/forge.key)"
 ```
 
 发版就是打 tag：
@@ -72,13 +78,20 @@ gh secret set MYGO_UPDATER_PRIVATE_KEY < %USERPROFILE%\forge-update-keys\mygo-up
 git tag v2.0.0 && git push origin v2.0.0
 ```
 
-workflow 建好草稿 release，三平台构建上传，你审核后手动点发布，用户端才会看到更新。
+workflow 建好草稿 release，三平台构建上传，Windows 那一路再用 `tools/updatesign` 给安装包做 minisign 签名、生成 `latest.json` 一并上传；你审核后手动点发布，用户端才会看到更新。
 
-### 1.x 的自动升级
+### 老客户端的自动升级
 
-密钥相同不等于老客户端能自动升上来：1.x 的 updater 只认 `releases/latest/download/latest.json` 里 tauri 格式的条目和 minisign 签名（BLAKE2b 预哈希 + trusted comment），mygo 产出的是 `update-<platform>.json` 加裸 Ed25519 签名（对 SHA-256 摘要签），两边文件名与签名算法都不同。
+同一把密钥不等于老客户端能验证新签名：老 updater 只读 `releases/latest/download/latest.json`，验的是安装包的 minisign 签名（BLAKE2b-512 预哈希 + trusted comment），而新客户端读 `update-<platform>.json`，验的是 tar.gz 的 SHA-256 摘要上的裸 Ed25519 签名。两者签名算法与文件名都不同，所以同一个 release 要同时挂两套资产。
 
-要让 1.x 用户无感升级到 2.0，发版时得额外产一条桥接资产：把 NSIS 安装器用旧 `forge.key` 做 minisign 签名，拼一份 tauri 结构的 `latest.json`（`windows-x86_64-nsis` 条目）传到同一个 release。这一步还没写进 workflow，需要时再加。
+`tools/updatesign` 负责桥接资产：用 `forge.key` 给 `forge-setup-<版本>-amd64.exe` 签出 `ED` 算法、带 `timestamp/file/version` trusted comment 的四行 minisign 签名，签名前先自验，再拼出 `windows-x86_64` 与 `windows-x86_64-nsis` 两个条目的 `latest.json`。这一步已写进 `.github/workflows/release.yml`，人工只需在 GitHub 上把草稿 release 发布出去。
+
+```bash
+go run ./tools/updatesign -key .tmp/forge-updater/forge.key -pub .tmp/forge-updater/forge.key.pub \
+  -file dist/windows-amd64/forge-setup-2.0.0-amd64.exe -version 2.0.0 \
+  -url https://github.com/chencn/forge/releases/download/v2.0.0/forge-setup-2.0.0-amd64.exe \
+  -latest dist/windows-amd64/latest.json -out dist/windows-amd64/setup.sig
+```
 
 ## 工程结构
 

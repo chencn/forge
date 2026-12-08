@@ -52,8 +52,10 @@ main.go                 入口：单实例、窗口、菜单、托盘装配
 internal/app/           应用层：窗口与界面（view、tabs、toolbar、status、menu、tray、window、actions）
 internal/document/      文档模型：Doc 与读取（document）、编码探测（encoding）、保存（save）
 internal/settings/      设置：全局设置读取（settings）、编辑器偏好（editor）
-resources/              图标与打包资源
-tools/keyconv/          更新密钥格式转换工具
+resources/              图标与打包资源；nsis/forge.nsh 是安装器钩子
+tools/internal/minikey/ minisign 私钥解密与签名、验签
+tools/keyconv/          更新密钥从 minisign 格式换成裸 Ed25519
+tools/updatesign/       安装包 minisign 签名与更新清单生成
 ```
 
 依赖方向只能自上而下：`main → internal/app → internal/{document,settings}`。`internal/app` 之外不引用界面，领域包之间互不依赖，需要回调时由应用层注入函数值。
@@ -73,3 +75,19 @@ go tool mygo build -platform windows/amd64   # 打包：exe + 安装器 + 增量
 ```
 
 打包产物在 `dist/`，已 gitignore。发版走 tag：`git tag v2.0.x && git push origin v2.0.x`。
+
+## 更新密钥
+
+更新密钥只能沿用仓库已有那一把，**禁止 `mygo keygen` 或 `minisign -G` 生成新密钥**：公钥已钉在 `mygo.json` 的 `updates.publicKey` 与已发布客户端的配置里，换钥等于让所有已安装用户再也收不到更新。私钥是 minisign 的 rsign 加密格式（空密码），只放本机受限目录与 CI secret，`.gitignore` 已挡 `mygo-update.*` 与 `.tmp/`。
+
+同一把钥匙对应两种签名，发布时都要有：
+
+```powershell
+go run ./tools/keyconv -in .tmp/forge-updater/forge.key -out $env:USERPROFILE\forge-update-keys -pub .tmp/forge-updater/forge.key.pub
+go run ./tools/updatesign -key .tmp/forge-updater/forge.key -pub .tmp/forge-updater/forge.key.pub `
+  -file dist/windows-amd64/forge-setup-2.0.0-amd64.exe -version 2.0.0 `
+  -url https://github.com/chencn/forge/releases/download/v2.0.0/forge-setup-2.0.0-amd64.exe `
+  -latest dist/windows-amd64/latest.json -out dist/windows-amd64/setup.sig
+```
+
+`keyconv` 产出的裸 Ed25519 密钥给 `update-<platform>.json` 用（签名对象是归档的 SHA-256 摘要）；`updatesign` 产出 minisign 签名与 `latest.json`，给只认 minisign 的老客户端用（签名对象是安装包的 BLAKE2b-512 预哈希）。两者都必须指向同一个安装包与同一个版本号，验签失败就等于发了一个没人能升的版本。

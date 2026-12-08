@@ -9,17 +9,16 @@
 go.work
 go.work.sum
 
+# 本地临时文件：更新密钥备份、外部参照代码、调试输出
+.tmp/
+
+# 更新签名密钥：绝不入库，只放密码管理器与 CI secrets
+mygo-update.key
+mygo-update.pub
+
 # 环境变量
 .env
 .env.*
-
-# 更新签名私钥：绝不入库，只放密码管理器与 CI secrets
-mygo-update.key
-mygo-update.pub
-.tmp/
-
-# 运行调试输出
-run-stderr.txt
 
 # 编辑器与系统
 .idea/

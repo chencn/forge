@@ -45,3 +45,23 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           MYGO_UPDATER_PRIVATE_KEY: ${{ secrets.MYGO_UPDATER_PRIVATE_KEY }}
         run: go tool mygo build -platform "${{ matrix.platform }}" -upload
+      # 老客户端只认 latest.json 里的 minisign 签名，用同一把私钥再签一次安装包。
+      - name: Publish the updater manifest
+        if: matrix.name == 'Windows'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SIGNING_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+        run: |
+          version="${GITHUB_REF_NAME#v}"
+          setup="dist/windows-amd64/forge-setup-${version}-amd64.exe"
+          printf '%s' "$SIGNING_KEY" > "$RUNNER_TEMP/forge.key"
+          go run ./tools/updatesign \
+            -key "$RUNNER_TEMP/forge.key" \
+            -file "$setup" \
+            -version "$version" \
+            -url "https://github.com/$GITHUB_REPOSITORY/releases/download/$GITHUB_REF_NAME/$(basename "$setup")" \
+            -latest dist/windows-amd64/latest.json \
+            -out dist/windows-amd64/setup.sig
+          gh release upload "$GITHUB_REF_NAME" \
+            dist/windows-amd64/latest.json dist/windows-amd64/setup.sig \
+            --repo "$GITHUB_REPOSITORY" --clobber

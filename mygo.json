@@ -22,5 +22,8 @@
     "publicKey": "8itcFe53zlZhlCQ0snrqeZB0evNmJESeI2BTy8wRW9g=",
     "github": "chencn/forge",
     "deltas": 3
+  },
+  "windows": {
+    "installerInclude": "resources/nsis/forge.nsh"
   }
 }
