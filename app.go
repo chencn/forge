@@ -24,11 +24,15 @@ type app struct {
 	wrap *ui.Signal[bool]
 	// title 记录最近一次设置的窗口标题，避免每帧重复调用 SetTitle。
 	title string
+	// desktop 是托盘与窗口驻留的桌面壳。
+	desktop *desktop
 }
 
 // newApp 建立空的应用状态。
 func newApp() *app {
-	return &app{active: ui.NewSignal(0), wrap: ui.NewSignal(false)}
+	a := &app{active: ui.NewSignal(0), wrap: ui.NewSignal(false)}
+	a.desktop = &desktop{app: a}
+	return a
 }
 
 var (

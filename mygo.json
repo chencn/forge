@@ -3,6 +3,24 @@
   "slug": "forge",
   "identifier": "app.forge.desktop",
   "version": "2.0.0",
+  "copyright": "© 2026 Forge",
   "main": ".",
-  "icon": "resources/icon.png"
+  "icon": "resources/icon.png",
+  "fileAssociations": [
+    {
+      "ext": [
+        "txt", "md", "log",
+        "go", "js", "ts", "tsx", "jsx",
+        "rs", "java", "kt", "py", "rb", "php", "cs", "c", "h", "cpp", "hpp",
+        "json", "yml", "yaml", "toml", "xml", "sql", "sh", "css", "html"
+      ],
+      "name": "文本与代码文件",
+      "mimeType": "text/plain"
+    }
+  ],
+  "updates": {
+    "publicKey": "PiVjR2IhAcyfXyqzAYoldE+PVVX9ZiIpqStQpSWvBFY=",
+    "github": "chencn/forge",
+    "deltas": 3
+  }
 }

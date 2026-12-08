@@ -13,6 +13,10 @@ go.work.sum
 .env
 .env.*
 
+# 更新签名私钥：绝不入库，只放密码管理器与 CI secrets
+mygo-update.key
+mygo-update.pub
+
 # 编辑器与系统
 .idea/
 .vscode/*

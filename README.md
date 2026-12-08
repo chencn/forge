@@ -30,29 +30,63 @@ go test ./...                # 编码、保存、差异基线的单元测试
 go vet ./...                 # 静态检查
 ```
 
-打包安装包（mygo CLI 负责把 Go 程序变成 .exe / .dmg / .deb）：
+打包安装包（mygo CLI 已固定在 `go.mod` 的 tool 指令里）：
 
 ```bash
-go run github.com/egoist/mygo/cmd/mygo@v1.0.0-beta.6 build
+go tool mygo build                                   # 当前平台
+go tool mygo build -platform "windows/amd64,windows/arm64"   # 指定目标
+go tool mygo build -upload                           # 构建并传到 GitHub 草稿 release
 ```
+
+## 桌面基础设施
+
+已经接好的东西：
+
+- **单实例**：第二个进程拿不到锁就把参数转给已运行的实例，然后退出；已运行实例打开这些文件并前置窗口。
+- **托盘驻留**：关闭窗口只是收进通知区（`desktop.go` 拦下关闭事件并 `Hide`），托盘左键叫回窗口，菜单有「显示 Forge / 检查更新… / 退出 Forge」。真正退出只走托盘菜单或 `文件 → 退出`。
+- **窗口记忆**：大小、位置、是否最大化存在 `%APPDATA%\Forge\window.json`，拖动/缩放后 500ms 去抖写盘，启动时还原；最大化状态记默认尺寸，避免下次还原成一个屏幕大小的窗口。
+- **应用图标与文件关联**：`resources/icon.png`（512×512，打包用）、`resources/tray.png`（32×32，托盘用）、`resources/icon.ico`（Windows）；`mygo.json` 的 `fileAssociations` 把常见文本/代码扩展名登记给 Forge，双击即可打开。
+- **自动更新**：`mygo.json` 的 `updates` 指到 `chencn/forge` 的 release；app 用 `plugins/updater`，后台检查、Sparkle 式更新窗口、签名校验都在。菜单「帮助 → 检查更新…」可手动触发。
+- **CI**：`.github/workflows/ci.yml` 跑 vet / test / build；`.github/workflows/release.yml` 在推 `v*` tag 时三平台并行构建，上传到同一个草稿 release（Windows 安装包在 Ubuntu runner 上用 NSIS 打）。
+
+### 发布与密钥
+
+更新签名密钥已生成在本机 `%USERPROFILE%\forge-update-keys\`：`mygo-update.key`（私钥）、`mygo-update.pub`（公钥，已写进 `mygo.json`）。
+
+**私钥必须备份、绝不能入库**（`.gitignore` 已挡）。丢了它，已安装的用户再也收不到更新；泄露了，别人可以给你所有用户推代码。CI 里放在仓库 secret `MYGO_UPDATER_PRIVATE_KEY`：
+
+```bash
+gh secret set MYGO_UPDATER_PRIVATE_KEY < ~/forge-update-keys/mygo-update.key
+```
+
+发版就是打 tag：
+
+```bash
+git tag v2.0.0 && git push origin v2.0.0
+```
+
+workflow 建好草稿 release，三平台构建上传，你审核后手动点发布，用户端才会看到更新。
 
 ## 工程结构
 
 | 文件 | 内容 |
 | --- | --- |
-| `main.go` | 入口：窗口、原生菜单、命令行参数与文件关联打开 |
+| `main.go` | 入口：单实例、窗口与几何还原、原生菜单、命令行/文件关联打开 |
 | `app.go` | 界面与动作：标签条、工具栏、编辑器面板、状态栏，以及打开/保存/关闭 |
 | `doc.go` | 文档模型：缓冲区、编码探测与写回、差异基线、标题与未保存状态 |
-| `doc_test.go` | 编码往返、保存清除脏标记、另存为改路径的单元测试 |
-| `mygo.json` | MyGo 工程配置：应用名、标识符、版本号 2.0.0 |
+| `desktop.go` | 桌面壳：托盘与菜单、关闭收进托盘、退出 |
+| `state.go` | 窗口几何的读写与默认值 |
+| `doc_test.go` / `state_test.go` | 编码、保存、窗口几何回退的单元测试 |
+| `mygo.json` | 应用名、标识、版本 2.0.0、图标、文件关联、更新源 |
+| `resources/` | 应用图标与托盘图标 |
 
 ## 没做的
 
 - 界面文案写死中文，还没接 `mygo` 的 i18n 与中英切换。
 - 编辑器是 Zed 风格键位，IDEA / Eclipse 快捷键方案要用 `editor.Bindings` 整表覆盖。
 - 没有 `Ctrl+Tab` 切标签、8 MiB 单文件保护、外部改动自动重载（等接 `plugins/watch`）。
-- 应用图标（`resources/icon.png`）、代码签名、自动更新（`mygo.json` 的 `updates`）还没配。
-- 文件关联还没在 `mygo.json` 的 `fileAssociations` 里声明，目前只认命令行参数。
+- macOS 未签名/未公证（首次打开要右键「打开」绕过 Gatekeeper），Windows 未做代码签名（SmartScreen 会提示）；两者的 CI 签名步骤还没加。
+- 应用图标是 v1 留下的 512×512，建议换成 1024×1024 的成品图。
 
 ## 参考
 
