@@ -42,3 +42,8 @@ Thumbs.db
 # TypeScript 缓存
 *.tsbuildinfo
 .alma-snapshots
+
+# Go 原生版（MyGo）构建产物与临时输出
+native/*.exe
+native/run-stdout.txt
+native/run-stderr.txt

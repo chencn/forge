@@ -15,6 +15,8 @@
     "check:ts": "npm run check:motion && tsc --noEmit",
     "test:rs": "node scripts/run-rust.mjs test --lib",
     "check:rs": "node scripts/run-rust.mjs check",
+    "native:run": "cd native && go run .",
+    "native:test": "cd native && go test ./...",
     "browser:prepare": "node scripts/prepare-browser.mjs",
     "test:browser": "node scripts/test-browser.mjs",
     "browser:dev": "node scripts/prepare-browser.mjs --vite",
