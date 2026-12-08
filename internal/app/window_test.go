@@ -1,4 +1,4 @@
-package desktopapp
+package app
 
 import (
 	"bytes"
@@ -30,7 +30,7 @@ func TestFrameRoundTrip(t *testing.T) {
 	}
 	for _, key := range []string{"prev_x", "prev_y", "decorated"} {
 		if !bytes.Contains(raw, []byte(`"`+key+`"`)) {
-			t.Fatalf("旧字段 %q 被覆盖掉了：%s", key, raw)
+			t.Fatalf("原有字段 %q 被覆盖掉了：%s", key, raw)
 		}
 	}
 }

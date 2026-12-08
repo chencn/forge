@@ -1,8 +1,4 @@
-// Package desktopapp 是桌面壳：托盘、窗口几何持久化、关闭与退出。
-//
-// 窗口几何存在 `.window-state.json`（`%APPDATA%\app.forge.desktop`）的 `main`
-// 对象里；写入时只改已知字段，文件中的其它键原样保留，不被本程序清掉。
-package desktopapp
+package app
 
 import (
 	"encoding/json"
@@ -54,7 +50,7 @@ func statePath() string {
 // LoadFrame 读取上次退出时的窗口几何。
 //
 // 文件缺失、读不动、JSON 坏了或尺寸小于最小值都退回 [DefaultFrame]；
-// 小于最小值时说明状态文件被写坏，按默认走比还原成一个 10×10 的窗口好。
+// 小于最小值说明状态文件被写坏，按默认走比还原成一个 10×10 的窗口好。
 func LoadFrame() Frame {
 	return loadFrameFrom(statePath())
 }

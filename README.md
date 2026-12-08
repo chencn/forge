@@ -83,16 +83,15 @@ workflow 建好草稿 release，三平台构建上传，你审核后手动点发
 ## 工程结构
 
 ```
-main.go                 入口：单实例、窗口、菜单装配
-app/                    应用层：页签、编辑器、状态栏、打开/保存/关闭
-internal/desktopapp/    桌面壳：托盘、窗口几何、关闭与退出
-internal/document/      文档模型：缓冲区、编码探测与写回
-internal/settings/      读 1.x 的 settings.json
+main.go                 入口：单实例、窗口、菜单、托盘装配
+internal/app/           应用层：窗口与界面（view、tabs、toolbar、status、menu、tray、window、actions）
+internal/document/      文档模型：Doc 与读取、编码探测、保存
+internal/settings/      设置：全局设置读取、编辑器偏好
 tools/keyconv/          1.x 更新私钥换成 mygo 格式
 resources/              图标
 ```
 
-依赖方向自上而下：`main → app → internal/*`，`internal` 之间不反向依赖应用层。
+依赖方向自上而下：`main → internal/app → internal/{document,settings}`，领域包之间互不依赖，也不反向依赖应用层。
 
 ## 没做的
 

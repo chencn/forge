@@ -16,8 +16,7 @@ import (
 	"github.com/egoist/mygo/plugins/updater"
 	"github.com/egoist/mygo/ui"
 
-	"github.com/chencn/forge/app"
-	"github.com/chencn/forge/internal/desktopapp"
+	"github.com/chencn/forge/internal/app"
 )
 
 // appIcon 是窗口与托盘共用的应用图标，任务栏和通知区看到的是同一张图。
@@ -43,15 +42,15 @@ func main() {
 		a.Show()
 	})
 	mygo.App.WhenReady(func() {
-		frame := desktopapp.LoadFrame()
+		frame := app.LoadFrame()
 		a.Window = mygo.NewWindow(mygo.WindowOptions{
 			Title:     "Forge",
 			Width:     frame.Width,
 			Height:    frame.Height,
 			X:         frame.X,
 			Y:         frame.Y,
-			MinWidth:  desktopapp.MinWidth,
-			MinHeight: desktopapp.MinHeight,
+			MinWidth:  app.MinWidth,
+			MinHeight: app.MinHeight,
 			Content:   ui.View(a.View),
 		})
 		if frame.Maximized {
@@ -59,7 +58,7 @@ func main() {
 		}
 		a.AttachWindow(a.Window)
 		a.InstallMenu()
-		a.Shell().Setup(appIcon)
+		a.Tray().Setup(appIcon)
 		a.OpenArgs(os.Args[1:])
 	})
 	if err := mygo.App.Run(); err != nil {

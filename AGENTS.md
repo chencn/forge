@@ -48,16 +48,28 @@ func (m *Manager) DownloadAndVerify(ctx context.Context, asset ReleaseAsset, pro
 ## 工程结构
 
 ```
-main.go                 入口：单实例、窗口、菜单装配
-app/                    应用层：界面与动作（标签条、编辑器、状态栏、对话框）
-internal/desktopapp/    桌面壳：托盘、窗口几何、关闭与退出
-internal/document/      文档模型：缓冲区、编码、保存
-internal/settings/      设置：读取 1.x 的 settings.json
+main.go                 入口：单实例、窗口、菜单、托盘装配
+internal/app/           应用层：窗口与界面（view、tabs、toolbar、status、menu、tray、window、actions）
+internal/document/      文档模型：Doc 与读取（document）、编码探测（encoding）、保存（save）
+internal/settings/      设置：全局设置读取（settings）、编辑器偏好（editor）
 resources/              图标与打包资源
+tools/keyconv/          更新密钥格式转换工具
 ```
 
-依赖方向只能自上而下：`main → app → internal/*`。`internal` 之间互不依赖应用层，需要回调时由上层注入函数值。
+依赖方向只能自上而下：`main → internal/app → internal/{document,settings}`。`internal/app` 之外不引用界面，领域包之间互不依赖，需要回调时由应用层注入函数值。
 
-- 新功能落 `internal/<模块名>/`，一个包只负责一类职责；跨包共享的类型放使用方，不建大而全的 `common`。
+- 新功能落 `internal/<模块名>/`，一个包只负责一类职责；包内按子职责拆文件（`window.go`、`tray.go`），不建大而全的单文件；跨包共享的类型放使用方，不建 `common`。
+- 界面一律在 `internal/app` 内实现，不单独建桌面壳包；窗口生命周期、托盘、关闭与退出都属于应用层。
 - 测试与实现同包（`*_test.go` 放包内），不要另建 `tests/` 目录。
-- 文件按职责命名：`frame.go`、`shell.go`、`doc.go`，不写 `utils.go`、`helpers.go`。
+- 文件按职责命名：`window.go`、`tray.go`、`encoding.go`，不写 `utils.go`、`helpers.go`。
+
+## 构建与测试
+
+```powershell
+go vet ./...                             # 静态检查
+go test ./...                            # 单元测试
+go build -o forge.exe .                  # 本地运行版本
+go tool mygo build -platform windows/amd64   # 打包：exe + 安装器 + 增量包
+```
+
+打包产物在 `dist/`，已 gitignore。发版走 tag：`git tag v2.0.x && git push origin v2.0.x`。
