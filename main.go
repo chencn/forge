@@ -20,7 +20,7 @@ import (
 	"github.com/chencn/forge/internal/desktopapp"
 )
 
-// appIcon 是窗口与托盘共用的应用图标，与 1.x 的 default_window_icon 同源。
+// appIcon 是窗口与托盘共用的应用图标，任务栏和通知区看到的是同一张图。
 //
 //go:embed resources/icon.png
 var appIcon []byte

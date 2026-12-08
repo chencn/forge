@@ -7,14 +7,14 @@ import (
 	"testing"
 )
 
-// TestFrameRoundTrip 验证窗口几何写入后能原样读回，并保留旧版留下的其它键。
+// TestFrameRoundTrip 验证窗口几何写入后能原样读回，并保留文件里原有的其它键。
 func TestFrameRoundTrip(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "app.forge.desktop", ".window-state.json")
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	legacy := `{"main":{"width":1200,"height":800,"x":10,"y":20,"prev_x":1,"prev_y":2,"decorated":false}}`
-	if err := os.WriteFile(path, []byte(legacy), 0o644); err != nil {
+	existing := `{"main":{"width":1200,"height":800,"x":10,"y":20,"prev_x":1,"prev_y":2,"decorated":false}}`
+	if err := os.WriteFile(path, []byte(existing), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	want := Frame{Width: 1440, Height: 900, X: 120, Y: 80, Maximized: true}

@@ -11,8 +11,8 @@ const saveDelay = 500 * time.Millisecond
 
 // Shell 是主窗口的桌面外壳：托盘图标、菜单、关闭行为与窗口几何。
 //
-// 旧版 1.x 的行为照搬自 `src-tauri/src/tray.rs`：托盘只有「显示主窗口」和
-// 「退出」两项，左键点图标唤起窗口、右键弹菜单，关闭按设置收进托盘或退出。
+// 托盘只有「显示主窗口」和「退出」两项，左键点图标唤起窗口、右键弹菜单；
+// 关闭按设置收进托盘或退出。
 type Shell struct {
 	window        *mygo.Window // 主窗口
 	tray          *mygo.Tray   // 通知区图标，创建失败时为 nil
@@ -31,8 +31,8 @@ type Shell struct {
 // New 建立桌面外壳。
 //
 // closeBehavior 取 "tray" 或 "quit"；saveOnExit 为真时点退出先调 saveAll。
-// saveAll 返回 false（保存失败或用户取消）就留在托盘不退出，与 1.x 的
-// `app_cancel_exit` 一致。lang 为空时按中文显示；reveal 可为 nil。
+// saveAll 返回 false（保存失败或用户取消）就留在托盘不退出；lang 为空时按
+// 中文显示；reveal 可为 nil。
 func New(window *mygo.Window, closeBehavior string, saveOnExit bool, lang string, saveAll func() bool, reveal func()) *Shell {
 	return &Shell{
 		window:        window,
@@ -48,8 +48,8 @@ func New(window *mygo.Window, closeBehavior string, saveOnExit bool, lang string
 
 // Setup 安装托盘与窗口事件，用 icon 作为托盘图标。
 //
-// icon 必须与应用图标同源：1.x 用 default_window_icon，不另做一张 32×32 的图，
-// 换一张会让任务栏和托盘里两颗图标看起来不是一个应用。
+// icon 必须与应用图标同源：不另做一张 32×32 的图，否则任务栏和托盘里
+// 两颗图标看起来不是一个应用。
 func (s *Shell) Setup(icon []byte) {
 	s.icon = icon
 	menu := mygo.NewMenu([]*mygo.MenuItem{
@@ -63,8 +63,8 @@ func (s *Shell) Setup(icon []byte) {
 		Menu:    menu,
 	}); err == nil {
 		s.tray = tray
-		// Windows 上左键只回调 OnClick、右键才弹菜单，正是 1.x 的
-		// show_menu_on_left_click(false)。
+		// Windows 上左键只回调 OnClick、右键才弹菜单，正好是「左键唤起、
+		// 右键菜单」的交互。
 		tray.OnClick(s.Reveal)
 	}
 	s.window.OnClose(func(e *mygo.CloseEvent) {
@@ -134,7 +134,7 @@ func (s *Shell) scheduleSave() {
 	s.timer = time.AfterFunc(saveDelay, s.SaveFrame)
 }
 
-// showLabel 返回托盘「显示」项的文案，跟随 1.x 的语言设置。
+// showLabel 返回托盘「显示」项的文案，跟随语言设置。
 func (s *Shell) showLabel() string {
 	if s.lang == "en" {
 		return "Show main window"
@@ -142,7 +142,7 @@ func (s *Shell) showLabel() string {
 	return "显示主窗口"
 }
 
-// quitLabel 返回托盘「退出」项的文案，跟随 1.x 的语言设置。
+// quitLabel 返回托盘「退出」项的文案，跟随语言设置。
 func (s *Shell) quitLabel() string {
 	if s.lang == "en" {
 		return "Quit"

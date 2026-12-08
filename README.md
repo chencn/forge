@@ -43,16 +43,16 @@ go tool mygo build -upload                           # 构建并传到 GitHub �
 已经接好的东西：
 
 - **单实例**：第二个进程拿不到锁就把参数转给已运行的实例，然后退出；已运行实例打开这些文件并前置窗口。
-- **托盘驻留**：按 `internal/desktopapp/shell.go` 对齐 1.x 的 `tray.rs`——菜单只有「显示主窗口 / 退出」两项，左键点图标叫回窗口、右键才弹菜单，tooltip 是 `Forge`，图标与窗口图标同一张（`resources/icon.png`），不另做 32×32 小图。
-- **关闭行为**：读 1.x 的 `settings.json` 的 `closeBehavior`，`tray` 收进托盘、`quit` 直接退出；退出前按 `editor.saveOnExit` 保存所有脏文档，保存失败或取消就留在窗口里。
-- **窗口记忆**：沿用 1.x 的 `%APPDATA%\app.forge.desktop\.window-state.json`，只改 `width/height/x/y/maximized`，旧版的 `prev_x`、`decorated` 等键原样保留；首次启动 1280×820、最小 760×500，与 `tauri.conf.json` 一致。
+- **托盘驻留**：菜单只有「显示主窗口 / 退出」两项，左键点图标叫回窗口、右键才弹菜单，tooltip 是 `Forge`，图标与窗口图标同一张（`resources/icon.png`），不另做 32×32 小图。
+- **关闭行为**：读 `settings.json` 的 `closeBehavior`，`tray` 收进托盘、`quit` 直接退出；退出前按 `editor.saveOnExit` 保存所有脏文档，保存失败或取消就留在窗口里。
+- **窗口记忆**：状态存在 `%APPDATA%\app.forge.desktop\.window-state.json`，只改 `width/height/x/y/maximized`，文件里的其它键原样保留；首次启动 1280×820、最小 760×500。
 - **应用图标与文件关联**：`resources/icon.png`（512×512，窗口与托盘共用）、`resources/icon.ico`（Windows）；`mygo.json` 的 `fileAssociations` 把常见文本/代码扩展名登记给 Forge，双击即可打开。
 - **自动更新**：`mygo.json` 的 `updates` 指到 `chencn/forge` 的 release；app 用 `plugins/updater`，后台检查、Sparkle 式更新窗口、签名校验都在。菜单「帮助 → 检查更新…」可手动触发。
 - **CI**：`.github/workflows/ci.yml` 跑 vet / test / build；`.github/workflows/release.yml` 在推 `v*` tag 时三平台并行构建，上传到同一个草稿 release（Windows 安装包在 Ubuntu runner 上用 NSIS 打）。
 
 ### 发布与密钥
 
-**沿用 1.x 那把密钥，没有另起一套。** 1.x 的公钥钉在 `tauri.conf.json` 的 `plugins.updater.pubkey`（minisign 文本），私钥是 rsign 加密格式，备份在 `D:\app\备份\软件打包公钥私钥\forge\forge.key`（空密码）。mygo 要的是裸 Ed25519，所以用 `tools/keyconv` 换编码，密钥本体不变：
+**更新签名沿用原有那把密钥，没有另起一套。** 公钥钉在 `tauri.conf.json` 的 `plugins.updater.pubkey`（minisign 文本），私钥是 rsign 加密格式，备份在 `D:\app\备份\软件打包公钥私钥\forge\forge.key`（空密码），另有 `.tmp/forge-updater/` 一份。mygo 要的是裸 Ed25519，所以用 `tools/keyconv` 换编码，密钥本体不变：
 
 ```bash
 go run ./tools/keyconv -in "D:\app\备份\软件打包公钥私钥\forge\forge.key" -out %USERPROFILE%\forge-update-keys

@@ -1,10 +1,8 @@
-// keyconv 把 Tauri 旧版更新用的 minisign（rsign）私钥转成 mygo 的密钥格式。
+// keyconv 把 minisign（rsign）私钥转成 mygo 的密钥格式。
 //
-// 旧版 Forge 用 tauri-plugin-updater，公钥钉在 tauri.conf.json 的
-// plugins.updater.pubkey（minisign 文本，base64 包了一层），私钥是
-// rsign 加密格式。mygo 用的是裸 Ed25519：私钥文件是 base64(64 字节 sk)，
-// 公钥是 base64(32 字节 pk)。两者底层是同一把 Ed25519 密钥，本工具只做
-// 解包与换编码，不生成新密钥。
+// minisign 私钥是带 scrypt 加密的 158 字节结构，公钥是 base64 包一层的文本；
+// mygo 用裸 Ed25519：私钥文件是 base64(64 字节 sk)，公钥是 base64(32 字节 pk)。
+// 两者底层是同一把 Ed25519 密钥，本工具只做解包与换编码，不生成新密钥。
 //
 // 用法：
 //

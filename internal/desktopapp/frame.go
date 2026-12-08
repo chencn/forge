@@ -1,8 +1,7 @@
 // Package desktopapp 是桌面壳：托盘、窗口几何持久化、关闭与退出。
 //
-// 几何文件沿用 1.x 的 `.window-state.json`（`%APPDATA%\app.forge.desktop`），
-// 这样从 1.x 升上来时窗口大小与位置不用重新设置；写入时只改已知字段，旧版
-// 留下的 `prev_x`、`decorated` 等键原样保留。
+// 窗口几何存在 `.window-state.json`（`%APPDATA%\app.forge.desktop`）的 `main`
+// 对象里；写入时只改已知字段，文件中的其它键原样保留，不被本程序清掉。
 package desktopapp
 
 import (
@@ -11,21 +10,21 @@ import (
 	"path/filepath"
 )
 
-// 1.x 的窗口状态目录与文件名。
+// 窗口状态目录与文件名。
 const (
 	dirName   = "app.forge.desktop"
 	stateName = ".window-state.json"
 )
 
-// 1.x 的窗口规格：tauri.conf.json 的 width/height 与 minWidth/minHeight。
+// 窗口规格，单位 DIP。
 const (
-	// DefaultWidth 是首次启动的窗口宽（DIP），来自 1.x tauri.conf.json。
+	// DefaultWidth 是首次启动的窗口宽。
 	DefaultWidth = 1280
-	// DefaultHeight 是首次启动的窗口高（DIP），来自 1.x tauri.conf.json。
+	// DefaultHeight 是首次启动的窗口高。
 	DefaultHeight = 820
-	// MinWidth 是窗口最小宽（DIP），来自 1.x tauri.conf.json。
+	// MinWidth 是窗口最小宽。
 	MinWidth = 760
-	// MinHeight 是窗口最小高（DIP），来自 1.x tauri.conf.json。
+	// MinHeight 是窗口最小高。
 	MinHeight = 500
 )
 
@@ -38,12 +37,12 @@ type Frame struct {
 	Maximized bool // 是否最大化启动
 }
 
-// DefaultFrame 返回 1.x 首次启动的几何：1280×820，由系统居中。
+// DefaultFrame 返回首次启动的几何：1280×820，由系统居中。
 func DefaultFrame() Frame {
 	return Frame{Width: DefaultWidth, Height: DefaultHeight}
 }
 
-// statePath 返回旧版窗口状态文件路径；系统配置目录不可用时为空。
+// statePath 返回窗口状态文件路径；系统配置目录不可用时为空。
 func statePath() string {
 	dir, err := os.UserConfigDir()
 	if err != nil {
@@ -94,11 +93,11 @@ func loadFrameFrom(path string) Frame {
 	return f
 }
 
-// SaveFrame 把当前窗口几何写回旧版状态文件。
+// SaveFrame 把当前窗口几何写回状态文件。
 //
-// 只覆盖 width、height、x、y、maximized 五个键；1.x 写下的
-// `prev_x`、`prev_y`、`decorated` 等原样保留，回退到 1.x 时还能用。
-// 写失败不影响运行，最多下次启动回到默认位置。
+// 只覆盖 width、height、x、y、maximized 五个键；文件里的 `prev_x`、
+// `prev_y`、`decorated` 等其它键原样保留。写失败不影响运行，最多下次启动
+// 回到默认位置。
 func SaveFrame(f Frame) {
 	if path := statePath(); path != "" {
 		_ = saveFrameTo(path, f)

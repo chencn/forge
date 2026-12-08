@@ -33,7 +33,7 @@ type App struct {
 	title string
 	// shell 是托盘与窗口驻留的桌面壳。
 	shell *desktopapp.Shell
-	// editor 是 1.x settings.json 里的编辑器偏好。
+	// editorSettings 是 settings.json 里的编辑器偏好。
 	editorSettings settings.Editor
 }
 
@@ -77,7 +77,7 @@ var (
 // AttachWindow 绑定主窗口并建立桌面壳。
 //
 // 必须在窗口创建之后、Setup 之前调用；closeBehavior 与 saveOnExit 来自
-// 1.x 的 settings.json，托盘文案跟随其 language 字段。
+// settings.json，托盘文案跟随其 language 字段。
 func (a *App) AttachWindow(w *mygo.Window) {
 	a.Window = w
 	st := settings.Load()
@@ -311,7 +311,7 @@ func (a *App) NewDoc() {
 	a.active.Set(len(a.docs) - 1)
 }
 
-// applyEditorSettings 把 1.x 的编辑器偏好应用到新文档。
+// applyEditorSettings 把配置里的编辑器偏好应用到新文档。
 func (a *App) applyEditorSettings(d *document.Doc) {
 	if a.editorSettings.TabSize > 0 {
 		d.Editor.TabSize = a.editorSettings.TabSize
@@ -367,7 +367,7 @@ func (a *App) SaveAs() bool {
 // saveAll 保存所有脏文档，供退出前调用。
 //
 // 任一文档保存失败或用户取消就返回 false，调用方据此放弃退出；
-// 未命名文档会弹另存为对话框，和 1.x 的退出保存一致。
+// 未命名文档会弹另存为对话框。
 func (a *App) saveAll() bool {
 	for _, d := range a.docs {
 		if !d.IsDirty() {
@@ -447,7 +447,7 @@ func (a *App) removeDoc(d *document.Doc) {
 
 // InstallMenu 安装原生菜单：应用菜单、文件、编辑、窗口与帮助。
 //
-// 菜单项文案与 1.x 的中文界面一致；快捷键由 Accelerator 声明，
+// 菜单项使用中文文案；快捷键由 Accelerator 声明，
 // Windows 上同时显示在菜单项右侧。
 func (a *App) InstallMenu() {
 	mygo.App.SetMenu(mygo.NewMenu([]*mygo.MenuItem{

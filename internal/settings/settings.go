@@ -1,8 +1,8 @@
-// Package settings 读取 1.x 留下的 settings.json。
+// Package settings 读取 settings.json 里的桌面壳与编辑器偏好。
 //
-// 文件在 `%APPDATA%\app.forge.desktop\settings.json`，camelCase 字段，1.x 的
-// 设置页整份写它。2.0 只读取桌面壳与编辑器启动需要的字段：读不到的字段退回
-// 1.x 的默认值，不重写文件，避免把用户还没见过的字段抹掉。
+// 文件在 `%APPDATA%\app.forge.desktop\settings.json`，camelCase 字段。只读
+// 桌面壳与编辑器启动需要的字段：读不到的退默认值，不重写文件，避免把本
+// 程序还不认识的字段抹掉。
 package settings
 
 import (
@@ -11,7 +11,7 @@ import (
 	"path/filepath"
 )
 
-// 1.x 的设置目录与文件名，沿用同一个位置才能继承用户已有配置。
+// 设置目录与文件名，必须与用户已有配置的位置保持一致，才能继承设置。
 const (
 	dirName  = "app.forge.desktop"
 	fileName = "settings.json"
@@ -19,8 +19,8 @@ const (
 
 // Editor 是编辑器启动时需要的一组偏好。
 type Editor struct {
-	FontSize   int    `json:"fontSize"`   // 正文字号（px），1.x 默认 13
-	TabSize    int    `json:"tabSize"`    // 缩进宽度，1.x 默认 2
+	FontSize   int    `json:"fontSize"`   // 正文字号（px），默认 13
+	TabSize    int    `json:"tabSize"`    // 缩进宽度，默认 2
 	Keymap     string `json:"keymap"`     // 快捷键方案：idea / eclipse
 	SoftWrap   bool   `json:"softWrap"`   // 是否默认软换行
 	SavePolicy string `json:"savePolicy"` // manual 手动保存 / blur 失焦保存
@@ -34,10 +34,10 @@ type Settings struct {
 	Editor        Editor `json:"editor"`
 }
 
-// Default 返回 1.x 的默认设置。
+// Default 返回缺省设置。
 //
-// 这些默认值抄自 1.x 的 Settings::default 与 EditorSettings::default，
-// 少一个字段就会让新版本行为和旧版分叉。
+// 这些默认值必须与 settings.json 的缺省语义一致，少一个字段就会让行为和
+// 已有配置分叉。
 func Default() Settings {
 	return Settings{
 		CloseBehavior: "tray",
