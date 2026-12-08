@@ -1,0 +1,8 @@
+{
+  "name": "Forge",
+  "slug": "forge",
+  "identifier": "app.forge.desktop",
+  "version": "2.0.0",
+  "main": ".",
+  "icon": "resources/icon.png"
+}
