@@ -16,6 +16,10 @@ go.work.sum
 # 更新签名私钥：绝不入库，只放密码管理器与 CI secrets
 mygo-update.key
 mygo-update.pub
+.tmp/
+
+# 运行调试输出
+run-stderr.txt
 
 # 编辑器与系统
 .idea/

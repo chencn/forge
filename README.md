@@ -43,9 +43,10 @@ go tool mygo build -upload                           # 构建并传到 GitHub �
 已经接好的东西：
 
 - **单实例**：第二个进程拿不到锁就把参数转给已运行的实例，然后退出；已运行实例打开这些文件并前置窗口。
-- **托盘驻留**：关闭窗口只是收进通知区（`desktop.go` 拦下关闭事件并 `Hide`），托盘左键叫回窗口，菜单有「显示 Forge / 检查更新… / 退出 Forge」。真正退出只走托盘菜单或 `文件 → 退出`。
-- **窗口记忆**：大小、位置、是否最大化存在 `%APPDATA%\Forge\window.json`，拖动/缩放后 500ms 去抖写盘，启动时还原；最大化状态记默认尺寸，避免下次还原成一个屏幕大小的窗口。
-- **应用图标与文件关联**：`resources/icon.png`（512×512，打包用）、`resources/tray.png`（32×32，托盘用）、`resources/icon.ico`（Windows）；`mygo.json` 的 `fileAssociations` 把常见文本/代码扩展名登记给 Forge，双击即可打开。
+- **托盘驻留**：按 `internal/desktopapp/shell.go` 对齐 1.x 的 `tray.rs`——菜单只有「显示主窗口 / 退出」两项，左键点图标叫回窗口、右键才弹菜单，tooltip 是 `Forge`，图标与窗口图标同一张（`resources/icon.png`），不另做 32×32 小图。
+- **关闭行为**：读 1.x 的 `settings.json` 的 `closeBehavior`，`tray` 收进托盘、`quit` 直接退出；退出前按 `editor.saveOnExit` 保存所有脏文档，保存失败或取消就留在窗口里。
+- **窗口记忆**：沿用 1.x 的 `%APPDATA%\app.forge.desktop\.window-state.json`，只改 `width/height/x/y/maximized`，旧版的 `prev_x`、`decorated` 等键原样保留；首次启动 1280×820、最小 760×500，与 `tauri.conf.json` 一致。
+- **应用图标与文件关联**：`resources/icon.png`（512×512，窗口与托盘共用）、`resources/icon.ico`（Windows）；`mygo.json` 的 `fileAssociations` 把常见文本/代码扩展名登记给 Forge，双击即可打开。
 - **自动更新**：`mygo.json` 的 `updates` 指到 `chencn/forge` 的 release；app 用 `plugins/updater`，后台检查、Sparkle 式更新窗口、签名校验都在。菜单「帮助 → 检查更新…」可手动触发。
 - **CI**：`.github/workflows/ci.yml` 跑 vet / test / build；`.github/workflows/release.yml` 在推 `v*` tag 时三平台并行构建，上传到同一个草稿 release（Windows 安装包在 Ubuntu runner 上用 NSIS 打）。
 
@@ -81,16 +82,17 @@ workflow 建好草稿 release，三平台构建上传，你审核后手动点发
 
 ## 工程结构
 
-| 文件 | 内容 |
-| --- | --- |
-| `main.go` | 入口：单实例、窗口与几何还原、原生菜单、命令行/文件关联打开 |
-| `app.go` | 界面与动作：标签条、工具栏、编辑器面板、状态栏，以及打开/保存/关闭 |
-| `doc.go` | 文档模型：缓冲区、编码探测与写回、差异基线、标题与未保存状态 |
-| `desktop.go` | 桌面壳：托盘与菜单、关闭收进托盘、退出 |
-| `state.go` | 窗口几何的读写与默认值 |
-| `doc_test.go` / `state_test.go` | 编码、保存、窗口几何回退的单元测试 |
-| `mygo.json` | 应用名、标识、版本 2.0.0、图标、文件关联、更新源 |
-| `resources/` | 应用图标与托盘图标 |
+```
+main.go                 入口：单实例、窗口、菜单装配
+app/                    应用层：页签、编辑器、状态栏、打开/保存/关闭
+internal/desktopapp/    桌面壳：托盘、窗口几何、关闭与退出
+internal/document/      文档模型：缓冲区、编码探测与写回
+internal/settings/      读 1.x 的 settings.json
+tools/keyconv/          1.x 更新私钥换成 mygo 格式
+resources/              图标
+```
+
+依赖方向自上而下：`main → app → internal/*`，`internal` 之间不反向依赖应用层。
 
 ## 没做的
 
