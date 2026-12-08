@@ -98,6 +98,33 @@ function clickSearch(view: EditorView, label: string): void {
 }
 
 describe("文件内查找", () => {
+  it.each(["idea", "vscode", "eclipse"] as const)("%s：逐字输入保留搜索词和光标，中间插入不会覆盖已有文字", (scheme) => {
+    /** 使用生产编辑器装配，覆盖查询更新触发的面板生命周期。 */
+    const view = mount("window wind wilnd willow", scheme);
+    pressKey(view, "Ctrl-f");
+    /** 当前搜索输入框；按实际选区插入字符以复现覆盖问题。 */
+    const input = view.dom.querySelector<HTMLTextAreaElement>('[name="search"]')!;
+    for (const character of "wind") {
+      input.setRangeText(character, input.selectionStart, input.selectionEnd, "end");
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+    }
+    expect(input.value).toBe("wind");
+    expect(getSearchQuery(view.state).search).toBe("wind");
+    expect(document.activeElement).toBe(input);
+    expect([input.selectionStart, input.selectionEnd]).toEqual([4, 4]);
+
+    input.setSelectionRange(2, 2);
+    input.setRangeText("l", input.selectionStart, input.selectionEnd, "end");
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+    expect(input.value).toBe("wilnd");
+    expect(getSearchQuery(view.state).search).toBe("wilnd");
+    expect([input.selectionStart, input.selectionEnd]).toEqual([3, 3]);
+
+    // 主动重新打开查找仍全选搜索词，方便直接输入新查询。
+    pressKey(view, "Ctrl-f", input);
+    expect([input.selectionStart, input.selectionEnd]).toEqual([0, 5]);
+  });
+
   it.each([["idea", "Ctrl-r"], ["vscode", "Ctrl-h"]] as const)("%s：查找框内可打开替换，Tab 聚焦替换，Enter 执行替换", (scheme, shortcut) => {
     const view = mount("alpha beta alpha", scheme);
     pressKey(view, "Ctrl-f");

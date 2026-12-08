@@ -266,15 +266,26 @@ class FindPanel implements Panel {
     this.view.requestMeasure();
   }
 
+  /**
+   * 同步查询与替换词，实时定位命中时保留搜索框的输入选区。
+   * @param incremental - 是否从当前文档位置定位下一处匹配
+   * @returns 更新查询状态；查询无效时跳过定位
+   */
   private commit(incremental = false): void {
+    /** 输入选区必须在导航前保存，避免 findNext 的全选行为覆盖后续输入。 */
+    const { selectionStart, selectionEnd, selectionDirection } = this.searchInput;
+    /** 保留大小写、正则与范围等既有查询设置。 */
     const previous = getSearchQuery(this.view.state);
+    /** 将两个输入框的当前文本提交给搜索引擎。 */
     const query = new SearchQuery({ ...previous, search: this.searchInput.value, replace: this.replaceInput.value,
       literal: !previous.regexp, test: (_match, state, from, to) => accepts(_match, state, from, to) });
     this.view.dispatch({ effects: setSearchQuery.of(query) });
     if (incremental && query.valid) {
+      /** 从当前命中起点重新匹配，使追加字符仍可命中同一位置。 */
       const from = this.view.state.selection.main.from;
       this.view.dispatch({ selection: { anchor: from } });
       findNext(this.view);
+      this.searchInput.setSelectionRange(selectionStart, selectionEnd, selectionDirection);
     }
   }
 

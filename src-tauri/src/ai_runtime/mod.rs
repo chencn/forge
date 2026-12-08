@@ -2031,6 +2031,7 @@ impl Worker {
         let mut summary_offset = self.summary_start.unwrap_or(0);
         let mut connected = false;
         let mut reconnects = 0u8;
+        let mut empty_retries = 0u8;
         loop {
             if agent_poll.elapsed() >= Duration::from_millis(250) {
                 let discover = agent_discovery.elapsed() >= Duration::from_secs(2);
@@ -2146,6 +2147,38 @@ impl Worker {
                         // 辅助上下文若尚未返回，只把旧缓存标记为过期；终态、锁释放和队列调度立即继续。
                         let timeout = protocol.context_timeout();
                         self.actions(&mut *protocol, timeout, &mut process)?;
+                        // 空回合：CLI 报告成功但没有模型调用，本轮不可能执行过工具。
+                        // 停在 completed 只会让用户看到「消息已发出、零回复」；重发一次即可恢复，
+                        // 第二次仍为空才明确报失败，不再静默收尾。
+                        if status == task_status::COMPLETED && protocol.empty_turn() {
+                            if empty_retries > 0 {
+                                return Err("CLI 没有执行本轮（空回合），已自动重发一次仍未执行；请重试".into());
+                            }
+                            let Some(native) = self.store.meta.native_id.clone() else {
+                                return Err("CLI 没有执行本轮（空回合），且缺少可恢复的会话 ID；请重试".into());
+                            };
+                            empty_retries += 1;
+                            self.queue("notice", json!({"text":"CLI 没有执行本轮（空回合），正在自动重发一次。","retrying":true}))?;
+                            self.flush()?;
+                            // 旧进程必须先彻底回收：同一原生会话不能同时挂着两个 CLI。
+                            process.terminate();
+                            self.run.child_pid.store(0, Ordering::Release);
+                            let (next, version) = spawn_runtime_process(&request, &claude_mode, Some(&native), browser.as_ref())?;
+                            process = next;
+                            self.run.child_pid.store(process.id(), Ordering::Release);
+                            {
+                                let _io = store::IO_LOCK.lock().map_err(|e| e.to_string())?;
+                                self.store.meta.cli_version = version;
+                                self.store.save()?;
+                            }
+                            // 新协议会自动重新发送本轮提示词；begin_turn 已在 connected 时写过 user，
+                            // 这里不会重复追加时间线消息。
+                            protocol = runtime_protocol(&request, Some(native), &service_tier, &codex_policy, &claude_mode, None, vec![], browser.is_some())?;
+                            let handshake = protocol.start()?;
+                            self.actions(&mut *protocol, handshake, &mut process)?;
+                            last_output = Instant::now();
+                            continue;
+                        }
                         return Ok(status);
                     }
                 }

@@ -201,6 +201,9 @@ pub struct Claude {
     streamed_text: HashMap<String, String>,
     /// 本轮是否产出过正文。没产出时用 `result` 里的文本兜底，避免空白回复。
     had_text: bool,
+    /// 本轮 result 报告成功但没有调用模型（`modelUsage` 为空且零正文）。
+    /// 会话恢复后 CLI 偶尔这样直接结束回合，运行时据此自动重发一次。
+    empty_turn: bool,
     /// 待答复请求：请求 id → 原始请求内容。答复时要用它还原 `updatedInput`。
     pending: HashMap<String, Value>,
     /// 工具 id → 工具块。工具结果回来时要查它的名字，判断是否改了文件。
@@ -241,6 +244,7 @@ impl Claude {
             complete: HashSet::new(),
             streamed_text: HashMap::new(),
             had_text: false,
+            empty_turn: false,
             pending: HashMap::new(),
             tools: HashMap::new(),
             context_requested: false,
@@ -837,6 +841,16 @@ impl Protocol for Claude {
                             .unwrap_or(&value["result"])
                     ));
                 }
+                // 空回合：CLI 报告成功但没有模型用量，说明本轮根本没有调用模型。
+                // 恢复会话后偶发这种结束，界面会停在「消息已发出、零回复」；
+                // 判定要保守——缺字段或走过工具都不算，只有明确的空 `modelUsage` 才触发。
+                self.empty_turn = self.command.is_none()
+                    && !self.had_text
+                    && value["result"].as_str().map_or(true, str::is_empty)
+                    && value
+                        .get("modelUsage")
+                        .and_then(Value::as_object)
+                        .is_some_and(|usage| usage.is_empty());
                 if !self.had_text {
                     if let Some(text) = value["result"].as_str().filter(|s| !s.is_empty()) {
                         out.push(Action::Emit {
@@ -962,6 +976,7 @@ impl Protocol for Claude {
         )]
     }
     fn turn_started(&self) -> bool { self.started }
+    fn empty_turn(&self) -> bool { self.empty_turn }
     fn parked(&self) -> bool {
         self.parked
     }
@@ -979,6 +994,22 @@ mod tests {
         assert!(!protocol.turn_started());
         protocol.receive(json!({"type":"system","subtype":"init","session_id":"native"})).unwrap();
         assert!(protocol.turn_started());
+    }
+    #[test]
+    fn successful_result_without_model_usage_is_an_empty_turn() {
+        let result = json!({"type":"result","subtype":"success","is_error":false,"session_id":"native","result":"","modelUsage":{}});
+        let mut empty = Claude::new("root".into(), "hi".into(), Some("native".into()));
+        empty.receive(result.clone()).unwrap();
+        assert!(empty.empty_turn());
+        // 有任何模型用量就不是空回合；误判成空回合会导致一次不必要的重发。
+        let mut used = Claude::new("root".into(), "hi".into(), Some("native".into()));
+        used.receive(json!({"type":"result","subtype":"success","is_error":false,"session_id":"native","result":"","modelUsage":{"m":{"inputTokens":1}}})).unwrap();
+        assert!(!used.empty_turn());
+        // 已经产出正文的回合即使没有用量，也只是「无最终文本」，不能重发。
+        let mut text = Claude::new("root".into(), "hi".into(), Some("native".into()));
+        text.receive(json!({"type":"assistant","message":{"id":"m","content":[{"type":"text","text":"ok"}]}})).unwrap();
+        text.receive(result).unwrap();
+        assert!(!text.empty_turn());
     }
     #[test]
     fn completed_edit_is_self_contained_after_empty_stream_start() {
