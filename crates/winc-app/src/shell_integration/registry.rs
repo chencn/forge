@@ -4,7 +4,7 @@ use std::path::Path;
 
 use winc_i18n::Locale;
 
-/// 安装程序登记的、Winc 能打开的文件类型（扩展名，写法同 `installer.nsi` 的
+/// 安装程序登记的、Forge 能打开的文件类型（扩展名，写法同 `installer.nsi` 的
 /// `ForEachFileType`，测试核对两处一致）。
 pub(super) const FILE_TYPES: &[&str] = &[
     "ADA",
@@ -297,7 +297,7 @@ pub(super) const FILE_TYPES: &[&str] = &[
     "WAT",
     "WEBMANIFEST",
     "WGSL",
-    "WINC-PROJECT",
+    "FORGE-PROJECT",
     "WSDL",
     "WXML",
     "WXS",
@@ -321,17 +321,17 @@ pub(super) const FILE_TYPES: &[&str] = &[
 pub(super) const MENU_CLASSES: [&str; 3] = ["*", "Directory", r"Directory\Background"];
 
 /// 安装程序记下用户选择的注册表项，静默升级时沿用。
-pub(super) const CHOICES: &str = r"Software\DEEIX\winc";
+pub(super) const CHOICES: &str = r"Software\Forge";
 
 /// 返回类 `class` 下右键菜单的注册表项。
 pub(super) fn menu_key(class: &str) -> String {
-    format!(r"Software\Classes\{class}\shell\winc")
+    format!(r"Software\Classes\{class}\shell\forge")
 }
 
-/// 返回类型 `kind` 的候选程序列表所在的注册表项，以及 Winc 在其中的名字。
+/// 返回类型 `kind` 的候选程序列表所在的注册表项，以及 Forge 在其中的名字。
 pub(super) fn listing(kind: &str) -> (String, String) {
     let key = format!(r"Software\Classes\.{kind}\OpenWithProgids");
-    (key, format!("winc.{kind}"))
+    (key, format!("forge.{kind}"))
 }
 
 /// 读写注册表的接口：`machine` 为真时读全机之下的项，其余都在当前用户之下。
@@ -366,9 +366,9 @@ pub(super) struct Menu<'a> {
 /// 简体中文、繁体中文各有译文，其他语言用英文，安装程序也按系统的语言选。
 pub(super) fn menu_labels(locale: Locale) -> (&'static str, &'static str) {
     match locale {
-        Locale::ZhCn => ("通过 Winc 打开", "在 Winc 中打开"),
-        Locale::ZhHant => ("透過 Winc 開啟", "在 Winc 中開啟"),
-        Locale::EnUs => ("Open with Winc", "Open in Winc"),
+        Locale::ZhCn => ("通过 Forge 打开", "在 Forge 中打开"),
+        Locale::ZhHant => ("透過 Forge 開啟", "在 Forge 中開啟"),
+        Locale::EnUs => ("Open with Forge", "Open in Forge"),
     }
 }
 
@@ -410,7 +410,7 @@ pub(super) fn set_menu(registry: &mut impl Registry, menu: Option<&Menu<'_>>, re
     }
 }
 
-/// Winc 是否列在各文件类型的候选程序中。
+/// Forge 是否列在各文件类型的候选程序中。
 pub(super) fn types_on(registry: &impl Registry) -> bool {
     FILE_TYPES.iter().any(|kind| {
         let (key, name) = listing(kind);
@@ -418,7 +418,7 @@ pub(super) fn types_on(registry: &impl Registry) -> bool {
     })
 }
 
-/// 把 Winc 列入各文件类型的候选程序，或从中去掉，并记下这一选择。
+/// 把 Forge 列入各文件类型的候选程序，或从中去掉，并记下这一选择。
 pub(super) fn set_types(registry: &mut impl Registry, on: bool) {
     for kind in FILE_TYPES {
         let (key, name) = listing(kind);

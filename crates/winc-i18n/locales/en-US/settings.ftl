@@ -67,9 +67,9 @@ settings-group-interface = Interface
 settings-group-links = Links
 settings-group-integration = System Integration
 settings-explorer-menu = Explorer Context Menu
-settings-explorer-menu-desc = Add an entry that opens files and folders in Winc to their context menus
+settings-explorer-menu-desc = Add an entry that opens files and folders in Forge to their context menus
 settings-file-associations = Associate File Types
-settings-file-associations-desc = List Winc among the programs for source and text files
+settings-file-associations-desc = List Forge among the programs for source and text files
 settings-group-settings-file = Settings File
 settings-open-config = Global Config File
 settings-open-config-desc = Open config.json in the editor to view or edit settings directly
@@ -532,7 +532,7 @@ settings-updates-ready = { $platform ->
    *[other] { $version } is installed. Restart Forge to use it.
 }
 settings-updates-install-failed = Couldn’t install the update: { $error }
-t’t tell where Winc is installed
+settings-updates-error-location = Can’t tell where Forge is installed
 settings-updates-error-write = Couldn’t write to “{ $path }”: { $error }
 settings-updates-error-tool = Couldn’t run curl or wget: { $error }
 settings-updates-error-size = The download has the wrong size ({ $expected } bytes expected, { $actual } received)
@@ -574,7 +574,7 @@ settings-lsp-initialize-timeout-desc = Maximum seconds to wait for a language se
 settings-remote-remember-passwords-desc = Save login passwords for remote hosts in the system keychain; turning this off removes them
 settings-remote-git-identity-desc = Use this machine’s Git name and email for commits on hosts that have none
 settings-host-shell-desc = Shell for new terminals on this host
-settings-remote-server-dir-desc = Default directory on remote hosts for the server program and the shell integration scripts. Leave empty for ~/.winc-server
+settings-remote-server-dir-desc = Default directory on remote hosts for the server program and the shell integration scripts. Leave empty for ~/.forge-server
 settings-host-server-dir-desc = Where the server program and the shell integration scripts are installed on this host. Leave empty for the default
 settings-terminal-cursor-style-desc = Default shape when a program doesn’t choose one
 settings-terminal-theme = Appearance

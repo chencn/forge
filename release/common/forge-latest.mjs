@@ -1,5 +1,5 @@
-// Forge 2.x 沿用 Forge 1.x 的更新地址和更新模式：在 GitHub Release 里发布 Tauri 格式的
-// latest.json，安装包用 minisign（Ed25519 + Blake2b-512 预哈希）签名，公钥仍是 tauri.conf.json
+// Forge 的更新地址和更新模式：在 GitHub Release 里发布 Tauri 格式的
+// latest.json，安装包用 minisign（Ed25519 + Blake2b-512 预哈希）签名，公钥在 tauri.conf.json。
 // 里钉死的那把（见 crates/winc-app/src/updates.rs 的 FORGE_PUBLIC_KEY）。
 //
 // 私钥读自 TAURI_SIGNING_PRIVATE_KEY（forge.key 文件的全部内容，或指向它的路径），有密码时读
@@ -127,8 +127,8 @@ export function loadSecretKey(env = process.env) {
     }
   }
   if (!privateKey) {
-    // 旧版 minisign 生成的私钥是明文；修正后的版本用空字符串加密；当密码 Secret 配错或
-    // 留有占位值时，仍允许按无密码私钥校验，配错密钥本身会在下面的公钥核对处被拒绝。
+    // minisign 私钥可能是明文或空密码加密；当密码 Secret 配错或留有占位值时，
+    // 仍允许按无密码私钥校验，配错密钥本身会在下面的公钥核对处被拒绝。
     const raw = derive(secret);
     if (raw) {
       privateKey = raw;
@@ -177,7 +177,7 @@ export function latestJson({ installer, version, tag, repository, assetName, key
   return {
     version,
     pub_date: new Date().toISOString().replace(/\.\d{3}Z$/, "Z"),
-    // Forge 1.x 的 Tauri 更新器按版本安装方式取名（NSIS）；同时给出通用键以兼容不同插件版本。
+    // 更新器按版本安装方式取名（NSIS）；同时给出通用键以兼容不同插件版本。
     platforms: { "windows-x86_64-nsis": entry, "windows-x86_64": entry },
   };
 }

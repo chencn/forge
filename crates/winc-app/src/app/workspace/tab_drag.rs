@@ -161,6 +161,9 @@ impl App {
         let other = self.pane_at(x, y).map(|r| r.id);
         y < bar.y - OUTSIDE
             || y > bar.bottom() + OUTSIDE
+            // 左侧活动栏和侧栏与标签栏并排，文件树靠上的一行可能与标签栏上下重叠，
+            // 不能只按纵坐标判断是否还在标签栏上。
+            || x < self.layout.top_bar.x
             || other.is_some_and(|id| id != self.editor.panes.focused)
     }
 

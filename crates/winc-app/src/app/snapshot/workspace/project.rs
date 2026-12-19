@@ -27,7 +27,7 @@ fn a_project_file_opens_its_folders_and_records_changes() {
     let main = canonical(sample_folder("project-main"));
     let docs = canonical(sample_folder("project-docs"));
     let extra = canonical(sample_folder("project-extra"));
-    let file = main.join("team.winc-project");
+    let file = main.join("team.forge-project");
     let text = "{\n    // 团队项目\n    \"folders\": [\n        { \"path\": \".\" },\n        { \"path\": \"../project-docs\", \"name\": \"文档\" }\n    ],\n    \"settings\": {}\n}\n";
     std::fs::write(&file, text).unwrap();
 
@@ -82,7 +82,7 @@ fn a_project_file_opens_its_folders_and_records_changes() {
 }
 
 /// 其他编辑器的项目文件只读：按其中的目录打开，以文件名为这一组的名字，增减目录不改写原文件；
-/// 可以另存为 Winc 的项目文件。
+/// 可以另存为 Forge 的项目文件。
 #[test]
 fn foreign_project_files_open_read_only() {
     let main = canonical(sample_folder("project-vscode-main"));
@@ -105,7 +105,7 @@ fn foreign_project_files_open_read_only() {
     assert_eq!(session.folders, [docs.clone(), extra.clone()]);
     assert_eq!(session.project, None);
     app.save_project_as(main.join("team"));
-    let saved = winc_config::read_project(&main.join("team.winc-project")).unwrap();
+    let saved = winc_config::read_project(&main.join("team.forge-project")).unwrap();
     assert_eq!(saved.len(), 3);
     for dir in [&main, &docs, &extra] {
         let _ = std::fs::remove_dir_all(dir);

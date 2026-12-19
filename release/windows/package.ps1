@@ -27,11 +27,11 @@ foreach ($legal in @("$root/LICENSE", "$root/NOTICE")) {
     if (Test-Path -LiteralPath $legal) { Copy-Item -LiteralPath $legal -Destination $stage -Force }
 }
 Copy-Item "$bundle/icons/winc.ico" $stage -Force
-# WSL runs bin/winc with sh, which rejects CRLF line endings however the source was checked out.
+# WSL runs bin/forge with sh, which rejects CRLF line endings however the source was checked out.
 New-Item -ItemType Directory -Force "$stage/bin" | Out-Null
-$launcher = [IO.File]::ReadAllText("$PSScriptRoot/winc").Replace("`r`n", "`n")
-[IO.File]::WriteAllText("$stage/bin/winc", $launcher, (New-Object Text.UTF8Encoding $false))
-Copy-Item "$PSScriptRoot/winc.cmd" "$stage/bin/winc.cmd" -Force
+$launcher = [IO.File]::ReadAllText("$PSScriptRoot/forge").Replace("`r`n", "`n")
+[IO.File]::WriteAllText("$stage/bin/forge", $launcher, (New-Object Text.UTF8Encoding $false))
+Copy-Item "$PSScriptRoot/forge.cmd" "$stage/bin/forge.cmd" -Force
 Copy-Item "$PSScriptRoot/path.ps1" $stage -Force
 # Document icons for the file types, one per group of types (see installer.nsi).
 New-Item -ItemType Directory -Force "$stage/icons" | Out-Null
@@ -61,7 +61,7 @@ $makensis = "${env:ProgramFiles(x86)}\NSIS\makensis.exe"
 $wix = "${env:ProgramFiles(x86)}\WiX Toolset v3.14\bin"
 if (-not (Test-Path $makensis) -or -not (Test-Path "$wix/candle.exe")) { throw 'NSIS 3.11 and WiX 3.14.1 are required' }
 $numericVersion = (($config.msiVersion.Split('.') + @('0', '0', '0', '0'))[0..3] -join '.')
-# x64 NSIS 安装包沿用 Forge 1.x（Tauri）的文件名，旧版 latest.json 和下载说明保持一致。
+# x64 NSIS 安装包使用 Forge_<version>_x64-setup.exe 文件名。
 $nsisStem = if ($targetInfo.Platform -eq 'windows-x64') { "Forge_${version}_x64" } else { $stem }
 $nsis = "$bundle/nsis/$nsisStem-setup.exe"
 $nsisArgs = @('/V2', '/INPUTCHARSET', 'UTF8', "/DVERSION=$version", "/DVIVERSION=$numericVersion", "/DSOURCE=$stage", "/DOUT_FILE=$nsis")

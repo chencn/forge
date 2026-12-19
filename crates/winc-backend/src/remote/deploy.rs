@@ -47,7 +47,7 @@ const SCRIPT: &str = concat!(
     "done; ",
     "if [ -z \"$digest\" ]; then echo \"winc:unsupported $sys\"; exit 0; fi; ",
     "case $dir in ",
-    "\"\") dir=$HOME/.winc-server ;; ",
+    "\"\") dir=$HOME/.forge-server ;; ",
     "\"~/\"*) dir=$HOME/${dir#\"~/\"} ;; ",
     "esac; ",
     "bin=$dir/$digest/winc-server$x; ",
@@ -152,7 +152,7 @@ impl std::fmt::Debug for Program {
 /// 部署所需的全部内容。
 #[derive(Clone, Debug, Default)]
 pub struct Deploy {
-    /// 远端的上传目录；空表示 `~/.winc-server`，以 `~/` 开头的相对于远端的主目录。
+    /// 远端的上传目录；空表示 `~/.forge-server`，以 `~/` 开头的相对于远端的主目录。
     pub dir: String,
     /// 各个系统上的服务进程。
     pub programs: Vec<Program>,
@@ -244,7 +244,7 @@ impl Deploy {
     fn windows_script(&self) -> String {
         let quoted = |text: &str| format!("'{}'", text.replace('\'', "''"));
         let dir = match self.dir.as_str() {
-            "" => "(Join-Path $HOME '.winc-server')".to_owned(),
+            "" => "(Join-Path $HOME '.forge-server')".to_owned(),
             dir => match dir.strip_prefix("~/") {
                 Some(rest) => format!("(Join-Path $HOME {})", quoted(rest)),
                 None => quoted(dir),

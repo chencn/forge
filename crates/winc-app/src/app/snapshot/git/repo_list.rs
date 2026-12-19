@@ -15,6 +15,8 @@ fn repo_at(dir: &Path) -> Option<PathBuf> {
 fn open_shallow(dir: &Path) -> Option<App> {
     let mut app = app_with(dir, false);
     app.config.repository_scan_depth = Some(1);
+    // 仓库列表用例验证平铺布局下的日志文件行，显式关闭树形显示。
+    app.config.git_commit_tree = Some(false);
     app.settings_toggle(Setting::GitModule);
     if git_unusable(&app) {
         return None;

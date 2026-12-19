@@ -102,8 +102,8 @@ impl App {
                 self.config.git_generate_commit_message == Some(true)
             }
             Setting::GitTree => self.git_commit_tree_on(),
-            Setting::GitStagingArea => self.config.git_staging_area == Some(true),
-            Setting::GitConfirmCommitAll => self.config.git_confirm_commit_all != Some(false),
+            Setting::GitStagingArea => self.config.git_staging_area_on(),
+            Setting::GitConfirmCommitAll => self.config.git_confirm_commit_all_on(),
             Setting::GitCombinedDiff => self.config.git_combined_diff == Some(true),
             Setting::TerminalModule => self.terminal_enabled(),
             Setting::RemoteModule => self.remote_enabled(),
@@ -401,6 +401,9 @@ impl App {
         }
         if setting == Setting::GitModule {
             self.git_folder_changed();
+            // 三项视图设置的默认值随 Git 模块开关变化，切换后立即按当前默认值应用。
+            self.apply_commit_layout();
+            self.apply_staging_view();
         }
         if setting == Setting::GitTrustAllRepositories {
             self.git_trust_all_changed();

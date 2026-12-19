@@ -67,9 +67,9 @@ docker run --rm --volume "$workdir:/work:ro" "$image" bash -euc '
   test "$(winc --version)" = "winc $2"
   test -x /usr/bin/winc-pty
   test -f /usr/share/kio/servicemenus/winc-open-folder.desktop
-  grep -qx "MimeType=x-scheme-handler/winc;" /usr/share/applications/winc-url-handler.desktop
+  grep -qx "MimeType=x-scheme-handler/forge;" /usr/share/applications/winc-url-handler.desktop
   test -f /usr/share/mime/packages/winc.xml
-  test -f /usr/share/icons/hicolor/scalable/mimetypes/application-x-winc-project.svg
+  test -f /usr/share/icons/hicolor/scalable/mimetypes/application-x-forge-project.svg
   test -f /usr/share/nemo/actions/winc-open-current-folder.nemo_action
 ' bash "$package" "$version"
 

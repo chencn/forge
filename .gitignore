@@ -1,84 +1,32 @@
-# Rust / 构建产物
+# Rust 构建产物
 /target/
-/dist/
-release/out/
-**/*.rs.bk
 *.pdb
-*.ilk
 
-# Node / 前端依赖
-node_modules/
-npm-debug.log*
-yarn-debug.log*
-yarn-error.log*
-pnpm-debug.log*
-*.tsbuildinfo
+# 本地发布产物（安装包、便携包、更新清单）
+/dist/
+*.exe
+*.msi
 
-# 本地环境与密钥
-.env
-.env.*
-!.env.example
+# 本地临时文件与本机状态（更新签名密钥放在 .tmp/）
+/.tmp/
+/.winc/
+*.tmp
+*.bak
+*.log
+*.swp
 
-# 更新签名私钥、证书和签名材料（绝不能提交；生产签名密钥只放在 GitHub Secrets 或本机 .tmp/）
+# 更新签名密钥与证书，绝不提交
 *.key
 *.key.pub
 *.pem
 *.p12
 *.pfx
-*.jks
-*.keystore
-*.ppk
-*.mobileprovision
-*.cer
-*.crt
-forge.key
-forge.key.pub
 keys.txt
-*.secret
-*.secrets
 secrets/
 
-# 打包 / 发布产物（安装包、更新清单只由 CI 或本地 dist/ 生成，不进版本库）
-*.msi
-*.msix
-*.appx
-*.exe
-*.nupkg
-latest.json
-SHA256SUMS
-
-# 日志与临时文件
-*.log
-*.tmp
-*.bak
-*.orig
-*.rej
-/tmp/
-/.tmp/
-
-# 系统文件
+# 系统与编辑器文件
 .DS_Store
 Thumbs.db
 Desktop.ini
-*.dmp
-*.stackdump
-
-# 编辑器 / IDE
 .idea/
 .vscode/
-*.swp
-*~
-*.suo
-*.user
-
-# 本地工具 / Agent 状态
-.devin/
-.claude/
-.codex/
-.cursor/
-.agents/
-.winc/
-
-# 项目内不纳入版本库的目录
-samples/
-docs/

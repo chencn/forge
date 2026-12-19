@@ -1,5 +1,5 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- Types winc can open, listed under Applications\winc.exe\SupportedTypes: winc appears in
+<!-- Types Forge can open, listed under Applications\forge.exe\SupportedTypes: Forge appears in
      "Open with" > "Choose another app" for them. Nothing is written under the types themselves
      unless the optional FileTypes feature is installed, so Windows keeps their default program and
      icon and does not ask which program to use. Keep this
@@ -20,21 +20,19 @@
 <?define RustTypes = RS?>
 <?define GoTypes = GO?>
 <?define CTypes = C;CC;CPP;CPPM;CU;CUH;CXX;H;HH;HPP;HXX;INL;INO;IPP;IXX;TPP?>
-<?define ProjectTypes = CODE-WORKSPACE;IPR;SUBLIME-PROJECT;WINC-PROJECT?>
+<?define ProjectTypes = CODE-WORKSPACE;IPR;SUBLIME-PROJECT;FORGE-PROJECT?>
 <?define CodeTypes = ADA;ADB;ADS;ASD;ASL;ASM;BAS;BB;CJ;CL;CLJ;CLJC;CLJS;CMAKE;COMP;CS;CSX;CUE;D;DART;DI;DPK;DPR;DTS;DTSI;EDN;EL;ELM;ERL;ESCRIPT;ETS;EX;EXS;F;F03;F08;F18;F77;F90;F95;FOR;FRAG;FS;FSI;FSX;FX;FXH;G4;GD;GEMSPEC;GEOM;GLEAM;GLSL;GQL;GRADLE;GRAPHQL;GRAPHQLS;GROOVY;HCL;HLSL;HLSLI;HRL;HS;HSC;HTTP;JAI;JAVA;JBUILDER;JL;JQ;KT;KTS;LEAN;LISP;LL;LPR;LSP;LUA;LUAU;M;MBT;MBTI;MERMAID;ML;MLI;MLL;MLY;MM;MMD;NASM;NIM;NIMBLE;NIMS;NIX;NOMAD;ODIN;PAS;PHP;PHP3;PHP4;PHP5;PHP8;PHPS;PHTML;PL;PLG;PM;POD;PODSPEC;PP;PRISMA;PROLOG;PROTO;PSGI;R;RAKE;RB;RBI;REST;RKT;ROCKSPEC;RPROFILE;RQ;S;SBT;SC;SCALA;SCM;SLD;SOL;SPARQL;SQL;SS;SV;SVH;SWIFT;T;TCL;TESC;TESE;TF;TFTEST;TFVARS;THRIFT;TK;TYP;V;VALA;VAPI;VB;VERT;VH;VHD;VHDL;WAST;WAT;WGSL;WXS;ZIG;ZON?>
 <?define IconNames = markdown;json;config;markup;style;script;table;text;javascript;typescript;python;rust;go;c;code;project;file?>
 <?define FileTypes = $(var.MarkdownTypes);$(var.JsonTypes);$(var.ConfigTypes);$(var.MarkupTypes);$(var.StyleTypes);$(var.ScriptTypes);$(var.TableTypes);$(var.TextTypes);$(var.JavascriptTypes);$(var.TypescriptTypes);$(var.PythonTypes);$(var.RustTypes);$(var.GoTypes);$(var.CTypes);$(var.CodeTypes);$(var.ProjectTypes)?>
 <Wix xmlns="http://schemas.microsoft.com/wix/2006/wi"
      xmlns:util="http://schemas.microsoft.com/wix/UtilExtension">
-  <!-- UUIDv5(DNS, com.deeix.winc); keep this product family stable across releases. -->
+  <!-- Forge 专用 UpgradeCode。 -->
   <Product Id="*" Name="Forge" Language="1033" Version="$(var.Version)" Manufacturer="Forge"
-           UpgradeCode="00FDC6A5-D527-59AE-B4A5-E051B25222F3">
+           UpgradeCode="99BA840A-A1F7-4A8C-A87E-963A843D5517">
     <Package InstallerVersion="500" Compressed="yes" InstallScope="perMachine"/>
     <MajorUpgrade AllowDowngrades="yes" Schedule="afterInstallInitialize"/>
-    <!-- Gracefully close running Winc windows (WM_CLOSE) before InstallValidate and wait for
-         winc-pty.exe to finish exiting so neither file is deferred until reboot. -->
-    <util:CloseApplication Id="CloseWinc" CloseMessage="yes" Target="forge.exe" RebootPrompt="no" Timeout="10"/>
-    <util:CloseApplication Id="WaitWincPty" Target="winc-pty.exe" RebootPrompt="no" Timeout="5"/>
+    <!-- 安装校验前关闭正在运行的 Forge 窗口（WM_CLOSE）。 -->
+    <util:CloseApplication Id="CloseForge" CloseMessage="yes" Target="forge.exe" RebootPrompt="no" Timeout="10"/>
     <Property Id="REINSTALLMODE" Value="amus"/>
     <MediaTemplate EmbedCab="yes"/>
     <Icon Id="WincIcon" SourceFile="$(var.Source)\winc.ico"/>
@@ -65,111 +63,111 @@
           </Component>
           <Component Id="FileAssociations" Guid="*" Win64="yes">
             <RegistryValue Root="HKLM" Key="Software\Classes\Applications\forge.exe" Name="FriendlyAppName" Value="Forge" Type="string" KeyPath="yes"/>
-            <!-- .winc-project is Winc's own project file: the extension opens with winc by default. -->
-            <RegistryValue Root="HKLM" Key="Software\Classes\.winc-project" Value="winc.WINC-PROJECT" Type="string"/>
-            <!-- Files opened with winc through "Open with" show this plain document icon, not the
+            <!-- Forge 项目文件关联。 -->
+            <RegistryValue Root="HKLM" Key="Software\Classes\.forge-project" Value="forge.FORGE-PROJECT" Type="string"/>
+            <!-- Files opened with Forge through "Open with" show this plain document icon, not the
                  program icon. -->
             <RegistryValue Root="HKLM" Key="Software\Classes\Applications\forge.exe\DefaultIcon" Value="[#Icon_file]" Type="string"/>
             <RegistryValue Root="HKLM" Key="Software\Classes\Applications\forge.exe\shell\open\command" Value="&quot;[#ForgeExe]&quot; &quot;%1&quot;" Type="string"/>
             <!-- The shell reads only the value names of SupportedTypes. An empty value means Null to
-                 Windows Installer, so these hold a placeholder. The winc.<type> ProgID is not listed
-                 under any type; it stays for users who chose winc as the default program while
-                 earlier versions listed it, whose choice names this ProgID. -->
+                 Windows Installer, so these hold a placeholder. The forge.<type> ProgID is not listed
+                 under any type unless the optional FileTypes feature is installed; a choice that names
+                 this ProgID shows the type's document icon. -->
             <?foreach Type in $(var.FileTypes)?>
-            <RegistryValue Root="HKLM" Key="Software\Classes\Applications\forge.exe\SupportedTypes" Name=".$(var.Type)" Value="winc" Type="string"/>
+            <RegistryValue Root="HKLM" Key="Software\Classes\Applications\forge.exe\SupportedTypes" Name=".$(var.Type)" Value="forge" Type="string"/>
             <?endforeach?>
             <!-- Each ProgID carries its type's document icon. Explorer shows it for a type whose
-                 chosen program is this ProgID; a choice made through "Open with" names winc.exe
+                 chosen program is this ProgID; a choice made through "Open with" names forge.exe
                  instead and shows its icon. -->
             <?foreach Type in $(var.MarkdownTypes)?>
-            <RegistryValue Root="HKLM" Key="Software\Classes\winc.$(var.Type)" Value="$(var.Type) File" Type="string"/>
-            <RegistryValue Root="HKLM" Key="Software\Classes\winc.$(var.Type)\DefaultIcon" Value="[#Icon_markdown]" Type="string"/>
-            <RegistryValue Root="HKLM" Key="Software\Classes\winc.$(var.Type)\shell\open\command" Value="&quot;[#ForgeExe]&quot; &quot;%1&quot;" Type="string"/>
+            <RegistryValue Root="HKLM" Key="Software\Classes\forge.$(var.Type)" Value="$(var.Type) File" Type="string"/>
+            <RegistryValue Root="HKLM" Key="Software\Classes\forge.$(var.Type)\DefaultIcon" Value="[#Icon_markdown]" Type="string"/>
+            <RegistryValue Root="HKLM" Key="Software\Classes\forge.$(var.Type)\shell\open\command" Value="&quot;[#ForgeExe]&quot; &quot;%1&quot;" Type="string"/>
             <?endforeach?>
             <?foreach Type in $(var.JsonTypes)?>
-            <RegistryValue Root="HKLM" Key="Software\Classes\winc.$(var.Type)" Value="$(var.Type) File" Type="string"/>
-            <RegistryValue Root="HKLM" Key="Software\Classes\winc.$(var.Type)\DefaultIcon" Value="[#Icon_json]" Type="string"/>
-            <RegistryValue Root="HKLM" Key="Software\Classes\winc.$(var.Type)\shell\open\command" Value="&quot;[#ForgeExe]&quot; &quot;%1&quot;" Type="string"/>
+            <RegistryValue Root="HKLM" Key="Software\Classes\forge.$(var.Type)" Value="$(var.Type) File" Type="string"/>
+            <RegistryValue Root="HKLM" Key="Software\Classes\forge.$(var.Type)\DefaultIcon" Value="[#Icon_json]" Type="string"/>
+            <RegistryValue Root="HKLM" Key="Software\Classes\forge.$(var.Type)\shell\open\command" Value="&quot;[#ForgeExe]&quot; &quot;%1&quot;" Type="string"/>
             <?endforeach?>
             <?foreach Type in $(var.ConfigTypes)?>
-            <RegistryValue Root="HKLM" Key="Software\Classes\winc.$(var.Type)" Value="$(var.Type) File" Type="string"/>
-            <RegistryValue Root="HKLM" Key="Software\Classes\winc.$(var.Type)\DefaultIcon" Value="[#Icon_config]" Type="string"/>
-            <RegistryValue Root="HKLM" Key="Software\Classes\winc.$(var.Type)\shell\open\command" Value="&quot;[#ForgeExe]&quot; &quot;%1&quot;" Type="string"/>
+            <RegistryValue Root="HKLM" Key="Software\Classes\forge.$(var.Type)" Value="$(var.Type) File" Type="string"/>
+            <RegistryValue Root="HKLM" Key="Software\Classes\forge.$(var.Type)\DefaultIcon" Value="[#Icon_config]" Type="string"/>
+            <RegistryValue Root="HKLM" Key="Software\Classes\forge.$(var.Type)\shell\open\command" Value="&quot;[#ForgeExe]&quot; &quot;%1&quot;" Type="string"/>
             <?endforeach?>
             <?foreach Type in $(var.MarkupTypes)?>
-            <RegistryValue Root="HKLM" Key="Software\Classes\winc.$(var.Type)" Value="$(var.Type) File" Type="string"/>
-            <RegistryValue Root="HKLM" Key="Software\Classes\winc.$(var.Type)\DefaultIcon" Value="[#Icon_markup]" Type="string"/>
-            <RegistryValue Root="HKLM" Key="Software\Classes\winc.$(var.Type)\shell\open\command" Value="&quot;[#ForgeExe]&quot; &quot;%1&quot;" Type="string"/>
+            <RegistryValue Root="HKLM" Key="Software\Classes\forge.$(var.Type)" Value="$(var.Type) File" Type="string"/>
+            <RegistryValue Root="HKLM" Key="Software\Classes\forge.$(var.Type)\DefaultIcon" Value="[#Icon_markup]" Type="string"/>
+            <RegistryValue Root="HKLM" Key="Software\Classes\forge.$(var.Type)\shell\open\command" Value="&quot;[#ForgeExe]&quot; &quot;%1&quot;" Type="string"/>
             <?endforeach?>
             <?foreach Type in $(var.StyleTypes)?>
-            <RegistryValue Root="HKLM" Key="Software\Classes\winc.$(var.Type)" Value="$(var.Type) File" Type="string"/>
-            <RegistryValue Root="HKLM" Key="Software\Classes\winc.$(var.Type)\DefaultIcon" Value="[#Icon_style]" Type="string"/>
-            <RegistryValue Root="HKLM" Key="Software\Classes\winc.$(var.Type)\shell\open\command" Value="&quot;[#ForgeExe]&quot; &quot;%1&quot;" Type="string"/>
+            <RegistryValue Root="HKLM" Key="Software\Classes\forge.$(var.Type)" Value="$(var.Type) File" Type="string"/>
+            <RegistryValue Root="HKLM" Key="Software\Classes\forge.$(var.Type)\DefaultIcon" Value="[#Icon_style]" Type="string"/>
+            <RegistryValue Root="HKLM" Key="Software\Classes\forge.$(var.Type)\shell\open\command" Value="&quot;[#ForgeExe]&quot; &quot;%1&quot;" Type="string"/>
             <?endforeach?>
             <?foreach Type in $(var.ScriptTypes)?>
-            <RegistryValue Root="HKLM" Key="Software\Classes\winc.$(var.Type)" Value="$(var.Type) File" Type="string"/>
-            <RegistryValue Root="HKLM" Key="Software\Classes\winc.$(var.Type)\DefaultIcon" Value="[#Icon_script]" Type="string"/>
-            <RegistryValue Root="HKLM" Key="Software\Classes\winc.$(var.Type)\shell\open\command" Value="&quot;[#ForgeExe]&quot; &quot;%1&quot;" Type="string"/>
+            <RegistryValue Root="HKLM" Key="Software\Classes\forge.$(var.Type)" Value="$(var.Type) File" Type="string"/>
+            <RegistryValue Root="HKLM" Key="Software\Classes\forge.$(var.Type)\DefaultIcon" Value="[#Icon_script]" Type="string"/>
+            <RegistryValue Root="HKLM" Key="Software\Classes\forge.$(var.Type)\shell\open\command" Value="&quot;[#ForgeExe]&quot; &quot;%1&quot;" Type="string"/>
             <?endforeach?>
             <?foreach Type in $(var.TableTypes)?>
-            <RegistryValue Root="HKLM" Key="Software\Classes\winc.$(var.Type)" Value="$(var.Type) File" Type="string"/>
-            <RegistryValue Root="HKLM" Key="Software\Classes\winc.$(var.Type)\DefaultIcon" Value="[#Icon_table]" Type="string"/>
-            <RegistryValue Root="HKLM" Key="Software\Classes\winc.$(var.Type)\shell\open\command" Value="&quot;[#ForgeExe]&quot; &quot;%1&quot;" Type="string"/>
+            <RegistryValue Root="HKLM" Key="Software\Classes\forge.$(var.Type)" Value="$(var.Type) File" Type="string"/>
+            <RegistryValue Root="HKLM" Key="Software\Classes\forge.$(var.Type)\DefaultIcon" Value="[#Icon_table]" Type="string"/>
+            <RegistryValue Root="HKLM" Key="Software\Classes\forge.$(var.Type)\shell\open\command" Value="&quot;[#ForgeExe]&quot; &quot;%1&quot;" Type="string"/>
             <?endforeach?>
             <?foreach Type in $(var.TextTypes)?>
-            <RegistryValue Root="HKLM" Key="Software\Classes\winc.$(var.Type)" Value="$(var.Type) File" Type="string"/>
-            <RegistryValue Root="HKLM" Key="Software\Classes\winc.$(var.Type)\DefaultIcon" Value="[#Icon_text]" Type="string"/>
-            <RegistryValue Root="HKLM" Key="Software\Classes\winc.$(var.Type)\shell\open\command" Value="&quot;[#ForgeExe]&quot; &quot;%1&quot;" Type="string"/>
+            <RegistryValue Root="HKLM" Key="Software\Classes\forge.$(var.Type)" Value="$(var.Type) File" Type="string"/>
+            <RegistryValue Root="HKLM" Key="Software\Classes\forge.$(var.Type)\DefaultIcon" Value="[#Icon_text]" Type="string"/>
+            <RegistryValue Root="HKLM" Key="Software\Classes\forge.$(var.Type)\shell\open\command" Value="&quot;[#ForgeExe]&quot; &quot;%1&quot;" Type="string"/>
             <?endforeach?>
             <?foreach Type in $(var.JavascriptTypes)?>
-            <RegistryValue Root="HKLM" Key="Software\Classes\winc.$(var.Type)" Value="$(var.Type) File" Type="string"/>
-            <RegistryValue Root="HKLM" Key="Software\Classes\winc.$(var.Type)\DefaultIcon" Value="[#Icon_javascript]" Type="string"/>
-            <RegistryValue Root="HKLM" Key="Software\Classes\winc.$(var.Type)\shell\open\command" Value="&quot;[#ForgeExe]&quot; &quot;%1&quot;" Type="string"/>
+            <RegistryValue Root="HKLM" Key="Software\Classes\forge.$(var.Type)" Value="$(var.Type) File" Type="string"/>
+            <RegistryValue Root="HKLM" Key="Software\Classes\forge.$(var.Type)\DefaultIcon" Value="[#Icon_javascript]" Type="string"/>
+            <RegistryValue Root="HKLM" Key="Software\Classes\forge.$(var.Type)\shell\open\command" Value="&quot;[#ForgeExe]&quot; &quot;%1&quot;" Type="string"/>
             <?endforeach?>
             <?foreach Type in $(var.TypescriptTypes)?>
-            <RegistryValue Root="HKLM" Key="Software\Classes\winc.$(var.Type)" Value="$(var.Type) File" Type="string"/>
-            <RegistryValue Root="HKLM" Key="Software\Classes\winc.$(var.Type)\DefaultIcon" Value="[#Icon_typescript]" Type="string"/>
-            <RegistryValue Root="HKLM" Key="Software\Classes\winc.$(var.Type)\shell\open\command" Value="&quot;[#ForgeExe]&quot; &quot;%1&quot;" Type="string"/>
+            <RegistryValue Root="HKLM" Key="Software\Classes\forge.$(var.Type)" Value="$(var.Type) File" Type="string"/>
+            <RegistryValue Root="HKLM" Key="Software\Classes\forge.$(var.Type)\DefaultIcon" Value="[#Icon_typescript]" Type="string"/>
+            <RegistryValue Root="HKLM" Key="Software\Classes\forge.$(var.Type)\shell\open\command" Value="&quot;[#ForgeExe]&quot; &quot;%1&quot;" Type="string"/>
             <?endforeach?>
             <?foreach Type in $(var.PythonTypes)?>
-            <RegistryValue Root="HKLM" Key="Software\Classes\winc.$(var.Type)" Value="$(var.Type) File" Type="string"/>
-            <RegistryValue Root="HKLM" Key="Software\Classes\winc.$(var.Type)\DefaultIcon" Value="[#Icon_python]" Type="string"/>
-            <RegistryValue Root="HKLM" Key="Software\Classes\winc.$(var.Type)\shell\open\command" Value="&quot;[#ForgeExe]&quot; &quot;%1&quot;" Type="string"/>
+            <RegistryValue Root="HKLM" Key="Software\Classes\forge.$(var.Type)" Value="$(var.Type) File" Type="string"/>
+            <RegistryValue Root="HKLM" Key="Software\Classes\forge.$(var.Type)\DefaultIcon" Value="[#Icon_python]" Type="string"/>
+            <RegistryValue Root="HKLM" Key="Software\Classes\forge.$(var.Type)\shell\open\command" Value="&quot;[#ForgeExe]&quot; &quot;%1&quot;" Type="string"/>
             <?endforeach?>
             <?foreach Type in $(var.RustTypes)?>
-            <RegistryValue Root="HKLM" Key="Software\Classes\winc.$(var.Type)" Value="$(var.Type) File" Type="string"/>
-            <RegistryValue Root="HKLM" Key="Software\Classes\winc.$(var.Type)\DefaultIcon" Value="[#Icon_rust]" Type="string"/>
-            <RegistryValue Root="HKLM" Key="Software\Classes\winc.$(var.Type)\shell\open\command" Value="&quot;[#ForgeExe]&quot; &quot;%1&quot;" Type="string"/>
+            <RegistryValue Root="HKLM" Key="Software\Classes\forge.$(var.Type)" Value="$(var.Type) File" Type="string"/>
+            <RegistryValue Root="HKLM" Key="Software\Classes\forge.$(var.Type)\DefaultIcon" Value="[#Icon_rust]" Type="string"/>
+            <RegistryValue Root="HKLM" Key="Software\Classes\forge.$(var.Type)\shell\open\command" Value="&quot;[#ForgeExe]&quot; &quot;%1&quot;" Type="string"/>
             <?endforeach?>
             <?foreach Type in $(var.GoTypes)?>
-            <RegistryValue Root="HKLM" Key="Software\Classes\winc.$(var.Type)" Value="$(var.Type) File" Type="string"/>
-            <RegistryValue Root="HKLM" Key="Software\Classes\winc.$(var.Type)\DefaultIcon" Value="[#Icon_go]" Type="string"/>
-            <RegistryValue Root="HKLM" Key="Software\Classes\winc.$(var.Type)\shell\open\command" Value="&quot;[#ForgeExe]&quot; &quot;%1&quot;" Type="string"/>
+            <RegistryValue Root="HKLM" Key="Software\Classes\forge.$(var.Type)" Value="$(var.Type) File" Type="string"/>
+            <RegistryValue Root="HKLM" Key="Software\Classes\forge.$(var.Type)\DefaultIcon" Value="[#Icon_go]" Type="string"/>
+            <RegistryValue Root="HKLM" Key="Software\Classes\forge.$(var.Type)\shell\open\command" Value="&quot;[#ForgeExe]&quot; &quot;%1&quot;" Type="string"/>
             <?endforeach?>
             <?foreach Type in $(var.CTypes)?>
-            <RegistryValue Root="HKLM" Key="Software\Classes\winc.$(var.Type)" Value="$(var.Type) File" Type="string"/>
-            <RegistryValue Root="HKLM" Key="Software\Classes\winc.$(var.Type)\DefaultIcon" Value="[#Icon_c]" Type="string"/>
-            <RegistryValue Root="HKLM" Key="Software\Classes\winc.$(var.Type)\shell\open\command" Value="&quot;[#ForgeExe]&quot; &quot;%1&quot;" Type="string"/>
+            <RegistryValue Root="HKLM" Key="Software\Classes\forge.$(var.Type)" Value="$(var.Type) File" Type="string"/>
+            <RegistryValue Root="HKLM" Key="Software\Classes\forge.$(var.Type)\DefaultIcon" Value="[#Icon_c]" Type="string"/>
+            <RegistryValue Root="HKLM" Key="Software\Classes\forge.$(var.Type)\shell\open\command" Value="&quot;[#ForgeExe]&quot; &quot;%1&quot;" Type="string"/>
             <?endforeach?>
             <?foreach Type in $(var.CodeTypes)?>
-            <RegistryValue Root="HKLM" Key="Software\Classes\winc.$(var.Type)" Value="$(var.Type) File" Type="string"/>
-            <RegistryValue Root="HKLM" Key="Software\Classes\winc.$(var.Type)\DefaultIcon" Value="[#Icon_code]" Type="string"/>
-            <RegistryValue Root="HKLM" Key="Software\Classes\winc.$(var.Type)\shell\open\command" Value="&quot;[#ForgeExe]&quot; &quot;%1&quot;" Type="string"/>
+            <RegistryValue Root="HKLM" Key="Software\Classes\forge.$(var.Type)" Value="$(var.Type) File" Type="string"/>
+            <RegistryValue Root="HKLM" Key="Software\Classes\forge.$(var.Type)\DefaultIcon" Value="[#Icon_code]" Type="string"/>
+            <RegistryValue Root="HKLM" Key="Software\Classes\forge.$(var.Type)\shell\open\command" Value="&quot;[#ForgeExe]&quot; &quot;%1&quot;" Type="string"/>
             <?endforeach?>
             <?foreach Type in $(var.ProjectTypes)?>
-            <RegistryValue Root="HKLM" Key="Software\Classes\winc.$(var.Type)" Value="$(var.Type) File" Type="string"/>
-            <RegistryValue Root="HKLM" Key="Software\Classes\winc.$(var.Type)\DefaultIcon" Value="[#Icon_project]" Type="string"/>
-            <RegistryValue Root="HKLM" Key="Software\Classes\winc.$(var.Type)\shell\open\command" Value="&quot;[#ForgeExe]&quot; &quot;%1&quot;" Type="string"/>
+            <RegistryValue Root="HKLM" Key="Software\Classes\forge.$(var.Type)" Value="$(var.Type) File" Type="string"/>
+            <RegistryValue Root="HKLM" Key="Software\Classes\forge.$(var.Type)\DefaultIcon" Value="[#Icon_project]" Type="string"/>
+            <RegistryValue Root="HKLM" Key="Software\Classes\forge.$(var.Type)\shell\open\command" Value="&quot;[#ForgeExe]&quot; &quot;%1&quot;" Type="string"/>
             <?endforeach?>
           </Component>
           <!-- Optional, on by default: lists the ProgIDs under the types. A handler listed there
                makes Windows ask once which program to use. Install with ADDLOCAL=Main to leave it
-               out; an upgrade keeps the earlier choice. -->
+               out; an upgrade keeps the existing choice. -->
           <Component Id="FileTypeListing" Guid="*" Win64="yes">
-            <RegistryValue Root="HKLM" Key="Software\DEEIX\winc\MSI" Name="File Types" Type="integer" Value="1" KeyPath="yes"/>
+            <RegistryValue Root="HKLM" Key="Software\Forge\MSI" Name="File Types" Type="integer" Value="1" KeyPath="yes"/>
             <!-- The shell reads only the value names; the data is a placeholder, as above. -->
             <?foreach Type in $(var.FileTypes)?>
-            <RegistryValue Root="HKLM" Key="Software\Classes\.$(var.Type)\OpenWithProgids" Name="winc.$(var.Type)" Value="winc" Type="string"/>
+            <RegistryValue Root="HKLM" Key="Software\Classes\.$(var.Type)\OpenWithProgids" Name="forge.$(var.Type)" Value="forge" Type="string"/>
             <?endforeach?>
           </Component>
           <Directory Id="ICONSFOLDER" Name="icons">
@@ -179,46 +177,46 @@
             </Component>
             <?endforeach?>
           </Directory>
-          <!-- Explorer context menu: one "Open with Winc" for every file, under the * class, which
-               leaves each type's default program alone, and "Open in Winc" on a folder and on the
+          <!-- Explorer context menu: one "Open with Forge" for every file, under the * class, which
+               leaves each type's default program alone, and "Open in Forge" on a folder and on the
                empty space inside one (also the desktop), where %V is that folder. Windows 11 shows
                these under "Show more options". Its own feature, off by default: install with
                ADDLOCAL=ALL to add it, or add it later with ADDLOCAL=ContextMenu and the same
                INSTALLFOLDER. An upgrade from a version that always added it keeps it. The program
                is named through its folder: a feature may not refer to a file of another one. -->
           <Component Id="ContextMenu" Guid="*" Win64="yes">
-            <RegistryValue Root="HKLM" Key="Software\Classes\Directory\shell\winc" Value="Open in Forge" Type="string" KeyPath="yes"/>
-            <RegistryValue Root="HKLM" Key="Software\Classes\Directory\shell\winc" Name="Icon" Value="[INSTALLFOLDER]forge.exe,0" Type="string"/>
-            <RegistryValue Root="HKLM" Key="Software\Classes\Directory\shell\winc\command" Value="&quot;[INSTALLFOLDER]forge.exe&quot; &quot;%V&quot;" Type="string"/>
-            <RegistryValue Root="HKLM" Key="Software\Classes\Directory\Background\shell\winc" Value="Open in Forge" Type="string"/>
-            <RegistryValue Root="HKLM" Key="Software\Classes\Directory\Background\shell\winc" Name="Icon" Value="[INSTALLFOLDER]forge.exe,0" Type="string"/>
-            <RegistryValue Root="HKLM" Key="Software\Classes\Directory\Background\shell\winc\command" Value="&quot;[INSTALLFOLDER]forge.exe&quot; &quot;%V&quot;" Type="string"/>
-            <RegistryValue Root="HKLM" Key="Software\Classes\*\shell\winc" Value="Open with Forge" Type="string"/>
-            <RegistryValue Root="HKLM" Key="Software\Classes\*\shell\winc" Name="Icon" Value="[INSTALLFOLDER]forge.exe,0" Type="string"/>
-            <RegistryValue Root="HKLM" Key="Software\Classes\*\shell\winc\command" Value="&quot;[INSTALLFOLDER]forge.exe&quot; &quot;%1&quot;" Type="string"/>
+            <RegistryValue Root="HKLM" Key="Software\Classes\Directory\shell\forge" Value="Open in Forge" Type="string" KeyPath="yes"/>
+            <RegistryValue Root="HKLM" Key="Software\Classes\Directory\shell\forge" Name="Icon" Value="[INSTALLFOLDER]forge.exe,0" Type="string"/>
+            <RegistryValue Root="HKLM" Key="Software\Classes\Directory\shell\forge\command" Value="&quot;[INSTALLFOLDER]forge.exe&quot; &quot;%V&quot;" Type="string"/>
+            <RegistryValue Root="HKLM" Key="Software\Classes\Directory\Background\shell\forge" Value="Open in Forge" Type="string"/>
+            <RegistryValue Root="HKLM" Key="Software\Classes\Directory\Background\shell\forge" Name="Icon" Value="[INSTALLFOLDER]forge.exe,0" Type="string"/>
+            <RegistryValue Root="HKLM" Key="Software\Classes\Directory\Background\shell\forge\command" Value="&quot;[INSTALLFOLDER]forge.exe&quot; &quot;%V&quot;" Type="string"/>
+            <RegistryValue Root="HKLM" Key="Software\Classes\*\shell\forge" Value="Open with Forge" Type="string"/>
+            <RegistryValue Root="HKLM" Key="Software\Classes\*\shell\forge" Name="Icon" Value="[INSTALLFOLDER]forge.exe,0" Type="string"/>
+            <RegistryValue Root="HKLM" Key="Software\Classes\*\shell\forge\command" Value="&quot;[INSTALLFOLDER]forge.exe&quot; &quot;%1&quot;" Type="string"/>
           </Component>
-          <!-- The winc: URL scheme: winc://file/<absolute path>[:line[:column]] opens a file or
-               folder in winc, which receives the whole link as its argument. The shell checks only
+          <!-- The forge: URL scheme: forge://file/<absolute path>[:line[:column]] opens a file or
+               folder in Forge, which receives the whole link as its argument. The shell checks only
                that "URL Protocol" exists; an empty value means Null to Windows Installer, so it
                holds a placeholder. -->
           <Component Id="UrlScheme" Guid="*" Win64="yes">
-            <RegistryValue Root="HKLM" Key="Software\Classes\winc" Value="URL:Forge" Type="string" KeyPath="yes"/>
-            <RegistryValue Root="HKLM" Key="Software\Classes\winc" Name="URL Protocol" Value="winc" Type="string"/>
-            <RegistryValue Root="HKLM" Key="Software\Classes\winc\DefaultIcon" Value="[#ForgeExe],0" Type="string"/>
-            <RegistryValue Root="HKLM" Key="Software\Classes\winc\shell\open\command" Value="&quot;[#ForgeExe]&quot; &quot;%1&quot;" Type="string"/>
+            <RegistryValue Root="HKLM" Key="Software\Classes\forge" Value="URL:Forge" Type="string" KeyPath="yes"/>
+            <RegistryValue Root="HKLM" Key="Software\Classes\forge" Name="URL Protocol" Value="forge" Type="string"/>
+            <RegistryValue Root="HKLM" Key="Software\Classes\forge\DefaultIcon" Value="[#ForgeExe],0" Type="string"/>
+            <RegistryValue Root="HKLM" Key="Software\Classes\forge\shell\open\command" Value="&quot;[#ForgeExe]&quot; &quot;%1&quot;" Type="string"/>
           </Component>
-          <!-- App Paths lets Explorer's address bar and the Run dialog resolve winc to winc.exe.
+          <!-- App Paths lets Explorer's address bar and the Run dialog resolve forge to forge.exe.
                Omit the Path value to preserve the launched process's PATH. -->
           <Component Id="AppPath" Guid="*" Win64="yes">
             <RegistryValue Root="HKLM" Key="Software\Microsoft\Windows\CurrentVersion\App Paths\forge.exe" Value="[#ForgeExe]" Type="string" KeyPath="yes"/>
           </Component>
           <Directory Id="BINFOLDER" Name="bin">
             <Component Id="CommandLine" Guid="*" Win64="yes">
-              <File Id="WincLauncher" Source="$(var.Source)\bin\winc" KeyPath="yes"/>
-              <Environment Id="WincPath" Name="PATH" Value="[BINFOLDER]" Action="set" Part="last" System="yes" Permanent="no"/>
+              <File Id="ForgeLauncher" Source="$(var.Source)\bin\forge" KeyPath="yes"/>
+              <Environment Id="ForgePath" Name="PATH" Value="[BINFOLDER]" Action="set" Part="last" System="yes" Permanent="no"/>
             </Component>
             <Component Id="CommandLineCmd" Guid="*" Win64="yes">
-              <File Id="WincLauncherCmd" Source="$(var.Source)\bin\winc.cmd" KeyPath="yes"/>
+              <File Id="ForgeLauncherCmd" Source="$(var.Source)\bin\forge.cmd" KeyPath="yes"/>
             </Component>
           </Directory>
         </Directory>
@@ -228,7 +226,7 @@
           <Component Id="StartMenu" Guid="*" Win64="yes">
             <Shortcut Id="StartMenuShortcut" Name="Forge" Target="[#ForgeExe]" WorkingDirectory="INSTALLFOLDER" Icon="WincIcon"/>
             <RemoveFolder Id="ApplicationProgramsFolder" On="uninstall"/>
-            <RegistryValue Root="HKCU" Key="Software\DEEIX\winc\MSI" Name="Start Menu Shortcut" Type="integer" Value="1" KeyPath="yes"/>
+            <RegistryValue Root="HKCU" Key="Software\Forge\MSI" Name="Start Menu Shortcut" Type="integer" Value="1" KeyPath="yes"/>
           </Component>
         </Directory>
       </Directory>

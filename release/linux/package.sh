@@ -25,13 +25,13 @@ desktop-file-validate "$appdir/usr/share/applications/winc.desktop"
 deb="$workdir/deb"
 mkdir -p "$deb/DEBIAN" "$deb/usr/share/doc/winc" "$bundle/deb" "$bundle/appimage"
 cp -a "$appdir/usr" "$deb/"
-# File manager context menus and the winc:// link handler belong to the installed package only: the
+# File manager context menus and the forge:// link handler belong to the installed package only: the
 # AppImage installs nothing.
 install -m644 release/linux/winc-url-handler.desktop "$deb/usr/share/applications/"
-# The .winc-project type; the shared-mime-info trigger updates the database.
+# The .forge-project type; the shared-mime-info trigger updates the database.
 install -Dm644 release/linux/winc.xml "$deb/usr/share/mime/packages/winc.xml"
 install -Dm644 crates/winc-app/assets/file-icons/project.svg \
-  "$deb/usr/share/icons/hicolor/scalable/mimetypes/application-x-winc-project.svg"
+  "$deb/usr/share/icons/hicolor/scalable/mimetypes/application-x-forge-project.svg"
 desktop-file-validate "$deb/usr/share/applications/winc-url-handler.desktop"
 install -Dm644 release/linux/file-manager/winc-open-file.desktop release/linux/file-manager/winc-open-folder.desktop \
   -t "$deb/usr/share/kio/servicemenus"

@@ -16,7 +16,7 @@ mod windows;
 pub(crate) struct Integration {
     /// 资源管理器的右键菜单是否显示。
     pub menu: bool,
-    /// Winc 是否列在各文件类型的候选程序中。
+    /// Forge 是否列在各文件类型的候选程序中。
     pub types: bool,
 }
 
@@ -49,7 +49,7 @@ pub(crate) fn show_menu(on: bool) {
     let _ = on;
 }
 
-/// 把 Winc 列入各文件类型的候选程序或从中去掉；其他平台上什么也不做。
+/// 把 Forge 列入各文件类型的候选程序或从中去掉；其他平台上什么也不做。
 pub(crate) fn list_types(on: bool) {
     #[cfg(windows)]
     windows::list_types(on);

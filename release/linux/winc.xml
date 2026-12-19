@@ -1,13 +1,13 @@
 <?xml version="1.0" encoding="UTF-8"?>
-<!-- Winc's project file type, installed to /usr/share/mime/packages so that file managers open
-     .winc-project files with Winc (winc.desktop lists the type) and show its document icon,
-     installed as hicolor/scalable/mimetypes/application-x-winc-project.svg. -->
+<!-- Forge's project file type, installed to /usr/share/mime/packages so that file managers open
+     .forge-project files with Forge (winc.desktop lists the type) and show its document icon,
+     installed as hicolor/scalable/mimetypes/application-x-forge-project.svg. -->
 <mime-info xmlns="http://www.freedesktop.org/standards/shared-mime-info">
-  <mime-type type="application/x-winc-project">
-    <comment>Winc project</comment>
-    <comment xml:lang="zh_CN">Winc 项目</comment>
+  <mime-type type="application/x-forge-project">
+    <comment>Forge project</comment>
+    <comment xml:lang="zh_CN">Forge 项目</comment>
     <sub-class-of type="application/json"/>
-    <icon name="application-x-winc-project"/>
-    <glob pattern="*.winc-project"/>
+    <icon name="application-x-forge-project"/>
+    <glob pattern="*.forge-project"/>
   </mime-type>
 </mime-info>

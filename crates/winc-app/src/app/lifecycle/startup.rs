@@ -19,7 +19,7 @@ impl App {
         let compact = config.compact_folders != Some(false);
         let sort_order = config.tree_sort_order.unwrap_or_default();
         let details = config.tree_show_details == Some(true);
-        let staging = config.git_staging_area == Some(true);
+        let staging = config.git_staging_area_on();
         let docked =
             config.git_log_placement.unwrap_or_default() == winc_config::LogPlacement::Panel;
         let mut needs_rescan = false;

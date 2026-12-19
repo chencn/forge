@@ -15,10 +15,10 @@ Forge 本地发版脚本（Windows x64，自用）。
 默认使用本机已有的 .tmp/forge.key 和 .tmp/forge.key.pub（不会被 Git 跟踪），也支持环境变量：
   $env:TAURI_SIGNING_PRIVATE_KEY = 'D:\app\code\forge\.tmp\forge.key'
   $env:TAURI_SIGNING_PRIVATE_KEY_PASSWORD = ''   # 旧私钥未设密码时留空，有密码则填实际密码
-  pwsh .\release-local.ps1
+  pwsh .\scripts\release-local.ps1
 
 也可以显式指定密钥：
-  pwsh .\release-local.ps1 -KeyPath .\.tmp\forge.key -KeyPassword ''
+  pwsh .\scripts\release-local.ps1 -KeyPath .\.tmp\forge.key -KeyPassword ''
 
 说明：
   * 本机若只有 x86_64-pc-windows-gnu 工具链，也能生成本地安装包；GitHub CI 仍会用 MSVC 重新构建。
@@ -46,10 +46,10 @@ TAURI_SIGNING_PRIVATE_KEY 私钥文件路径；默认取环境变量或 .tmp/for
 TAURI_SIGNING_PRIVATE_KEY_PASSWORD 密码；不传时沿用当前环境变量或空密码。
 
 .EXAMPLE
-pwsh .\release-local.ps1
+pwsh .\scripts\release-local.ps1
 
 .EXAMPLE
-pwsh .\release-local.ps1 -SkipBuild -RunTests
+pwsh .\scripts\release-local.ps1 -SkipBuild -RunTests
 #>
 [CmdletBinding()]
 param(
@@ -63,7 +63,8 @@ param(
 
 $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
-$root = $PSScriptRoot
+# 脚本位于 scripts/，仓库根目录是上一级。
+$root = Split-Path -Parent $PSScriptRoot
 Set-Location -LiteralPath $root
 
 function Write-Step([string]$Message) {
@@ -313,9 +314,9 @@ foreach ($legalName in @('LICENSE', 'NOTICE')) {
     }
 }
 
-$launcher = [IO.File]::ReadAllText((Join-Path $root 'release/windows/winc')).Replace("`r`n", "`n")
-Write-Utf8NoBom (Join-Path $portableStage 'bin/winc') $launcher
-Copy-Item -LiteralPath (Join-Path $root 'release/windows/winc.cmd') -Destination (Join-Path $portableStage 'bin/winc.cmd') -Force
+$launcher = [IO.File]::ReadAllText((Join-Path $root 'release/windows/forge')).Replace("`r`n", "`n")
+Write-Utf8NoBom (Join-Path $portableStage 'bin/forge') $launcher
+Copy-Item -LiteralPath (Join-Path $root 'release/windows/forge.cmd') -Destination (Join-Path $portableStage 'bin/forge.cmd') -Force
 Copy-Item -LiteralPath (Join-Path $root 'release/windows/portable-data-readme.txt') -Destination (Join-Path $portableStage 'data/README.txt') -Force
 
 $icon = Join-Path $bundleDir 'icons/winc.ico'
@@ -351,7 +352,7 @@ Add-Type -AssemblyName System.IO.Compression.FileSystem
 $zip = [IO.Compression.ZipFile]::OpenRead($portablePath)
 try {
     $zipEntries = @($zip.Entries | ForEach-Object { $_.FullName.Replace('\', '/') })
-    $requiredEntries = @('forge.exe', 'winc-pty.exe', 'conpty.dll', 'OpenConsole.exe', 'winc-watch', 'bin/winc', 'data/README.txt', 'winc.ico')
+    $requiredEntries = @('forge.exe', 'winc-pty.exe', 'conpty.dll', 'OpenConsole.exe', 'winc-watch', 'bin/forge', 'data/README.txt', 'winc.ico')
     foreach ($required in $requiredEntries) {
         if ($zipEntries -notcontains $required) {
             Fail "便携包缺少条目：$required"

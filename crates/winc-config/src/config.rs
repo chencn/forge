@@ -438,9 +438,9 @@ pub struct Config {
     pub remote_local_folders: BTreeMap<String, String>,
     /// 远端的仓库没有设置提交者的姓名或邮箱时，是否用本机 Git 配置中的补上，默认为否。
     pub remote_git_identity: Option<bool>,
-    /// 所有远端主机默认的安装目录（如 `~/.local/share/winc-server`），放服务程序和其下 `shell`
+    /// 所有远端主机默认的安装目录（如 `~/.local/share/forge-server`），放服务程序和其下 `shell`
     /// 中的 shell 集成脚本，单台主机在 `remote.hosts` 中的 `serverDir` 优先；未设置时使用
-    /// `~/.winc-server`。
+    /// `~/.forge-server`。
     pub remote_server_dir: Option<String>,
     /// 所有远端主机默认的环境变量，与单台主机在 `remote.hosts` 中的 `env` 合并，同名时以
     /// 单台主机的为准。
@@ -481,10 +481,11 @@ pub struct Config {
     /// 自建平台的域名（小写）→ 平台（`github`、`gitlab`、`bitbucket`、`gitea`），决定提交、分支的
     /// 网页链接怎么写；没写的域名按名字判断。
     pub git_forges: BTreeMap<String, String>,
-    /// 提交视图的更改列表是否按目录树显示，默认为否（平铺显示）。
+    /// 提交视图的更改列表是否按目录树显示。未设置时，Git 模块打开则按目录树显示，
+    /// 关闭时由状态文件中的设置决定。
     pub git_commit_tree: Option<bool>,
-    /// 提交视图是否使用暂存区视图（按暂存区分组，提交暂存区的内容），默认为否，用勾选决定提交的
-    /// 内容。
+    /// 提交视图是否使用暂存区视图（按暂存区分组，提交暂存区的内容）。未设置时随 Git 模块
+    /// 开关：打开 Git 模块默认使用暂存区视图，关闭时用勾选决定提交的内容。
     pub git_staging_area: Option<bool>,
     /// 暂存区视图中没有暂存任何内容时，提交前是否询问暂存全部更改，默认为是。
     pub git_confirm_commit_all: Option<bool>,
@@ -1076,6 +1077,29 @@ impl Config {
     ///
     /// 上限 21 是 WCAG 对比度的最大值，即黑底白字之比。
     pub const CONTRAST_RANGE: std::ops::RangeInclusive<f32> = 0.0..=21.0;
+
+    /// 提交视图是否使用暂存区布局（`git.stagingArea`）。
+    ///
+    /// 配置中没有写时随 Git 模块开关：Git 模块打开时默认使用暂存区布局，关闭时默认不用。
+    pub fn git_staging_area_on(&self) -> bool {
+        self.git_staging_area
+            .unwrap_or_else(|| self.git_enabled.unwrap_or(false))
+    }
+
+    /// 暂存区为空时，提交全部更改前是否确认（`git.confirmCommitAll`）。
+    ///
+    /// 配置中没有写时默认为是。
+    pub fn git_confirm_commit_all_on(&self) -> bool {
+        self.git_confirm_commit_all != Some(false)
+    }
+
+    /// 提交视图的更改列表是否按目录树显示（`git.commitTree`）。
+    ///
+    /// 配置中没有写时：Git 模块打开则默认按目录树显示；关闭时返回 `legacy`。
+    pub fn git_commit_tree_on(&self, legacy: bool) -> bool {
+        self.git_commit_tree
+            .unwrap_or_else(|| self.git_enabled.unwrap_or(false) || legacy)
+    }
 
     /// 读取用户级配置，返回配置和读取过程中发现的问题（可能有多条）。
     ///

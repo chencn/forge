@@ -432,6 +432,9 @@ fn git_app_in(name: &str, long: bool, dark: bool) -> Option<(App, PathBuf)> {
 
 fn open_git_app(dir: &Path, dark: bool) -> Option<(App, PathBuf)> {
     let mut app = app_with(dir, dark);
+    // 这些用例按原来的默认布局（勾选式、平铺）编写，显式写出来避免受 Git 模块默认值影响。
+    app.config.git_staging_area = Some(false);
+    app.config.git_commit_tree = Some(false);
     app.settings_toggle(Setting::GitModule);
     if git_unusable(&app) {
         return None;

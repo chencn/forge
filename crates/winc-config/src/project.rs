@@ -1,4 +1,4 @@
-//! 项目文件（`.winc-project`）：一组目录的定义，可提交到版本库。
+//! 项目文件（`.forge-project`）：一组目录的定义，可提交到版本库。
 //!
 //! 文件为 JSONC，`folders` 列出各目录：`path` 为相对项目文件所在目录的路径或绝对路径，`name`
 //! 为可选的显示名；远端目录另写 `host`（`ssh` 主机名），`path` 为远端绝对路径。第一项为打开的
@@ -21,7 +21,7 @@ use crate::Json;
 use crate::files::write_atomic;
 
 /// 项目文件的扩展名，不含点。
-pub const PROJECT_EXTENSION: &str = "winc-project";
+pub const PROJECT_EXTENSION: &str = "forge-project";
 
 /// 项目文件中的一个目录。
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -44,8 +44,8 @@ pub enum ProjectError {
 /// 项目文件属于哪个编辑器。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ProjectKind {
-    /// Winc 的 `.winc-project`，可以改写。
-    Winc,
+    /// Forge 的 `.forge-project`，可以改写。
+    Forge,
     /// VS Code 的 `.code-workspace`。
     VsCode,
     /// Sublime Text 的 `.sublime-project`。
@@ -54,7 +54,7 @@ pub enum ProjectKind {
     Idea,
 }
 
-/// 能打开的项目文件的扩展名（不含点），Winc 的在前。
+/// 能打开的项目文件的扩展名（不含点），Forge 的在前。
 pub const PROJECT_EXTENSIONS: &[&str] = &[
     PROJECT_EXTENSION,
     "code-workspace",
@@ -66,7 +66,7 @@ pub const PROJECT_EXTENSIONS: &[&str] = &[
 pub fn project_kind(path: &Path) -> Option<ProjectKind> {
     let ext = path.extension()?.to_str()?.to_ascii_lowercase();
     match ext.as_str() {
-        PROJECT_EXTENSION => Some(ProjectKind::Winc),
+        PROJECT_EXTENSION => Some(ProjectKind::Forge),
         "code-workspace" => Some(ProjectKind::VsCode),
         "sublime-project" => Some(ProjectKind::Sublime),
         "ipr" => Some(ProjectKind::Idea),
@@ -74,9 +74,9 @@ pub fn project_kind(path: &Path) -> Option<ProjectKind> {
     }
 }
 
-/// `path` 是否为 Winc 的项目文件：扩展名为 [`PROJECT_EXTENSION`]，不区分大小写。
+/// `path` 是否为 Forge 的项目文件：扩展名为 [`PROJECT_EXTENSION`]，不区分大小写。
 pub fn is_project_file(path: &Path) -> bool {
-    project_kind(path) == Some(ProjectKind::Winc)
+    project_kind(path) == Some(ProjectKind::Forge)
 }
 
 /// 读取项目文件 `path`（种类见 [`project_kind`]），返回其中的目录，按文件中的顺序。
@@ -92,7 +92,7 @@ pub fn read_project(path: &Path) -> Result<Vec<ProjectFolder>, ProjectError> {
     let dir = path.parent().unwrap_or(Path::new(""));
     let folders = match kind {
         ProjectKind::Idea => foreign::parse_ipr(&text, dir),
-        ProjectKind::Winc | ProjectKind::VsCode | ProjectKind::Sublime => parse_project(&text, dir),
+        ProjectKind::Forge | ProjectKind::VsCode | ProjectKind::Sublime => parse_project(&text, dir),
     };
     folders.ok_or(ProjectError::Invalid)
 }

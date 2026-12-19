@@ -279,11 +279,10 @@ impl App {
         self.git_commit_resumed();
     }
 
-    /// 提交视图是否按目录树显示更改列表：优先读配置 `git.commitTree`，未配置时兼容旧状态文件。
+    /// 提交视图是否按目录树显示更改列表：优先读配置 `git.commitTree`，未配置时 Git 模块打开
+    /// 则按目录树显示，关闭时返回状态文件中的设置。
     pub(crate) fn git_commit_tree_on(&self) -> bool {
-        self.config
-            .git_commit_tree
-            .unwrap_or(self.state.commit_tree)
+        self.config.git_commit_tree_on(self.state.commit_tree)
     }
 
     /// 在按目录排成树和平铺之间切换更改列表：与设置中「Git」一页的「树形显示更改」是同一项（`git.commitTree`）。
@@ -295,7 +294,7 @@ impl App {
     pub(in crate::app) fn apply_commit_layout(&mut self) {
         let flat = !self.git_commit_tree_on();
         self.git.commit.set_flat(flat);
-        // 展开、收起动画保存着旧模式的行，切换后立即按新模式绘制。
+        // 展开、收起动画保存着上一次布局的行，切换后立即按当前布局绘制。
         self.git.commit.motion = None;
         self.git.commit.fold_motion = None;
         self.git.commit.shift = None;

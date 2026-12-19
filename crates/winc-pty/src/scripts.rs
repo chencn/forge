@@ -30,13 +30,13 @@ pub const LAUNCH: &[(&str, &str)] = &[("wsl.sh", include_str!("../shell/wsl.sh")
 const REMOTE_OPEN: &[(&str, &str)] = &[("winc-open.sh", include_str!("../shell/winc-open.sh"))];
 
 /// 远端主机上默认放集成脚本的目录，相对于用户的主目录：服务程序安装目录下的 `shell`。
-pub const REMOTE_DIR: &str = ".winc-server/shell";
+pub const REMOTE_DIR: &str = ".forge-server/shell";
 
 /// 把 shell 集成脚本写到远端：第一个参数是服务程序的安装目录，其后是成对的相对路径和内容。
 /// 默认目录和相对目录按登录时的主目录解释。成功后返回脚本目录的绝对路径，供切换到项目目录后
 /// 启动 shell 使用。每次写到独立的临时文件再改名，多个客户端可以同时连接。
 pub const REMOTE_INSTALL: &str = concat!(
-    r#"umask 077; case $1 in "") d=$HOME/.winc-server ;; "~/"*) d=$HOME/${1#"~/"} ;; "#,
+    r#"umask 077; case $1 in "") d=$HOME/.forge-server ;; "~/"*) d=$HOME/${1#"~/"} ;; "#,
     r#"/*|[A-Za-z]:/*) d=$1 ;; *) d=$HOME/$1 ;; esac; d=$d/shell; shift; "#,
     r#"while [ $# -gt 1 ]; do f=$d/$1; tmp=$f.new.$$; "#,
     r#"mkdir -p "${f%/*}" && (set -C; printf %s "$2" > "$tmp") || exit 1; "#,
@@ -123,7 +123,7 @@ mod tests {
         assert_eq!(names.len(), 8);
     }
 
-    /// 集成脚本写到服务程序安装目录下的 `shell`：目录留空时是 `~/.winc-server`，`~/` 开头的
+    /// 集成脚本写到服务程序安装目录下的 `shell`：目录留空时是 `~/.forge-server`，`~/` 开头的
     /// 和其他相对目录从主目录算起，绝对路径原样使用。
     #[cfg(unix)]
     #[test]

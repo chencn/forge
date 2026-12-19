@@ -33,8 +33,8 @@ fn writes_follow_symlinks_and_keep_permissions() {
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
-/// 旧版 Forge 1.x 的配置（没有 config.json、只有 settings.json / history.json）在启动时整目录清掉，
-/// 本机数据目录一并重置；已经写过 2.0 的 config.json 后不再删除。
+/// Forge 2.0.0 之前的配置（没有 config.json、只有 settings.json / history.json）在启动时整目录清掉，
+/// 本机数据目录一并重置；已有 config.json 后不再删除。
 #[test]
 fn legacy_forge_config_is_reset_once() {
     let root = scratch("legacy-reset");
@@ -50,7 +50,7 @@ fn legacy_forge_config_is_reset_once() {
     assert!(!config.exists());
     assert!(!state.exists());
 
-    // 2.0 自己写下的配置和状态保留：已有 config.json 时不做任何删除。
+    // 已有 config.json 时保留配置和状态，不做删除。
     std::fs::create_dir_all(&config).unwrap();
     std::fs::write(config.join("config.json"), "{}").unwrap();
     std::fs::write(config.join("settings.json"), "{}").unwrap();
@@ -60,7 +60,7 @@ fn legacy_forge_config_is_reset_once() {
     assert!(config.join("config.json").exists());
     assert!(state.join("state.json").exists());
 
-    // 全新安装（没有任何旧版文件）不处理。
+    // 没有这些标志文件时不处理。
     let fresh = root.join("fresh").join(APP_DIR);
     std::fs::create_dir_all(&fresh).unwrap();
     assert!(!reset_legacy_in(&fresh, None));

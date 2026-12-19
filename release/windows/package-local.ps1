@@ -6,7 +6,7 @@
 #        pwsh release/windows/package-local.ps1
 #      产物：dist/Forge_<VERSION>_x64-setup.exe
 #
-#   2) 同时生成线上升级用的 latest.json（沿用 Forge 1.x 的升级地址和 minisign 公钥）：
+#   2) 同时生成线上升级用的 latest.json（使用升级地址和 minisign 公钥）：
 #        $env:TAURI_SIGNING_PRIVATE_KEY = 'D:\app\code\forge\.tmp\forge.key'
 #        $env:TAURI_SIGNING_PRIVATE_KEY_PASSWORD = ''   # 旧私钥未设密码时留空；有密码则填实际密码
 #        pwsh release/windows/package-local.ps1
@@ -41,7 +41,7 @@ if (-not (Test-Path "$release/forge.exe")) {
 $bundle = "$release/bundle"
 $stage = "$bundle/stage-local"
 $outDir = if ($OutputDirectory) { $OutputDirectory } else { "$root/dist" }
-# 沿用 Forge 1.x（Tauri）的安装包文件名。
+# 安装包文件名使用 Forge_<version>_x64。
 $stem = "Forge_${version}_x64"
 
 foreach ($name in @('forge.exe', 'winc-pty.exe')) {
@@ -62,9 +62,9 @@ foreach ($name in @('forge.exe', 'winc-pty.exe', 'conpty.dll', 'OpenConsole.exe'
 }
 foreach ($legal in @("$root/LICENSE", "$root/NOTICE")) { if (Test-Path $legal) { Copy-Item $legal $stage -Force } }
 Copy-Item "$bundle/icons/winc.ico" $stage -Force
-$launcher = [IO.File]::ReadAllText("$PSScriptRoot/winc").Replace("`r`n", "`n")
-[IO.File]::WriteAllText("$stage/bin/winc", $launcher, (New-Object Text.UTF8Encoding $false))
-Copy-Item "$PSScriptRoot/winc.cmd" "$stage/bin/winc.cmd" -Force
+$launcher = [IO.File]::ReadAllText("$PSScriptRoot/forge").Replace("`r`n", "`n")
+[IO.File]::WriteAllText("$stage/bin/forge", $launcher, (New-Object Text.UTF8Encoding $false))
+Copy-Item "$PSScriptRoot/forge.cmd" "$stage/bin/forge.cmd" -Force
 Copy-Item "$PSScriptRoot/path.ps1" $stage -Force
 Copy-Item "$PSScriptRoot/icons/*.ico" "$stage/icons" -Force
 [IO.File]::WriteAllText("$stage/nsis/winc-installation", "nsis`n")
@@ -93,7 +93,7 @@ if (-not (Test-Path $makensis)) { throw 'NSIS 3.x is required (makensis.exe not 
 & $makensis @nsisArgs "$PSScriptRoot/installer.nsi"
 if ($LASTEXITCODE -ne 0) { throw "makensis failed with $LASTEXITCODE" }
 Copy-Item $output "$bundle/nsis/$stem-setup.exe" -Force
-# 沿用旧版升级模式：生成 Tauri 格式的 latest.json（minisign 签名，公钥与 Forge 1.x 相同）。
+# 生成 Tauri 格式的 latest.json（minisign 签名，公钥与 tauri.conf.json 相同）。
 if ($env:TAURI_SIGNING_PRIVATE_KEY) {
     & node "$PSScriptRoot/../common/forge-latest.mjs" --installer $output --output "$outDir/latest.json"
     if ($LASTEXITCODE -ne 0) { throw 'cannot sign latest.json' }

@@ -1,7 +1,7 @@
 use super::*;
 
 fn scratch(name: &str) -> PathBuf {
-    let dir = std::env::temp_dir().join(format!("winc-project-{name}-{}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("forge-project-{name}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
     crate::files::canonicalize(&dir).unwrap()
@@ -14,7 +14,7 @@ fn writing_keeps_comments_names_and_other_keys() {
     for folder in [&app, &docs, &extra] {
         std::fs::create_dir(folder).unwrap();
     }
-    let file = app.join("team.winc-project");
+    let file = app.join("team.forge-project");
 
     // 新建：第一项相对项目文件所在的目录。
     assert!(write_project(&file, &[app.clone(), docs.clone()]).unwrap());

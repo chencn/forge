@@ -116,7 +116,7 @@ fn project_configs_accept_format_and_file_settings_and_reject_editor_settings() 
             .is_empty()
     );
 
-    let dir = std::env::temp_dir().join(format!("winc-project-config-{}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("forge-project-config-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     assert!(Config::load_project(&dir).is_none());
     std::fs::create_dir_all(dir.join(".winc")).unwrap();

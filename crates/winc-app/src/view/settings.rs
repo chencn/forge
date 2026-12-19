@@ -1056,7 +1056,7 @@ fn draw_field(app: &mut App, frame: &mut Frame<'_>, row: &SettingRow, clip: Rect
         Setting::TerminalShell | Setting::HostShell => {
             (None, t!("settings-terminal-shell-placeholder"))
         }
-        Setting::RemoteServerDir => (app.host_value(row.setting), "~/.winc-server"),
+        Setting::RemoteServerDir => (app.host_value(row.setting), "~/.forge-server"),
         Setting::RemoteEnv(_) => (app.host_value(row.setting), ""),
         Setting::AddRemoteEnv => (None, t!("settings-host-env-placeholder")),
         Setting::HostServerDir => (
@@ -1064,7 +1064,7 @@ fn draw_field(app: &mut App, frame: &mut Frame<'_>, row: &SettingRow, clip: Rect
             app.config
                 .remote_server_dir
                 .as_deref()
-                .unwrap_or("~/.winc-server"),
+                .unwrap_or("~/.forge-server"),
         ),
         Setting::HostEnv(_) => (app.host_value(row.setting), ""),
         Setting::AddHostEnv => (None, t!("settings-host-env-placeholder")),

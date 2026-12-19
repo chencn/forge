@@ -45,7 +45,7 @@ impl App {
         if !wanted || state == StageAll::Done {
             return false;
         }
-        if state != StageAll::Agreed && self.config.git_confirm_commit_all != Some(false) {
+        if state != StageAll::Agreed && self.config.git_confirm_commit_all_on() {
             self.ask_stage_all();
             return true;
         }
@@ -301,7 +301,7 @@ impl App {
     ///
     /// 两种方式的记录互不相通：切换后勾选回到默认，暂存区中已有的内容不变。
     pub(in crate::app) fn apply_staging_view(&mut self) {
-        let on = self.config.git_staging_area == Some(true);
+        let on = self.config.git_staging_area_on();
         self.git.commit.set_staging(on);
         if !on && let Some(root) = self.git.root.clone() {
             self.git.commit.restore_picks_for(&root);

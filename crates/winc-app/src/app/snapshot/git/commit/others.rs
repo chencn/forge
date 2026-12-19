@@ -16,6 +16,8 @@ pub(super) fn two_repositories(name: &str, dark: bool) -> Option<(App, PathBuf, 
     }
     let mut app = app_with(&dir, dark);
     app.config.repository_scan_depth = Some(1);
+    // 下面的用例按勾选式编写，显式关闭暂存区布局。
+    app.config.git_staging_area = Some(false);
     app.settings_toggle(Setting::GitModule);
     if git_unusable(&app) {
         return None;

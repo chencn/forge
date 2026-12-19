@@ -214,6 +214,9 @@ impl App {
         }
         if git {
             self.git_folder_changed();
+            // Git 模块开关变化会改变三项视图设置的默认值，重载配置后重新应用。
+            self.apply_commit_layout();
+            self.apply_staging_view();
         } else if git_program {
             self.git_program_changed();
         } else if scan_depth {

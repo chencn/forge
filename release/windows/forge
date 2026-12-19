@@ -1,7 +1,7 @@
 #!/usr/bin/env sh
 # Starts Forge from a shell. WSL finds this script through the Windows Path; Forge receives the
 # distribution so that absolute paths given here resolve inside it. --launcher lets forge.exe start its
-# window in the background, so the command returns instead of waiting for winc to exit.
+# window in the background, so the command returns instead of waiting for Forge to exit.
 dir="$(dirname "$(dirname "$(realpath "$0")")")"
 if [ -n "$WSL_DISTRO_NAME" ]; then
     exec "$dir/forge.exe" --launcher --wsl "$WSL_DISTRO_NAME" "$@"

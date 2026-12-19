@@ -221,6 +221,9 @@ fn nested_repositories(name: &str) -> Option<(App, PathBuf)> {
         }
     }
     let mut app = app_with(&dir, false);
+    // 草稿与「显示全部仓库」用例按勾选式、平铺布局编写，显式关闭对应默认值。
+    app.config.git_staging_area = Some(false);
+    app.config.git_commit_tree = Some(false);
     app.settings_toggle(Setting::GitModule);
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
     while app.git.repositories.len() < 3 && std::time::Instant::now() < deadline {

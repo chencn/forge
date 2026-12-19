@@ -150,7 +150,7 @@ type OpenHandler = Box<dyn Fn(Vec<Target>) + Send + Sync>;
 static OPEN_HANDLER: OnceLock<OpenHandler> = OnceLock::new();
 
 /// 文件或目录拖到程序坞的图标上、在文件管理器里用「打开方式 → winc」或「服务 → 在 Winc 中
-/// 打开」打开，或打开 `winc://file/…` 链接时，以要打开的目标调用 `open`
+/// 打开」打开，或打开 `forge://file/…` 链接时，以要打开的目标调用 `open`
 /// （`application:openURLs:`、`openInWinc:userData:error:`）；winc 还没运行时，系统先启动它再交来。
 ///
 /// 必须在 `winit` 建好事件循环（已设置应用委托）之后、开始运行之前调用：启动时交来的那一批在
@@ -169,7 +169,7 @@ pub fn on_open_files(open: impl Fn(Vec<Target>) + Send + Sync + 'static) {
 }
 
 /// 实现 `- (void)application:(NSApplication *)app openURLs:(NSArray<NSURL *> *)urls`：系统交来
-/// 要打开的文件和 `winc://` 链接（见 [`crate::cli::link`]），其他网址跳过。
+/// 要打开的文件和 `forge://` 链接（见 [`crate::cli::link`]），其他网址跳过。
 extern "C-unwind" fn open_urls(
     _this: *mut AnyObject,
     _cmd: Sel,
@@ -198,7 +198,7 @@ fn whole(path: PathBuf) -> Target {
     Target::path(path)
 }
 
-/// 取出 NSURL 数组中的文件和 `winc://` 链接，跳过其他网址。
+/// 取出 NSURL 数组中的文件和 `forge://` 链接，跳过其他网址。
 ///
 /// # Safety
 ///

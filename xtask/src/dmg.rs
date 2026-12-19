@@ -833,6 +833,7 @@ const TEXT_EXTENSIONS: &[&str] = &[
     "fish",
     "for",
     "frag",
+    "forge-project",
     "fs",
     "fsi",
     "fsproj",
@@ -1045,7 +1046,6 @@ const TEXT_EXTENSIONS: &[&str] = &[
     "wat",
     "webmanifest",
     "wgsl",
-    "winc-project",
     "wsdl",
     "wxml",
     "wxs",
@@ -1065,21 +1065,21 @@ const TEXT_EXTENSIONS: &[&str] = &[
     "zsh",
 ];
 
-/// Winc 的项目文件（`.winc-project`）的系统类型，由本应用声明（见 [`exported_types`]）。
+/// Forge 的项目文件（`.forge-project`）的系统类型，由本应用声明（见 [`exported_types`]）。
 const PROJECT_TYPE: &str = "com.deeix.winc.project";
 
-/// 生成 `UTExportedTypeDeclarations` 的各项：Winc 的项目文件，遵从 `public.json`。
+/// 生成 `UTExportedTypeDeclarations` 的各项：Forge 的项目文件，遵从 `public.json`。
 fn exported_types() -> String {
     format!(
         "\t\t<dict>\n\
          \t\t\t<key>UTTypeIdentifier</key>\n\t\t\t<string>{PROJECT_TYPE}</string>\n\
-         \t\t\t<key>UTTypeDescription</key>\n\t\t\t<string>Winc Project</string>\n\
+         \t\t\t<key>UTTypeDescription</key>\n\t\t\t<string>Forge Project</string>\n\
          \t\t\t<key>UTTypeIconFile</key>\n\t\t\t<string>{PROJECT_ICON}</string>\n\
          \t\t\t<key>UTTypeConformsTo</key>\n\t\t\t<array>\n\
          \t\t\t\t<string>public.json</string>\n\t\t\t</array>\n\
          \t\t\t<key>UTTypeTagSpecification</key>\n\t\t\t<dict>\n\
          \t\t\t\t<key>public.filename-extension</key>\n\t\t\t\t<array>\n\
-         \t\t\t\t\t<string>winc-project</string>\n\t\t\t\t</array>\n\
+         \t\t\t\t\t<string>forge-project</string>\n\t\t\t\t</array>\n\
          \t\t\t</dict>\n\
          \t\t</dict>\n"
     )
@@ -1126,7 +1126,7 @@ fn document_types() -> String {
         document_type("Document", "Viewer", "Alternate", types, &documents),
         document_type("Document", "Editor", "Alternate", types, &["public.data"]),
         document_type("Folder", "Editor", "Alternate", types, &["public.folder"]),
-        document_type("Winc Project", "Editor", "Owner", types, &[PROJECT_TYPE]).icon(PROJECT_ICON),
+        document_type("Forge Project", "Editor", "Owner", types, &[PROJECT_TYPE]).icon(PROJECT_ICON),
     ]
     .iter()
     .map(DocumentType::plist)
@@ -1192,7 +1192,7 @@ fn document_type<'a>(
 
 /// 生成 `Info.plist`；`arch` 是应用的架构（`arm64` 或 `x86_64`），决定请求哪一份 appcast。
 ///
-/// `CFBundleDocumentTypes` 见 [`document_types`]；`CFBundleURLTypes` 声明 `winc://` 链接。
+/// `CFBundleDocumentTypes` 见 [`document_types`]；`CFBundleURLTypes` 声明 `forge://` 链接。
 /// `NSServices` 声明一项服务「在 Winc 中打开」（见 [`SERVICE_TITLE`]），只针对文本文件
 /// （`public.text`）和文件夹，由应用委托处理，声明了 `NSRequiredContext`，安装后即启用；不安装
 /// 扩展，也不修改任何文件类型的默认打开方式。
@@ -1228,7 +1228,7 @@ fn info_plist(
 			<string>{BUNDLE_ID}</string>
 			<key>CFBundleURLSchemes</key>
 			<array>
-				<string>winc</string>
+				<string>forge</string>
 			</array>
 		</dict>
 	</array>

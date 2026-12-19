@@ -158,7 +158,7 @@ winc.si generates these files from its changelog. Each release starts with a `##
 line, which the app uses to pick the releases to show (`crates/winc-app/src/release_notes.rs`).
 
 Windows NSIS installations are per-user; MSI installations are per-machine and use the fixed
-UpgradeCode `00FDC6A5-D527-59AE-B4A5-E051B25222F3`. Do not change it between releases. Each installer
+Forge UpgradeCode `99BA840A-A1F7-4A8C-A87E-963A843D5517`. Do not change it between releases. Each installer
 writes `winc-installation` beside the executable. The updater selects the matching NSIS/MSI
 enclosure, verifies its signature, waits for the app to exit, installs silently, and restarts only
 when requested. MSI updates request elevation when required. Portable Windows and deb installations

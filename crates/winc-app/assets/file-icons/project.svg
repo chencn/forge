@@ -1,5 +1,5 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="256" height="256" viewBox="0 0 256 256">
-  <title>Winc project document</title>
+  <title>Forge project document</title>
   <defs>
     <linearGradient id="band" x1="48" y1="190" x2="208" y2="244" gradientUnits="userSpaceOnUse">
       <stop offset="0" stop-color="#2A2B30"/><stop offset="1" stop-color="#0B0B0D"/>

@@ -78,7 +78,7 @@ pub struct Args {
     /// `-n`、`--new-instance`：不交给正在运行的 winc，由当前进程新建实例；也不接收之后启动的
     /// winc 交来的目录和文件。
     pub new_instance: bool,
-    /// 由命令行启动脚本（`bin/winc`、`bin/winc.cmd`）启动：窗口进程需要转到后台，命令才能立即返回
+    /// 由命令行启动脚本（`bin/forge`、`bin/forge.cmd`）启动：窗口进程需要转到后台，命令才能立即返回
     /// （见 [`crate::shell_command::detach`]）。
     pub launcher: bool,
     /// 安装器要求正在运行的窗口退出以便替换程序文件：交给已运行实例后本进程立即退出，
@@ -194,7 +194,7 @@ pub fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Args, String> {
                 _ => {}
             }
         }
-        // 系统打开 `winc://` 链接时把整个链接作为参数传进来（Windows、Linux）。
+        // 系统打开 `forge://` 链接时把整个链接作为参数传进来（Windows、Linux）。
         let text = arg.to_string_lossy();
         let scheme = text.split_once("://").map(|(scheme, _)| scheme);
         if scheme.is_some_and(|s| s.eq_ignore_ascii_case(LINK_SCHEME)) {
@@ -311,13 +311,13 @@ pub(crate) fn names_folder(path: &std::path::Path) -> bool {
     text.ends_with('/') || (cfg!(windows) && text.ends_with('\\'))
 }
 
-/// 打开文件或目录的链接的前缀，链接为 `winc://file/<绝对路径>[:行[:列]]`。
-pub const LINK_SCHEME: &str = "winc";
+/// 打开文件或目录的链接的前缀，链接为 `forge://file/<绝对路径>[:行[:列]]`。
+pub const LINK_SCHEME: &str = "forge";
 
-/// 把 `winc://file/<绝对路径>[:位置]` 链接解析为要打开的 [`Target`]，位置的写法见 [`goto`]。
+/// 把 `forge://file/<绝对路径>[:位置]` 链接解析为要打开的 [`Target`]，位置的写法见 [`goto`]。
 ///
 /// 路径按百分号编码解码；查询（`?`）忽略，路径末尾没有位置时片段可以是行号锚点（`#L10-L20`）。
-/// Windows 路径写作 `winc://file/C:/目录/文件`。不是这种链接、路径不是绝对路径、是网络路径或
+/// Windows 路径写作 `forge://file/C:/目录/文件`。不是这种链接、路径不是绝对路径、是网络路径或
 /// 解码后不是 UTF-8 时返回 `None`。
 pub fn link(url: &str) -> Option<Target> {
     let (scheme, rest) = url.split_once("://")?;

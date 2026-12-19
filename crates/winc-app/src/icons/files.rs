@@ -54,7 +54,7 @@ pub enum FileGlyph {
     Letters(&'static str),
     /// Java：一杯冒着热气的咖啡。
     Java,
-    /// 项目文件（`.winc-project` 及其他编辑器的项目文件）：叠放的目录，同 [`folders`]。
+    /// 项目文件（`.forge-project` 及其他编辑器的项目文件）：叠放的目录，同 [`folders`]。
     Project,
     /// 未识别的类型：空白的纸。
     Plain,

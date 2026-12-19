@@ -21,7 +21,7 @@ pub struct RemoteHost {
     /// 只有 `PATH` 的值中的 `$PATH` 换成那台主机上登录 shell 的 `PATH`，其余的值按字面使用。
     pub env: BTreeMap<String, String>,
     /// 服务程序和 shell 集成脚本（其下的 `shell`）的安装目录，开头的 `~/` 指那台主机上用户的
-    /// 主目录，没写时为 `~/.winc-server`。
+    /// 主目录，没写时为 `~/.forge-server`。
     pub server_dir: Option<String>,
     /// 连上这台主机后转发到本机的端口，按写的先后排列。
     pub forward_ports: Vec<ForwardPort>,

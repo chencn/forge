@@ -1,4 +1,4 @@
-//! 配置、状态和文档共用的文件操作：winc 的配置目录、原子写入用的临时文件和落盘。
+//! 配置、状态和文档共用的文件操作：Forge 的配置目录、原子写入用的临时文件和落盘。
 
 use std::borrow::Cow;
 use std::path::{Path, PathBuf};
@@ -10,7 +10,7 @@ pub use winc_backend::local::{create_temporary, replace_file, sync_dir, sync_fil
 const PORTABLE_DIR: &str = "data";
 
 /// 用户数据目录的名称：配置、状态与缓存都放在各自平台根目录下这个名字的文件夹中。
-/// 使用原 Forge 的 Tauri identifier，和 Winc 的 `winc` 目录以及安装目录 `%LOCALAPPDATA%\Forge` 都分开。
+/// 与安装目录分开。
 pub(crate) const APP_DIR: &str = "app.forge.desktop";
 
 /// 返回便携版的数据目录：Windows 上 `forge.exe` 所在的目录中有 `data` 目录时为该目录，否则为
@@ -67,15 +67,14 @@ pub(crate) fn import_missing(into: &Path, sources: [(Option<PathBuf>, &str); 2])
     copied
 }
 
-/// 旧版 Forge 1.x（Tauri）留在用户配置目录里的标志性文件；2.0 的格式与它们不兼容。
+/// Forge 2.0.0 之前版本留在用户配置目录里的标志性文件；当前配置格式与它们不兼容。
 const LEGACY_CONFIG_FILES: [&str; 2] = ["settings.json", "history.json"];
 
-/// 删除旧版 Forge 1.x 留下的配置与本机数据，返回是否清除了旧版数据。
+/// 删除 Forge 2.0.0 之前版本留下的配置与本机数据，返回是否清除了这些数据。
 ///
-/// 2.0.0 改用新的配置格式（`config.json`）和本机状态（`state.json`），旧版的 `settings.json`
-/// 等文件不能沿用：启动时若配置目录里还只有旧版文件、还没有 2.0 的 `config.json`，就把配置目录
-/// 和本机数据目录（旧版的缓存、浏览器数据也在这里）整个删掉，让 2.0 从默认配置开始。
-/// 便携版不使用用户目录，不做处理；2.0.0 之后升级时已有 `config.json`，不再触发。
+/// 当前版本使用 `config.json` 和 `state.json`，`settings.json` 等文件不能沿用：
+/// 启动时若配置目录里只有这些文件、还没有 `config.json`，就删除配置目录和本机数据目录，
+/// 从默认配置开始。便携版不使用用户目录，不做处理；已有 `config.json` 时不再触发。
 #[allow(
     clippy::disallowed_methods,
     reason = "只访问本机：用户配置目录和本机数据目录"
@@ -111,7 +110,7 @@ fn reset_legacy_in(config: &Path, state: Option<&Path>) -> bool {
     removed
 }
 
-/// 返回 forge 的配置目录：便携版为便携数据目录（见 [`portable_dir`]），否则为用户目录中的配置
+/// 返回 Forge 的配置目录：便携版为便携数据目录（见 [`portable_dir`]），否则为用户目录中的配置
 /// 目录，规则与 [`config_path`](crate::config_path) 相同；无法确定用户目录时返回 `None`。
 pub(crate) fn config_dir() -> Option<PathBuf> {
     portable_dir().or_else(user_config_dir)
@@ -153,7 +152,7 @@ pub(crate) fn xdg_dir(var: &str) -> Option<PathBuf> {
         .filter(|dir| dir.is_absolute())
 }
 
-/// 返回用户目录中 forge 的配置目录，不考虑便携版；无法确定用户目录时返回 `None`。
+/// 返回用户目录中 Forge 的配置目录，不考虑便携版；无法确定用户目录时返回 `None`。
 pub(crate) fn user_config_dir() -> Option<PathBuf> {
     let home = || std::env::var_os("HOME").map(PathBuf::from);
 
@@ -175,7 +174,7 @@ pub(crate) fn user_config_dir() -> Option<PathBuf> {
     }
 }
 
-/// 返回用户目录中各程序存放配置的目录，即 winc 的配置目录的上一级（如 macOS 上的
+/// 返回用户目录中各程序存放配置的目录，即 Forge 的配置目录的上一级（如 macOS 上的
 /// `~/Library/Application Support`）；无法确定用户目录时返回 `None`。
 pub fn user_config_root() -> Option<PathBuf> {
     user_config_dir().and_then(|dir| dir.parent().map(Path::to_path_buf))

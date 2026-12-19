@@ -427,7 +427,7 @@ cmd-cli-usage =
       -h, --help            顯示幫助
       -v, --version         顯示版本號
 cmd-cli-unknown-option = 無法識別的選項「{ $flag }」
-cmd-cli-bad-link = 無法開啟連結「{ $link }」：應為 winc://file/ 加絕對路徑
+cmd-cli-bad-link = 無法開啟連結「{ $link }」：應為 forge://file/ 加絕對路徑
 cmd-cli-bad-ssh = 無法開啟「{ $link }」：應為 ssh://[使用者@]主機[:埠]/絕對路徑
 cmd-cli-ssh-mixed = ssh:// 引數必須指向同一臺主機，且不能與本機路徑一起使用
 cmd-cli-ssh-one-off = --wait 和 - 不能用於 ssh:// 引數

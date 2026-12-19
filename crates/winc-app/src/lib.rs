@@ -144,7 +144,7 @@ pub fn run() {
     let bench = Bench::from_env();
     bench.on_start();
 
-    // 旧版 Forge 1.x 的配置与 2.0 不兼容：首次启动时清掉旧配置并重置，须在读配置之前。
+    // Forge 2.0.0 之前的配置格式与当前版本不兼容：启动时清掉这些配置并重置，须在读配置之前。
     // 便携版首次运行时导入用户目录中的配置和状态，同样须在读取配置之前；测量时不读写状态，不导入。
     if !bench.silent() {
         winc_config::files::reset_legacy_forge();
@@ -424,7 +424,7 @@ pub fn run() {
     app.config_notice(&problems);
     app.git
         .commit
-        .set_flat(!app.config.git_commit_tree.unwrap_or(state.commit_tree));
+        .set_flat(!app.config.git_commit_tree_on(state.commit_tree));
     let sort = crate::app::CommitSort::from_key(&state.commit_sort);
     app.git.commit.set_sort(sort);
     app.editor.diff_unified = app.config.diff_inline == Some(true);

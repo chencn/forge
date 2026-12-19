@@ -130,11 +130,23 @@ fn global_search_finds_opens_and_replaces() {
     let mut app = app_with(&dir, false);
     paint(&mut app);
 
-    // 点击侧栏顶部的「搜索」：侧栏切换为搜索面板，焦点在查找输入框，文件树高度变为 0。
-    let (search_tab, _) = app.sidebar_tabs()[1];
-    app.on_mouse_move(search_tab.x + 4.0, search_tab.y + 4.0);
-    assert_eq!(app.pointer.hover, Hover::ViewTab(SidebarView::Search));
+    // 点击顶栏工具栏的「搜索」：侧栏切换为搜索面板，焦点在查找输入框，文件树高度变为 0。
+    let (search_button, _) = app
+        .hits
+        .toolbar
+        .iter()
+        .find(|(_, button)| *button == ToolbarButton::Search)
+        .expect("顶栏应有搜索按钮");
+    app.on_mouse_move(
+        search_button.x + search_button.w / 2.0,
+        search_button.y + search_button.h / 2.0,
+    );
+    assert_eq!(
+        app.pointer.hover,
+        Hover::Toolbar(ToolbarButton::Search)
+    );
     app.on_mouse_down(MouseButton::Left);
+    app.on_mouse_up(MouseButton::Left);
     assert_eq!(app.panels.sidebar.view, SidebarView::Search);
     assert_eq!(app.focus, Focus::GlobalQuery);
     assert_eq!(app.layout.tree.h, 0.0);
@@ -254,10 +266,18 @@ fn global_search_finds_opens_and_replaces() {
         .collect();
     assert_eq!(left, ["Cargo.toml"]);
 
-    // 点击「文件」回到文件树，焦点在文件树。
-    let (files_tab, _) = app.sidebar_tabs()[0];
-    app.on_mouse_move(files_tab.x + 4.0, files_tab.y + 4.0);
+    // 点击左侧活动栏的「文件」回到文件树，焦点在文件树。
+    let (files_button, _) = app
+        .rail_buttons()
+        .into_iter()
+        .find(|(_, button)| *button == RailButton::Files)
+        .expect("活动栏应有文件按钮");
+    app.on_mouse_move(
+        files_button.x + files_button.w / 2.0,
+        files_button.y + files_button.h / 2.0,
+    );
     app.on_mouse_down(MouseButton::Left);
+    app.on_mouse_up(MouseButton::Left);
     assert_eq!(app.panels.sidebar.view, SidebarView::Files);
     assert_eq!(app.focus, Focus::Tree);
     assert!(app.layout.tree.h > 0.0);

@@ -1,6 +1,6 @@
 ; Native current-user installation.
-; Forge 2.x updater invocations use /S and /D=<installation directory>.
-; Forge 1.x (Tauri) updater invocations use /P /UPDATE /R [/ARGS ...]: passive install, then relaunch.
+; Silent updates invoke /S and /D=<installation directory>.
+; Passive installs invoke /P /UPDATE /R [/ARGS ...]: no pages, then relaunch.
 Unicode true
 RequestExecutionLevel user
 ; DPI-aware, so Windows does not stretch the installer on scaled displays and blur its text. NSIS
@@ -11,7 +11,7 @@ SetCompressor /SOLID lzma
 !include "Sections.nsh"
 !include "FileFunc.nsh"
 
-; Set when the old installation or its files are from Forge 1.x (before 2.0.0).
+; Set when the existing installation is a Forge version below 2.0.0.
 Var LegacyForge
 ; Set when the caller asked for the application to be started again (/R).
 Var RestartForge
@@ -43,7 +43,7 @@ VIAddVersionKey /LANG=1033 "LegalCopyright" "Forge"
 !insertmacro MUI_LANGUAGE "SimpChinese"
 !insertmacro MUI_LANGUAGE "TradChinese"
 
-; The optional section that lists winc under the supported file types.
+; The optional section that lists Forge under the supported file types.
 LangString FileTypesSection ${LANG_ENGLISH} "Associate file types"
 LangString FileTypesSection ${LANG_SIMPCHINESE} "关联文件类型"
 LangString FileTypesSection ${LANG_TRADCHINESE} "關聯檔案類型"
@@ -51,7 +51,7 @@ LangString FileTypesText ${LANG_ENGLISH} "Lists Forge among the programs for sou
 LangString FileTypesText ${LANG_SIMPCHINESE} "把 Forge 列为源代码和文本文件的可选程序。设为默认程序的类型会显示各自的文档图标。Windows 可能会询问一次用哪个程序打开这些文件。"
 LangString FileTypesText ${LANG_TRADCHINESE} "把 Forge 列為原始碼和文字檔案的可選程式。設為預設程式的類型會顯示各自的文件圖示。Windows 可能會詢問一次要用哪個程式開啟這些檔案。"
 
-; The optional section that adds winc to the Explorer context menu.
+; The optional section that adds Forge to the Explorer context menu.
 LangString ContextMenuSection ${LANG_ENGLISH} "Explorer context menu"
 LangString ContextMenuSection ${LANG_SIMPCHINESE} "资源管理器右键菜单"
 LangString ContextMenuSection ${LANG_TRADCHINESE} "檔案總管右鍵選單"
@@ -80,7 +80,7 @@ LangString ForgeRunning ${LANG_ENGLISH} "Forge is running. Close Forge and conti
 LangString ForgeRunning ${LANG_SIMPCHINESE} "Forge 正在运行。是否关闭 Forge 并继续？如果仍无法关闭，请手动关闭 Forge 后重试。"
 LangString ForgeRunning ${LANG_TRADCHINESE} "Forge 正在執行。是否關閉 Forge 並繼續？如果仍無法關閉，請手動關閉 Forge 後重試。"
 
-; Types winc can open, listed under Applications\forge.exe\SupportedTypes: winc appears in
+; Types Forge can open, listed under Applications\forge.exe\SupportedTypes: Forge appears in
 ; "Open with" > "Choose another app" for them. Nothing is written under the types themselves unless
 ; the optional file types section is selected, so Windows keeps their default program and icon and
 ; does not ask which program to use; scripts still run on double-click. Keep this list the same as
@@ -378,7 +378,7 @@ LangString ForgeRunning ${LANG_TRADCHINESE} "Forge 正在執行。是否關閉 F
   !insertmacro ${Action} WAT code
   !insertmacro ${Action} WEBMANIFEST json
   !insertmacro ${Action} WGSL code
-  !insertmacro ${Action} WINC-PROJECT project
+  !insertmacro ${Action} FORGE-PROJECT project
   !insertmacro ${Action} WSDL markup
   !insertmacro ${Action} WXML markup
   !insertmacro ${Action} WXS code
@@ -398,77 +398,75 @@ LangString ForgeRunning ${LANG_TRADCHINESE} "Forge 正在執行。是否關閉 F
   !insertmacro ${Action} ZSH script
 !macroend
 
-; Types earlier versions registered: unregistered on install and uninstall, so upgrading also repairs
-; them. Installing over an older version leaves its registry entries for types no longer listed.
+; Types Windows runs directly (BAT, CMD) are unregistered on install and uninstall.
 !macro ForEachRetiredFileType Action
   !insertmacro ${Action} BAT file
   !insertmacro ${Action} CMD file
 !macroend
 
-; The winc.<type> ProgID is not listed under any type. Earlier versions listed it in the type's
-; OpenWithProgids, and a user who then chose winc as the default program has a choice that names
-; this ProgID; keeping it keeps that choice working.
+; The forge.<type> ProgID is not listed under any type. A user who chose Forge as the default
+; program through this ProgID keeps that choice working as long as the ProgID exists.
 ; The ProgID carries the type's own document icon. Explorer shows it for a type whose chosen program
 ; is this ProgID; a choice made through "Open with" names forge.exe instead and shows the plain
 ; document icon of Applications\forge.exe, not the program icon.
 !macro RegisterFileType Type Icon
   WriteRegStr HKCU "Software\Classes\Applications\forge.exe\SupportedTypes" ".${Type}" ""
-  WriteRegStr HKCU "Software\Classes\winc.${Type}" "" "${Type} File"
-  WriteRegStr HKCU "Software\Classes\winc.${Type}\DefaultIcon" "" "$INSTDIR\icons\${Icon}.ico"
-  WriteRegStr HKCU "Software\Classes\winc.${Type}\shell\open\command" "" '"$INSTDIR\forge.exe" "%1"'
+  WriteRegStr HKCU "Software\Classes\forge.${Type}" "" "${Type} File"
+  WriteRegStr HKCU "Software\Classes\forge.${Type}\DefaultIcon" "" "$INSTDIR\icons\${Icon}.ico"
+  WriteRegStr HKCU "Software\Classes\forge.${Type}\shell\open\command" "" '"$INSTDIR\forge.exe" "%1"'
 !macroend
 
-; Earlier versions added "Open with Forge" to each type under SystemFileAssociations. The context
-; menu is now one entry for all files (RegisterContextMenu), so the per-type verbs are removed.
+; Per-type verbs under SystemFileAssociations are removed; the context menu is one entry for all
+; files (RegisterContextMenu).
 !macro RemoveFileTypeVerb Type Icon
-  DeleteRegKey HKCU "Software\Classes\SystemFileAssociations\.${Type}\shell\winc"
+  DeleteRegKey HKCU "Software\Classes\SystemFileAssociations\.${Type}\shell\forge"
   DeleteRegKey /ifempty HKCU "Software\Classes\SystemFileAssociations\.${Type}\shell"
   DeleteRegKey /ifempty HKCU "Software\Classes\SystemFileAssociations\.${Type}"
 !macroend
 
-; Removes the entry earlier versions added to the type's OpenWithProgids. A new handler listed there
-; makes Windows ask which program to use the next time such a file is opened.
+; Removes Forge's entry from the type's OpenWithProgids so Windows stops offering it.
+; The type's default program is not changed.
 !macro UnlistFileType Type Icon
-  DeleteRegValue HKCU "Software\Classes\.${Type}\OpenWithProgids" "winc.${Type}"
+  DeleteRegValue HKCU "Software\Classes\.${Type}\OpenWithProgids" "forge.${Type}"
   DeleteRegKey /ifempty HKCU "Software\Classes\.${Type}\OpenWithProgids"
   DeleteRegKey /ifempty HKCU "Software\Classes\.${Type}"
 !macroend
 
 ; Lists the ProgID under the type, on the user's request (the optional "file types" section). The
-; type's default program is not changed; choosing winc for it then shows the type's document icon.
+; type's default program is not changed; choosing Forge for it then shows the type's document icon.
 !macro ListFileType Type Icon
-  WriteRegStr HKCU "Software\Classes\.${Type}\OpenWithProgids" "winc.${Type}" ""
+  WriteRegStr HKCU "Software\Classes\.${Type}\OpenWithProgids" "forge.${Type}" ""
 !macroend
 
 !macro UnregisterFileType Type Icon
   !insertmacro RemoveFileTypeVerb ${Type} ${Icon}
   !insertmacro UnlistFileType ${Type} ${Icon}
-  DeleteRegKey HKCU "Software\Classes\winc.${Type}"
+  DeleteRegValue HKCU "Software\Classes\Applications\forge.exe\SupportedTypes" ".${Type}"
+  DeleteRegKey HKCU "Software\Classes\forge.${Type}"
 !macroend
 
-; .winc-project is Forge's own project file: the extension opens with winc by default. Nothing else
-; claims it, so Windows does not ask which program to use.
+; .forge-project is Forge's own project file: the extension opens with Forge by default.
 !macro RegisterProjectType
-  WriteRegStr HKCU "Software\Classes\.winc-project" "" "winc.WINC-PROJECT"
+  WriteRegStr HKCU "Software\Classes\.forge-project" "" "forge.FORGE-PROJECT"
 !macroend
 
-; Removes the default program only while it is still winc.
+; Removes the default program only while it is still Forge.
 !macro UnregisterProjectType
-  ReadRegStr $0 HKCU "Software\Classes\.winc-project" ""
-  StrCmp $0 "winc.WINC-PROJECT" 0 +2
-    DeleteRegValue HKCU "Software\Classes\.winc-project" ""
-  DeleteRegKey /ifempty HKCU "Software\Classes\.winc-project"
+  ReadRegStr $0 HKCU "Software\Classes\.forge-project" ""
+  StrCmp $0 "forge.FORGE-PROJECT" 0 +2
+    DeleteRegValue HKCU "Software\Classes\.forge-project" ""
+  DeleteRegKey /ifempty HKCU "Software\Classes\.forge-project"
 !macroend
 
 ; "Open in Forge" on a folder and on the empty space inside one (also the desktop); %V is that folder.
 !macro RegisterFolderVerb Key
-  WriteRegStr HKCU "Software\Classes\${Key}\shell\winc" "" "$(OpenFolderVerb)"
-  WriteRegStr HKCU "Software\Classes\${Key}\shell\winc" "Icon" "$INSTDIR\forge.exe,0"
-  WriteRegStr HKCU "Software\Classes\${Key}\shell\winc\command" "" '"$INSTDIR\forge.exe" "%V"'
+  WriteRegStr HKCU "Software\Classes\${Key}\shell\forge" "" "$(OpenFolderVerb)"
+  WriteRegStr HKCU "Software\Classes\${Key}\shell\forge" "Icon" "$INSTDIR\forge.exe,0"
+  WriteRegStr HKCU "Software\Classes\${Key}\shell\forge\command" "" '"$INSTDIR\forge.exe" "%V"'
 !macroend
 
 !macro UnregisterFolderVerb Key
-  DeleteRegKey HKCU "Software\Classes\${Key}\shell\winc"
+  DeleteRegKey HKCU "Software\Classes\${Key}\shell\forge"
 !macroend
 
 ; The Explorer context menu: one "Open with Forge" for every file, under the * class, which leaves
@@ -476,26 +474,26 @@ LangString ForgeRunning ${LANG_TRADCHINESE} "Forge 正在執行。是否關閉 F
 ; one (also the desktop), where %V is that folder. Windows 11 shows them under "Show more options".
 ; Forge's settings write the same keys, so the entries can be turned off and on there.
 !macro RegisterContextMenu
-  WriteRegStr HKCU "Software\Classes\*\shell\winc" "" "$(OpenFileVerb)"
-  WriteRegStr HKCU "Software\Classes\*\shell\winc" "Icon" "$INSTDIR\forge.exe,0"
-  WriteRegStr HKCU "Software\Classes\*\shell\winc\command" "" '"$INSTDIR\forge.exe" "%1"'
+  WriteRegStr HKCU "Software\Classes\*\shell\forge" "" "$(OpenFileVerb)"
+  WriteRegStr HKCU "Software\Classes\*\shell\forge" "Icon" "$INSTDIR\forge.exe,0"
+  WriteRegStr HKCU "Software\Classes\*\shell\forge\command" "" '"$INSTDIR\forge.exe" "%1"'
   !insertmacro RegisterFolderVerb "Directory"
   !insertmacro RegisterFolderVerb "Directory\Background"
 !macroend
 
 !macro UnregisterContextMenu
-  DeleteRegKey HKCU "Software\Classes\*\shell\winc"
+  DeleteRegKey HKCU "Software\Classes\*\shell\forge"
   !insertmacro UnregisterFolderVerb "Directory"
   !insertmacro UnregisterFolderVerb "Directory\Background"
 !macroend
 
-; The winc: URL scheme: winc://file/<absolute path>[:line[:column]] opens a file or folder in winc,
+; The forge: URL scheme: forge://file/<absolute path>[:line[:column]] opens a file or folder in Forge,
 ; which receives the whole link as its argument.
 !macro RegisterUrlScheme
-  WriteRegStr HKCU "Software\Classes\winc" "" "URL:Forge"
-  WriteRegStr HKCU "Software\Classes\winc" "URL Protocol" ""
-  WriteRegStr HKCU "Software\Classes\winc\DefaultIcon" "" "$INSTDIR\forge.exe,0"
-  WriteRegStr HKCU "Software\Classes\winc\shell\open\command" "" '"$INSTDIR\forge.exe" "%1"'
+  WriteRegStr HKCU "Software\Classes\forge" "" "URL:Forge"
+  WriteRegStr HKCU "Software\Classes\forge" "URL Protocol" ""
+  WriteRegStr HKCU "Software\Classes\forge\DefaultIcon" "" "$INSTDIR\forge.exe,0"
+  WriteRegStr HKCU "Software\Classes\forge\shell\open\command" "" '"$INSTDIR\forge.exe" "%1"'
 !macroend
 
 ; SHCNE_ASSOCCHANGED: the shell refreshes its icons and "Open with" lists.
@@ -519,9 +517,8 @@ LangString ForgeRunning ${LANG_TRADCHINESE} "Forge 正在執行。是否關閉 F
     FileClose $0
 !macroend
 
-; Asks running Forge to close, then sends WM_CLOSE, then waits up to 5 s for forge.exe and
-; winc-pty.exe to exit. Newer Forge handles --quit-for-update without terminal confirmation; old
-; Forge ignores/fails on the unknown flag and still receives WM_CLOSE.
+; Asks running Forge to close with --quit-for-update, sends WM_CLOSE to its window, and waits up to
+; 5 s for forge.exe and winc-pty.exe to exit.
 ; NSIS runs 32-bit PowerShell, where Get-Process.Path is empty for 64-bit processes; query
 ; Win32_Process.ExecutablePath through WMI instead. NSIS strings are limited to 1023 characters,
 ; so keep the inline script below short or it is silently truncated.
@@ -595,7 +592,7 @@ LangString ForgeRunning ${LANG_TRADCHINESE} "Forge 正在執行。是否關閉 F
 
 ; These files belong to processes that exit shortly after Forge does, so they can still be open:
 ; winc-watch inside a WSL distribution, OpenConsole.exe and conpty.dll with a closing terminal.
-; Waits up to 5 s; a file that stays open keeps the old copy until the next update.
+; Waits up to 5 s; a file that stays open keeps the existing copy until the next update.
 !macro InstallRetrying NAME
   !define /redef RETRY ${__COUNTER__}
   SetOverwrite try
@@ -625,11 +622,10 @@ LangString ForgeRunning ${LANG_TRADCHINESE} "Forge 正在執行。是否關閉 F
   retry_deleted_${RETRY}:
 !macroend
 
-; Forge 1.x (Tauri) 升到 2.0.0 时清理旧版留下的 shell 集成、文件和配置。
-; 只在检测到旧版本时执行，2.0.0 之后的升级不动配置。
+; 清理 Forge 2.0.0 之前版本留下的 shell 集成、文件和配置；仅在检测到 2.0.0 之前的安装时执行。
 !macro RemoveLegacyForge
   StrCmp $LegacyForge "1" 0 legacy_done
-  ; 让旧主程序把它接管过的文件关联交还；只有旧版安装目录里才有 forge_shell_cmd.dll。
+  ; 只有 1.x 安装目录里有 forge_shell_cmd.dll；让 1.x 主程序交还它接管的文件关联。
   IfFileExists "$INSTDIR\forge_shell_cmd.dll" 0 legacy_no_clean
     nsExec::Exec '"$INSTDIR\forge.exe" --uninstall-clean'
     Pop $0
@@ -640,7 +636,7 @@ LangString ForgeRunning ${LANG_TRADCHINESE} "Forge 正在執行。是否關閉 F
   Delete "$INSTDIR\forge-browser-mcp.exe"
   Delete "$INSTDIR\forge_shell_cmd.dll"
   RMDir /r "$INSTDIR\appx-tools"
-  ; 1.x 的配置（settings.json 等）与 2.0.0 的配置不兼容：卸载旧配置并重置。
+  ; 1.x 的配置格式与当前版本不兼容，删掉整个配置目录和本机数据目录。
   RMDir /r "$APPDATA\app.forge.desktop"
   RMDir /r "$LOCALAPPDATA\app.forge.desktop"
   legacy_done:
@@ -662,7 +658,7 @@ Section "Forge" SEC_MAIN
 !ifndef SKIP_WATCH
   !insertmacro InstallRetrying "winc-watch"
 !endif
-  ; Earlier versions installed the remote servers here; Forge now downloads the one a host needs.
+  ; Remote servers are downloaded on demand; remove any copies in the installation folder.
   Delete "$INSTDIR\winc-server-Linux-x86_64"
   Delete "$INSTDIR\winc-server-Linux-aarch64"
   Delete "$INSTDIR\winc-server-Darwin-arm64"
@@ -672,8 +668,11 @@ Section "Forge" SEC_MAIN
   File "${SOURCE}\winc.ico"
   File "${SOURCE}\nsis\winc-installation"
   SetOutPath "$INSTDIR\bin"
-  File "${SOURCE}\bin\winc"
-  File "${SOURCE}\bin\winc.cmd"
+  ; 命令入口为 forge / forge.cmd；移除本安装目录先前写入的 winc / winc.cmd。
+  Delete "$INSTDIR\bin\winc"
+  Delete "$INSTDIR\bin\winc.cmd"
+  File "${SOURCE}\bin\forge"
+  File "${SOURCE}\bin\forge.cmd"
   SetOutPath "$INSTDIR\icons"
   File "${SOURCE}\icons\*.ico"
   SetOutPath "$INSTDIR"
@@ -688,8 +687,7 @@ Section "Forge" SEC_MAIN
   WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\Forge" "QuietUninstallString" '$\"$INSTDIR\uninstall.exe$\" /S'
   WriteRegDWORD HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\Forge" "NoModify" 1
   WriteRegDWORD HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\Forge" "NoRepair" 1
-  ; The Start menu shows a shortcut's file name. Only Forge.lnk is managed here so an installed
-  ; Winc keeps its own Start menu shortcut.
+  ; 开始菜单快捷方式只管理 Forge.lnk。
   Delete "$SMPROGRAMS\Forge.lnk"
   CreateShortcut "$SMPROGRAMS\Forge.lnk" "$INSTDIR\forge.exe" "" "$INSTDIR\forge.exe"
   WriteRegStr HKCU "Software\Classes\Applications\forge.exe" "FriendlyAppName" "Forge"
@@ -706,30 +704,29 @@ Section "Forge" SEC_MAIN
   WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\App Paths\forge.exe" "" "$INSTDIR\forge.exe"
   ; The optional sections below record the choices again when they are selected.
   !insertmacro UnregisterContextMenu
-  WriteRegDWORD HKCU "Software\DEEIX\winc" "ContextMenu" 0
-  WriteRegDWORD HKCU "Software\DEEIX\winc" "FileTypes" 0
+  WriteRegDWORD HKCU "Software\Forge" "ContextMenu" 0
+  WriteRegDWORD HKCU "Software\Forge" "FileTypes" 0
   !insertmacro NotifyAssociationsChanged
 SectionEnd
 
-; On by default in a new installation: creates the desktop shortcut.
+; 默认创建桌面快捷方式。
 Section "$(DesktopSection)" SEC_DESKTOP
   SetShellVarContext current
   Delete "$DESKTOP\Forge.lnk"
   CreateShortcut "$DESKTOP\Forge.lnk" "$INSTDIR\forge.exe" "" "$INSTDIR\forge.exe"
 SectionEnd
 
-; Off by default in a new installation.
+; 默认不添加。
 Section /o "$(ContextMenuSection)" SEC_CONTEXT_MENU
   !insertmacro RegisterContextMenu
-  WriteRegDWORD HKCU "Software\DEEIX\winc" "ContextMenu" 1
+  WriteRegDWORD HKCU "Software\Forge" "ContextMenu" 1
   !insertmacro NotifyAssociationsChanged
 SectionEnd
 
-; On by default in a new installation. A handler listed under a type makes Windows ask once which
-; program to use.
+; 默认列入。列入某类型的处理程序会使 Windows 打开这类文件时询问一次用哪个程序。
 Section "$(FileTypesSection)" SEC_FILE_TYPES
   !insertmacro ForEachFileType ListFileType
-  WriteRegDWORD HKCU "Software\DEEIX\winc" "FileTypes" 1
+  WriteRegDWORD HKCU "Software\Forge" "FileTypes" 1
   !insertmacro NotifyAssociationsChanged
 SectionEnd
 
@@ -748,7 +745,7 @@ Function .onInstSuccess
   desktop_shortcut_selected:
   WriteRegDWORD HKCU "Software\Forge" "DesktopShortcut" 1
   after_desktop_shortcut:
-  ; Forge 1.x 更新器（/P /UPDATE /R [/ARGS ...]）：装完后重新启动应用。
+  ; 安装结束后按 /R 与 /ARGS 重新启动应用。
   StrCmp $RestartForge "1" 0 restart_done
   StrCmp $RestartArgs "" restart_no_args
     Exec '"$INSTDIR\forge.exe" $RestartArgs'
@@ -758,24 +755,22 @@ Function .onInstSuccess
   restart_done:
 FunctionEnd
 
-; The earlier choices are kept: updates run silently and show no page. /FILETYPES=1 or /FILETYPES=0,
+; Silent updates show no page and keep the recorded choices. /FILETYPES=1 or /FILETYPES=0,
 ; /CONTEXTMENU=1 or /CONTEXTMENU=0 and /DESKTOPSHORTCUT=1 or /DESKTOPSHORTCUT=0 on the command line,
-; before /D, set them for a silent installation. An installation from before the choices were recorded
-; keeps what it had: the context menu, which was always added, no listing under the file types, and
-; desktop shortcuts are created by default.
+; before /D, override them for that installation. Without a recorded choice, file types are listed,
+; the context menu is not added, and desktop shortcuts are created.
 Function .onInit
-  ReadRegStr $3 HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\Forge" "DisplayName"
   ${GetParameters} $1
   StrCpy $LegacyForge "0"
   StrCpy $RestartForge "0"
   StrCpy $RestartArgs ""
 
-  ; Forge 1.x（Tauri）更新器以 /P 被动安装：不显示任何页面，等同静默安装。
+  ; 被动安装 /P：不显示任何页面，等同静默安装。
   ${GetOptions} $1 "/P" $2
   IfErrors passive_done
     SetSilent silent
   passive_done:
-  ; /R：安装结束后启动新版本；/ARGS：传给新版本启动参数。
+  ; /R：安装结束后启动 Forge；/ARGS：传给 Forge 的启动参数。
   ${GetOptions} $1 "/R" $2
   IfErrors restart_flag_done
     StrCpy $RestartForge "1"
@@ -784,12 +779,6 @@ Function .onInit
   IfErrors restart_args_done
     StrCpy $RestartArgs $2
   restart_args_done:
-
-  ; Remove the stale Winc.lnk left by early Forge builds that installed under Programs\winc.
-  ReadRegStr $4 HKCU "Software\Forge" "InstallDir"
-  StrCmp $4 "$LOCALAPPDATA\Programs\winc" 0 legacy_shortcut_done
-  Delete "$DESKTOP\Winc.lnk"
-  legacy_shortcut_done:
 
   ReadRegDWORD $0 HKCU "Software\Forge" "DesktopShortcut"
   StrCmp $0 "" 0 desktop_recorded
@@ -804,10 +793,10 @@ Function .onInit
   !insertmacro UnselectSection ${SEC_DESKTOP}
   desktop_done:
 
-  ReadRegDWORD $0 HKCU "Software\DEEIX\winc" "ContextMenu"
+  ; 读取 Forge 记录的选项；没有记录时使用默认值。
+  ReadRegDWORD $0 HKCU "Software\Forge" "ContextMenu"
   StrCmp $0 "" 0 context_menu_recorded
-  StrCmp $3 "" context_menu_recorded
-  StrCpy $0 "1"
+  StrCpy $0 "0"
   context_menu_recorded:
   ClearErrors
   ${GetOptions} $1 "/CONTEXTMENU=" $2
@@ -818,10 +807,9 @@ Function .onInit
   !insertmacro SelectSection ${SEC_CONTEXT_MENU}
   context_menu_done:
 
-  ReadRegDWORD $0 HKCU "Software\DEEIX\winc" "FileTypes"
+  ReadRegDWORD $0 HKCU "Software\Forge" "FileTypes"
   StrCmp $0 "" 0 file_types_recorded
-  StrCmp $3 "" file_types_recorded
-  StrCpy $0 "0"
+  StrCpy $0 "1"
   file_types_recorded:
   ClearErrors
   ${GetOptions} $1 "/FILETYPES=" $2
@@ -832,8 +820,7 @@ Function .onInit
   !insertmacro UnselectSection ${SEC_FILE_TYPES}
   file_types_done:
 
-  ; 识别 Forge 2.0.0 以下的旧版安装：卸载登记里的版本不以 "2." 开头；或旧版留下的
-  ; shell 组件 / 不兼容的 settings.json（还没有 2.0 的 config.json）仍在。
+  ; 识别 Forge 2.0.0 以下的安装：卸载登记版本不以 2. 开头，或缺 config.json 但存在 1.x 的标志文件。
   ReadRegStr $R0 HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\Forge" "DisplayVersion"
   StrCmp $R0 "" legacy_from_files
   StrCpy $R1 $R0 2
@@ -861,19 +848,20 @@ Section "Uninstall"
   !insertmacro DeleteRetrying "winc-watch"
   Delete "$INSTDIR\winc.ico"
   Delete "$INSTDIR\winc-installation"
-  ; 旧版 Forge 1.x 可能残留的文件。
+  ; 清理可能残留的 Forge 1.x 组件。
   Delete "$INSTDIR\forge-browser-mcp.exe"
   Delete "$INSTDIR\forge_shell_cmd.dll"
   RMDir /r "$INSTDIR\appx-tools"
   Delete "$INSTDIR\uninstall.exe"
   !insertmacro UpdateUserPath "Remove"
+  Delete "$INSTDIR\bin\forge"
+  Delete "$INSTDIR\bin\forge.cmd"
   Delete "$INSTDIR\bin\winc"
   Delete "$INSTDIR\bin\winc.cmd"
   RMDir "$INSTDIR\bin"
   Delete "$INSTDIR\icons\*.ico"
   RMDir "$INSTDIR\icons"
   RMDir "$INSTDIR"
-  DeleteRegKey HKCU "Software\DEEIX\winc"
   DeleteRegKey HKCU "Software\Forge"
   DeleteRegKey HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\Forge"
   !insertmacro ForEachFileType UnregisterFileType
@@ -881,7 +869,10 @@ Section "Uninstall"
   !insertmacro ForEachRetiredFileType UnregisterFileType
   !insertmacro UnregisterContextMenu
   DeleteRegKey HKCU "Software\Classes\Applications\forge.exe"
-  DeleteRegKey HKCU "Software\Classes\winc"
+  ; 只删除仍指向本安装目录 forge.exe 的 URL 协议登记，避免误删其他程序后来写入的同名协议。
+  ReadRegStr $0 HKCU "Software\Classes\forge\shell\open\command" ""
+  StrCmp $0 '"$INSTDIR\forge.exe" "%1"' 0 +2
+    DeleteRegKey HKCU "Software\Classes\forge"
   DeleteRegKey HKCU "Software\Microsoft\Windows\CurrentVersion\App Paths\forge.exe"
   !insertmacro NotifyAssociationsChanged
 SectionEnd

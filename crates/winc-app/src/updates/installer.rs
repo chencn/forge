@@ -104,7 +104,8 @@ pub fn prepare(
     progress: &dyn Fn(u8),
 ) -> Result<PathBuf, String> {
     let kind = kind_at(exe).ok_or_else(|| t!("settings-updates-error-location").to_owned())?;
-    let dir = std::env::temp_dir().join("winc-update");
+    // 更新包只放在 Forge 自己的临时目录。
+    let dir = std::env::temp_dir().join("forge-update");
     prepare_in(&dir, item, key, kind, progress)
 }
 
@@ -118,7 +119,7 @@ fn prepare_in(
 ) -> Result<PathBuf, String> {
     let _ = std::fs::remove_dir_all(dir);
     std::fs::create_dir_all(dir).map_err(|e| cannot_write(dir, &e))?;
-    let setup = dir.join(format!("winc-setup.{}", kind.extension()));
+    let setup = dir.join(format!("forge-setup.{}", kind.extension()));
     let result = download(&item.url, &setup, item.length, progress).and_then(|()| {
         let bytes = std::fs::read(&setup).map_err(|e| e.to_string())?;
         verify(item, &bytes, key)?;

@@ -14,13 +14,13 @@ package() {
   install -Dm755 "$startdir/winc" "$pkgdir/usr/bin/winc"
   install -Dm755 "$startdir/winc-pty" "$pkgdir/usr/bin/winc-pty"
   install -Dm644 "$startdir/winc.desktop" "$pkgdir/usr/share/applications/winc.desktop"
-  # Opens winc:// links; hidden from application menus.
+  # Opens forge:// links; hidden from application menus.
   install -Dm644 "$startdir/winc-url-handler.desktop" "$pkgdir/usr/share/applications/winc-url-handler.desktop"
   install -Dm644 "$startdir/winc.png" "$pkgdir/usr/share/icons/hicolor/256x256/apps/winc.png"
-  # The .winc-project type; the shared-mime-info hook updates the database.
+  # The .forge-project type; the shared-mime-info hook updates the database.
   install -Dm644 "$startdir/winc.xml" "$pkgdir/usr/share/mime/packages/winc.xml"
   install -Dm644 "$startdir/project.svg" \
-    "$pkgdir/usr/share/icons/hicolor/scalable/mimetypes/application-x-winc-project.svg"
+    "$pkgdir/usr/share/icons/hicolor/scalable/mimetypes/application-x-forge-project.svg"
   # Context menus of the Dolphin and Nemo file managers.
   install -Dm644 "$startdir/winc-open-file.desktop" "$startdir/winc-open-folder.desktop" \
     -t "$pkgdir/usr/share/kio/servicemenus"

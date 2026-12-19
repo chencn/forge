@@ -1,9 +1,9 @@
 [Desktop Entry]
 Name=Winc
-Comment=Open winc:// links in Winc
+Comment=Open forge:// links in Forge
 Exec=winc %u
 Icon=winc
 Type=Application
 NoDisplay=true
 Terminal=false
-MimeType=x-scheme-handler/winc;
+MimeType=x-scheme-handler/forge;
