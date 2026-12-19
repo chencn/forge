@@ -1,0 +1,14 @@
+# Nemo action, installed to /usr/share/nemo/actions. Text files only, as in winc-open-file.desktop.
+[Nemo Action]
+Name=Open with Winc
+Name[zh_CN]=通过 Winc 打开
+Name[zh_TW]=透過 Winc 開啟
+Name[zh_HK]=透過 Winc 開啟
+Comment=Open the selected files in Winc
+Comment[zh_CN]=在 Winc 中打开所选文件
+Comment[zh_TW]=在 Winc 中開啟所選檔案
+Comment[zh_HK]=在 Winc 中開啟所選檔案
+Exec=winc %F
+Icon-Name=winc
+Selection=notnone
+Mimetypes=text/plain;

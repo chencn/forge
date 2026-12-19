@@ -1,0 +1,4 @@
+# comment
+/target
+*.log
+!keep.log

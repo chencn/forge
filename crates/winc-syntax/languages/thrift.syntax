@@ -1,0 +1,10 @@
+language thrift
+name Thrift
+extensions thrift
+comment line "//"
+comment line "#"
+comment block "/*" "*/"
+indent-after "{(["
+indent-unit "  "
+editor single-quotes
+limn thrift

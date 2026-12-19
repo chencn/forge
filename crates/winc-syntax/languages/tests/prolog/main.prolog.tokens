@@ -1,0 +1,26 @@
+  1 | % ancestors
+    | ^^^^^^^^^^^ comment
+  2 | ancestor(X, Y) :- parent(X, Z), ancestor(Z, Y).
+    | ^^^^^^^^ function
+    |          ^ variable
+    |             ^ variable
+    |                ^^ keyword
+    |                   ^^^^^^ function
+    |                          ^ variable
+    |                             ^ variable
+    |                                 ^^^^^^^^ function
+    |                                          ^ variable
+    |                                             ^ variable
+  3 | len([_|T], N) :- len(T, M), N is M + 1.
+    | ^^^ function
+    |      ^ variable
+    |        ^ variable
+    |            ^ variable
+    |               ^^ keyword
+    |                  ^^^ function
+    |                      ^ variable
+    |                         ^ variable
+    |                             ^ variable
+    |                               ^^ keyword
+    |                                  ^ variable
+    |                                      ^ number

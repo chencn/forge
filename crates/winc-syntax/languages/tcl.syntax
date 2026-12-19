@@ -1,0 +1,8 @@
+language tcl
+name Tcl
+extensions tcl tk
+interpreters tclsh wish
+comment line "#"
+name-sigils "$"
+indent-after "{["
+limn tcl

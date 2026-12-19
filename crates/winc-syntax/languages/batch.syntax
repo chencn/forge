@@ -1,0 +1,12 @@
+language batch
+name Batch
+extensions bat cmd
+comment line "::"
+comment line "REM "
+comment line "rem "
+comment line "Rem "
+comment line "@REM "
+comment line "@rem "
+ignore-case
+
+limn bat

@@ -1,0 +1,11 @@
+language swift
+name Swift
+extensions swift
+interpreters swift
+comment line "//"
+comment block "/*" "*/" nested
+indent-after "{(["
+editor triple-quotes
+
+limn swift
+role word capitalized -> type

@@ -1,0 +1,10 @@
+language rust
+name Rust
+extensions rs
+comment line //
+comment block /* */ nested
+indent-after "{(["
+string-prefixes b r br c cr
+
+limn rs
+role word capitalized -> type

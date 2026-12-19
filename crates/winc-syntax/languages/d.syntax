@@ -1,0 +1,11 @@
+language d
+name D
+extensions d di
+interpreters rdmd
+comment line "//"
+comment block "/*" "*/"
+comment block "/+" "+/" nested
+indent-after "{(["
+editor backticks
+string-prefixes r x q
+limn embedded

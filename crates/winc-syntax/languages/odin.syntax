@@ -1,0 +1,10 @@
+language odin
+name Odin
+extensions odin
+comment line "//"
+comment block "/*" "*/" nested
+indent-after "{(["
+indent-unit "	"
+editor single-quotes backticks
+limn odin
+role word capitalized -> type

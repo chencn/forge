@@ -1,0 +1,10 @@
+language yaml
+name YAML
+extensions yaml yml
+files yarn.lock .clang-format .clang-tidy .yamllint
+comment line "#"
+indent-after ":"
+indent-unit "  "
+editor single-quotes
+
+limn yaml

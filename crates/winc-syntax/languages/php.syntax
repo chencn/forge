@@ -1,0 +1,14 @@
+language php
+name PHP
+extensions php phtml php3 php4 php5 php8 phps
+interpreters php
+comment line "//"
+comment line "#"
+comment block "/*" "*/"
+ignore-case
+name-sigils "$"
+indent-after "{(["
+editor single-quotes
+
+limn php
+role word capitalized -> type

@@ -1,0 +1,7 @@
+language asciidoc
+name AsciiDoc
+extensions adoc asciidoc
+comment line "//"
+comment block "////" "////"
+indent-unit "  "
+limn asciidoc

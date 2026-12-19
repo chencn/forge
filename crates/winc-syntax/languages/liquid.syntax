@@ -1,0 +1,11 @@
+language liquid
+name Liquid
+extensions liquid
+comment block "{% comment %}" "{% endcomment %}"
+comment block "<!--" "-->"
+name-chars "-"
+indent-after "{"
+tag-indent
+indent-unit "  "
+editor names-in-strings
+limn liquid

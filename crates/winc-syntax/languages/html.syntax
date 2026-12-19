@@ -1,0 +1,11 @@
+language html
+name HTML
+extensions html htm xhtml
+comment block "<!--" "-->"
+name-chars "-"
+indent-after "{"
+tag-indent
+indent-unit "  "
+editor names-in-strings
+
+limn html

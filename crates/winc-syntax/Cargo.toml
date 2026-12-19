@@ -1,0 +1,20 @@
+[package]
+name = "winc-syntax"
+description = "语法高亮：使用 limn 分析文档。"
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+
+[dependencies]
+# 词法分析。精确锁定版本：升级会改变各语言的着色和续扫状态，需要对照新旧结果后再升级。
+limn-hl = { version = "=0.9.0", default-features = false, features = ["lang-app", "lang-data", "lang-docs", "lang-functional", "lang-js", "lang-scripting", "lang-shell", "lang-systems", "lang-web"] }
+winc-core.workspace = true
+ropey.workspace = true
+memchr.workspace = true
+regex-automata = { workspace = true, features = ["hybrid", "syntax"] }
+
+[lints]
+workspace = true

@@ -1,6 +1,0 @@
-<!-- Forge 分区 F：由 scripts/make-icons.mjs 的共享几何生成。 -->
-<svg xmlns="http://www.w3.org/2000/svg" width="256" height="256" viewBox="0 0 256 256" role="img" aria-labelledby="forge-title">
-  <title id="forge-title">Forge</title>
-  <path fill="#3871e1" d="M64 8H192A56 56 0 0 1 248 64V192A56 56 0 0 1 192 248H64A56 56 0 0 1 8 192V64A56 56 0 0 1 64 8Z"/>
-  <path fill="#ffffff" d="M70 56H102L102 56V192A8 8 0 0 1 94 200H70A8 8 0 0 1 62 192V64A8 8 0 0 1 70 56Z M118 56H184A8 8 0 0 1 192 64V86A8 8 0 0 1 184 94H118L118 94V56L118 56Z M118 110H164A8 8 0 0 1 172 118V140A8 8 0 0 1 164 148H118L118 148V110L118 110Z"/>
-</svg>

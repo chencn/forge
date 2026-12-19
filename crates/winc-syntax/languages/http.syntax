@@ -1,0 +1,8 @@
+language http
+name HTTP
+extensions http rest
+comment line "#"
+comment line "//"
+indent-after "{["
+indent-unit "  "
+limn http

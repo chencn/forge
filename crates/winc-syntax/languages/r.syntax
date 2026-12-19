@@ -1,0 +1,11 @@
+language r
+name R
+extensions r rprofile
+files .Rprofile
+interpreters Rscript
+comment line "#"
+indent-after "{(["
+indent-unit "  "
+editor single-quotes backticks
+
+limn r

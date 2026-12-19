@@ -1,0 +1,10 @@
+  1 | SELECT ?name $mail WHERE {
+    | ^^^^^^ keyword
+    |        ^^^^^ variable
+    |              ^^^^^ variable
+    |                    ^^^^^ keyword
+  2 |   ?person <http://xmlns.com/foaf/0.1/name> ?name .
+    |   ^^^^^^^ variable
+    |           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ string
+    |                                            ^^^^^ variable
+  3 | }

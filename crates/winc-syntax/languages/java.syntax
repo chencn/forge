@@ -1,0 +1,10 @@
+language java
+name Java
+extensions java
+comment line "//"
+comment block "/*" "*/"
+indent-after "{(["
+editor triple-quotes
+
+limn java
+role word capitalized -> type

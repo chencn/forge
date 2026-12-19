@@ -1,0 +1,32 @@
+[package]
+name = "winc-backend"
+description = "文件系统的访问入口：区分本机路径与远端主机上的路径。"
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+
+# 保存时判断属主（`geteuid`）、复制扩展属性（`fcopyfile`）和落盘（`F_BARRIERFSYNC`）。
+[target.'cfg(unix)'.dependencies]
+libc.workspace = true
+
+# 服务进程在 Windows 主机上结束命令及其子进程（作业对象）、列出各个盘；保存时查询桌面目录。
+[target.'cfg(windows)'.dependencies]
+windows-sys = { workspace = true, features = [
+  "Win32_Foundation",
+  "Win32_Security",
+  "Win32_Storage_FileSystem",
+  "Win32_System_Com",
+  "Win32_System_JobObjects",
+  "Win32_System_Threading",
+  "Win32_UI_Shell",
+] }
+
+# 其他 crate 的测试共用的辅助函数（见 `testing`）。
+[features]
+test-support = []
+
+[lints]
+workspace = true

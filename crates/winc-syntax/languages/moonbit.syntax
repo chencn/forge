@@ -1,0 +1,9 @@
+language moonbit
+name MoonBit
+extensions mbt mbti
+comment line "//"
+indent-after "{(["
+indent-unit "  "
+editor single-quotes
+limn moonbit
+role word capitalized -> type

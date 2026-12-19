@@ -1,0 +1,13 @@
+language dart
+name Dart
+extensions dart
+interpreters dart
+comment line "//"
+comment block "/*" "*/" nested
+indent-after "{(["
+indent-unit "  "
+editor single-quotes triple-quotes
+string-prefixes r
+
+limn dart
+role word capitalized -> type

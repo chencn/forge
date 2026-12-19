@@ -1,0 +1,9 @@
+language prolog
+name Prolog
+extensions prolog plg
+interpreters swipl
+comment line "%"
+comment block "/*" "*/"
+indent-after "(["
+editor single-quotes
+limn prolog

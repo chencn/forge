@@ -1,0 +1,5 @@
+  1 | # comment
+    | ^^^^^^^^^ comment
+  2 | /target
+  3 | *.log
+  4 | !keep.log

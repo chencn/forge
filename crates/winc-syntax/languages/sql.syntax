@@ -1,0 +1,11 @@
+language sql
+name SQL
+extensions sql
+comment line "--"
+comment block "/*" "*/"
+ignore-case
+indent-after "("
+editor single-quotes backticks
+string-prefixes N E X B
+
+limn sql

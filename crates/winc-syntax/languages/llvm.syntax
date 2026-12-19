@@ -1,0 +1,9 @@
+language llvm
+name LLVM IR
+extensions ll
+comment line ";"
+name-chars "."
+name-sigils "%@"
+indent-after "{(["
+indent-unit "  "
+limn llvm

@@ -1,0 +1,8 @@
+language zig
+name Zig
+extensions zig zon
+comment line "//"
+indent-after "{(["
+
+limn zig
+role word capitalized -> type

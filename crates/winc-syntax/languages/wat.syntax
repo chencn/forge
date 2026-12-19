@@ -1,0 +1,10 @@
+language wat
+name WebAssembly Text
+extensions wat wast
+comment line ";;"
+comment block "(;" ";)" nested
+name-chars "."
+name-sigils "$"
+indent-after "("
+indent-unit "  "
+limn wat

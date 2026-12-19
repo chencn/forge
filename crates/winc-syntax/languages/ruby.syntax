@@ -1,0 +1,15 @@
+language ruby
+name Ruby
+extensions rb rake gemspec rbi podspec jbuilder
+files config.ru Gemfile Rakefile Podfile Vagrantfile Brewfile Fastfile Appfile Guardfile Capfile Dangerfile Steepfile
+interpreters ruby jruby
+comment line "#"
+comment block "=begin" "=end"
+name-sigils "@$"
+name-suffixes "?!"
+indent-after "{(["
+indent-unit "  "
+editor single-quotes backticks
+
+limn rb
+role word capitalized -> type

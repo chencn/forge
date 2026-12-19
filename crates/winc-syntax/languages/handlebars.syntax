@@ -1,0 +1,11 @@
+language handlebars
+name Handlebars
+extensions hbs handlebars mustache
+comment block "{{!--" "--}}"
+comment block "<!--" "-->"
+name-chars "-"
+indent-after "{"
+tag-indent
+indent-unit "  "
+editor names-in-strings
+limn handlebars

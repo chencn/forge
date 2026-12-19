@@ -1,0 +1,852 @@
+//! 设置的分类：各页的标题、每页分组列出的设置项，以及每个设置项所在的页。
+
+use super::*;
+
+/// 设置的一个分类，对应左侧分类栏中的一项和右侧的一页。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum SettingsPage {
+    /// 通用：界面语言、启动、窗口、保存、最近打开、网络代理、系统集成和设置文件。
+    #[default]
+    General,
+    /// 外观：主题、界面字体、界面的组成部分和背景图片。
+    Appearance,
+    /// 编辑器：编辑区的字体、文本、显示、括号、光标、自动配对、新建文件的语言和 Vim 模式。
+    Editor,
+    /// 文件：标签页、文件树、路径与过滤、大纲和在文件中查找。
+    Files,
+    /// Markdown：预览的版式、渲染和侧边辅助，写作辅助、粘贴图片和 LaTeX 程序。
+    Markdown,
+    /// 格式化：保存时的格式化和修复，以及各语言的工具命令。
+    Format,
+    /// 语言服务器：自动启动，以及各语言使用的服务器和检查结果。
+    LanguageServices,
+    /// 插件：已安装的插件及其权限。
+    Plugins,
+    /// Git：Git 模块的选项；模块关闭时不列出。
+    Git,
+    /// 终端：默认 shell、面板位置、字体、字号、字重和终端行为。
+    Terminal,
+    /// 远程：SSH 远程的选项；模块关闭时不列出。
+    Remote,
+    /// AI：模型服务的地址、密钥、接口协议、调用的模型和超时时间。
+    Ai,
+    /// 模块：可选模块的开关。
+    Modules,
+    /// 快捷键：只列出键位，不含设置项，整页由 [`KeysLayout`] 单独布局。
+    Keys,
+    /// 关于：版本、更新和相关链接。
+    About,
+}
+
+/// 各可选模块是否开启：决定分类栏列出哪些页。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Modules {
+    pub git: bool,
+    pub terminal: bool,
+    pub remote: bool,
+    pub lsp: bool,
+    /// 插件模块是否开启。
+    pub plugins: bool,
+}
+
+impl SettingsPage {
+    /// 全部分类，顺序与分类栏从上到下的顺序一致。
+    pub const ALL: [SettingsPage; 15] = [
+        SettingsPage::General,
+        SettingsPage::Appearance,
+        SettingsPage::Editor,
+        SettingsPage::Files,
+        SettingsPage::Markdown,
+        SettingsPage::Format,
+        SettingsPage::LanguageServices,
+        SettingsPage::Git,
+        SettingsPage::Terminal,
+        SettingsPage::Remote,
+        SettingsPage::Plugins,
+        SettingsPage::Ai,
+        SettingsPage::Modules,
+        SettingsPage::Keys,
+        SettingsPage::About,
+    ];
+
+    /// 返回分类栏列出的分类，顺序同 [`Self::ALL`]；模块关闭时不列出它的那一页。
+    pub fn listed(modules: Modules) -> impl Iterator<Item = SettingsPage> {
+        Self::ALL.into_iter().filter(move |&page| match page {
+            SettingsPage::Git => modules.git,
+            SettingsPage::Terminal => modules.terminal,
+            SettingsPage::Remote => modules.remote,
+            SettingsPage::LanguageServices => modules.lsp,
+            SettingsPage::Plugins => modules.plugins,
+            _ => true,
+        })
+    }
+
+    /// 返回分类的标题。
+    pub fn title(self) -> &'static str {
+        match self {
+            SettingsPage::General => t!("settings-page-general"),
+            SettingsPage::Appearance => t!("settings-page-appearance"),
+            SettingsPage::Editor => t!("settings-page-editor"),
+            SettingsPage::Files => t!("settings-page-files"),
+            SettingsPage::Markdown => t!("settings-page-markdown"),
+            SettingsPage::Format => t!("settings-page-format"),
+            SettingsPage::LanguageServices => t!("settings-page-language-services"),
+            SettingsPage::Plugins => t!("settings-page-plugins"),
+            SettingsPage::Git => t!("settings-page-git"),
+            SettingsPage::Terminal => t!("settings-page-terminal"),
+            SettingsPage::Remote => t!("settings-page-remote"),
+            SettingsPage::Ai => t!("settings-page-ai"),
+            SettingsPage::Modules => t!("settings-page-modules"),
+            SettingsPage::Keys => t!("settings-page-keys"),
+            SettingsPage::About => t!("settings-page-about"),
+        }
+    }
+
+    /// 返回这一页的各组设置项，组内的项从上到下排列。
+    ///
+    /// 格式化页中每种语言占一行，Vim 分组下每个冲突的键占一行，由 `listed` 给出。
+    pub fn sections(self, listed: &Listed) -> Vec<Section> {
+        use Setting as S;
+        let plain = |items: Vec<Setting>| Section { title: None, items };
+        let group = |title: &'static str, items: Vec<Setting>| Section {
+            title: Some(title),
+            items,
+        };
+        match self {
+            SettingsPage::Plugins => listed.plugin_sections(),
+            SettingsPage::General => {
+                // 「随最后一个窗口退出」只在 macOS 上列出：其他平台上关闭最后一个窗口总是退出。
+                let mut window = vec![
+                    S::RestoreWindow,
+                    S::OpenFilesInNewWindow,
+                    S::CloseWhenEmpty,
+                    S::ConfirmClose,
+                ];
+                if cfg!(target_os = "macos") {
+                    window.push(S::QuitOnLastWindowClose);
+                }
+                let mut sections = vec![
+                    group(t!("settings-group-language"), vec![S::Language]),
+                    group(
+                        t!("settings-group-launch"),
+                        vec![S::RestoreFolder, S::StartupView],
+                    ),
+                    group(t!("settings-group-window"), window),
+                    group(
+                        t!("settings-group-saving"),
+                        vec![S::AutoSave, S::HotExit, S::CloseWithoutSaving],
+                    ),
+                    group(
+                        t!("settings-group-recent"),
+                        vec![S::RecordRecentFolders, S::RecordRecentFiles],
+                    ),
+                    group(t!("settings-group-network"), vec![S::Proxy]),
+                ];
+                // 只在 Windows 上列出；各文件类型的登记由安装程序写在当前用户之下时才能改。
+                if crate::shell_integration::available() {
+                    let mut items = vec![S::ExplorerMenu];
+                    if crate::shell_integration::types_available() {
+                        items.push(S::FileAssociations);
+                    }
+                    sections.push(group(t!("settings-group-integration"), items));
+                }
+                sections.push(group(
+                    t!("settings-group-settings-file"),
+                    vec![S::OpenConfig, S::ExportSettings, S::ImportSettings],
+                ));
+                sections
+            }
+            SettingsPage::Appearance => {
+                // 平滑滚动只在 macOS 上列出：其他平台上滚轮原本就一格一格立即滚动。系统标题栏只在
+                // 其他平台列出：macOS 上标题栏总是和内容融为一体。
+                let mut interface = vec![S::Zoom, S::StatusBar, S::Animations];
+                if cfg!(target_os = "macos") {
+                    interface.push(S::SmoothScrolling);
+                } else {
+                    interface.push(S::SystemTitleBar);
+                }
+                vec![
+                    group(t!("settings-group-theme"), {
+                        let mut rows = vec![S::Theme, S::ImportTheme];
+                        if let Some(replace) = listed.theme_import {
+                            rows.extend([S::ThemePreview, S::SaveTheme]);
+                            if replace {
+                                rows.push(S::ReplaceTheme);
+                            }
+                            rows.push(S::CancelTheme);
+                        }
+                        rows
+                    }),
+                    // 两组下面各有「新建主题」，以该组选中的主题为起点。
+                    group(
+                        t!("settings-light-theme"),
+                        vec![S::LightTheme, S::NewTheme(false)],
+                    ),
+                    group(
+                        t!("settings-dark-theme"),
+                        vec![S::DarkTheme, S::NewTheme(true)],
+                    ),
+                    group(t!("settings-app-icon"), vec![S::AppIcon]),
+                    group(
+                        t!("settings-group-font"),
+                        vec![S::UiFont, S::UiSize, S::FontWeight],
+                    ),
+                    group(t!("settings-group-interface"), interface),
+                    group(
+                        t!("settings-group-background"),
+                        vec![S::BackgroundImage, S::BackgroundFit, S::BackgroundOpacity],
+                    ),
+                ]
+            }
+            SettingsPage::Editor => vec![
+                group(
+                    t!("settings-group-font"),
+                    vec![
+                        S::EditorFont,
+                        S::EditorSize,
+                        S::EditorLineHeight,
+                        S::EditorFontWeight,
+                        S::EditorLigatures,
+                        S::ItalicComments,
+                        S::WheelZoom,
+                    ],
+                ),
+                group(
+                    t!("settings-group-text"),
+                    vec![
+                        S::TabWidth,
+                        S::InsertSpaces,
+                        S::WordWrap,
+                        S::WholeLines,
+                        S::AlignColumns,
+                        S::DragAndDrop,
+                        S::WordSeparators,
+                    ],
+                ),
+                group(
+                    t!("settings-group-display"),
+                    vec![
+                        S::LineNumbers,
+                        S::EditorRulers,
+                        S::Minimap,
+                        S::StickyScroll,
+                        S::UnsavedChanges,
+                        S::RenderWhitespace,
+                        S::RenderLineEndings,
+                        S::RenderControlCharacters,
+                        S::ColorDecorators,
+                    ],
+                ),
+                group(
+                    t!("settings-group-diagnostics"),
+                    vec![S::InlineDiagnostics, S::HoverAbove],
+                ),
+                group(
+                    t!("settings-group-brackets"),
+                    vec![
+                        S::BracketColorization,
+                        S::BracketGuides,
+                        S::BracketGuidesHorizontal,
+                        S::HighlightActiveBracketPair,
+                    ],
+                ),
+                group(
+                    t!("settings-group-cursor"),
+                    vec![S::CursorStyle, S::CursorBlinking, S::SmoothCaret],
+                ),
+                group(
+                    t!("settings-group-auto-pair"),
+                    AutoPair::ALL.into_iter().map(S::AutoPair).collect(),
+                ),
+                group(
+                    t!("settings-group-new-files"),
+                    vec![S::DefaultLanguage, S::DetectLanguageOnPaste],
+                ),
+                group(
+                    t!("settings-group-vim"),
+                    vec![
+                        S::VimMode,
+                        S::VimClipboard,
+                        S::VimFindBar,
+                        S::VimRelativeNumber,
+                        S::VimYankHighlight,
+                    ],
+                ),
+                // Vim 模式开着、有冲突的键时列出。
+                group(
+                    t!("settings-group-vim-keys"),
+                    listed.vim_keys.iter().map(|&c| S::VimKey(c)).collect(),
+                ),
+            ]
+            .into_iter()
+            .filter(|section| !section.items.is_empty())
+            .collect(),
+            SettingsPage::Files => vec![
+                group(
+                    t!("settings-group-tabs"),
+                    vec![
+                        S::PreviewOnClick,
+                        S::CloseTabOnDoubleClick,
+                        S::NewFileOnDoubleClick,
+                        S::FullTabNames,
+                        S::MaxTabs,
+                        S::HttpResponseBeside,
+                    ],
+                ),
+                group(
+                    t!("settings-group-tree"),
+                    vec![
+                        S::TreeSortOrder,
+                        S::TreeDetails,
+                        S::TreeStickyScroll,
+                        S::TreeIndentGuides,
+                        S::ExpandLongNames,
+                        S::CompactFolders,
+                        S::AutoReveal,
+                    ],
+                ),
+                group(
+                    t!("settings-group-paths"),
+                    vec![
+                        S::CopyPathSeparator,
+                        S::CopyRelativePathSeparator,
+                        S::FilesExclude,
+                        S::DropFolder,
+                    ],
+                ),
+                group(
+                    t!("settings-group-outline"),
+                    vec![S::Outline, S::OutlinePosition],
+                ),
+                group(t!("settings-group-find"), vec![S::FindInFiles]),
+            ],
+            SettingsPage::Markdown => vec![
+                group(
+                    t!("settings-group-font"),
+                    vec![S::MarkdownFont, S::MarkdownSize],
+                ),
+                group(
+                    t!("settings-group-layout"),
+                    vec![S::TextWidth, S::MarkdownFitTables, S::SplitPreviewPosition],
+                ),
+                group(
+                    t!("settings-group-rendering"),
+                    vec![
+                        S::MarkdownStrictBreaks,
+                        S::MarkdownFrontVertical,
+                        S::MarkdownNumberHeadings,
+                        S::RemoteImages,
+                    ],
+                ),
+                group(
+                    t!("settings-group-side-aids"),
+                    vec![S::MarkdownLineNumbers, S::MarkdownOutline, S::MarkdownDrag],
+                ),
+                group(
+                    t!("settings-group-writing"),
+                    vec![
+                        S::MarkdownShortcuts,
+                        S::MarkdownFocus,
+                        S::MarkdownTypewriter,
+                        S::MarkdownSelectionToolbar,
+                    ],
+                ),
+                group(
+                    t!("settings-group-images"),
+                    vec![S::MarkdownImageFolder, S::MarkdownImageName],
+                ),
+                group(
+                    t!("settings-group-latex"),
+                    vec![S::LatexPath, S::LatexFocus],
+                ),
+            ],
+            SettingsPage::Terminal => {
+                let mut behavior = vec![
+                    S::TerminalCopyOnSelect,
+                    S::TerminalRightClick,
+                    S::TerminalConfirmClose,
+                    S::TerminalRestoreSession,
+                    S::TerminalRestoreOutput,
+                    S::TerminalApplicationPriority,
+                ];
+                // 其他平台的 Alt 一律视为 Meta，不列出该项。
+                if cfg!(target_os = "macos") {
+                    behavior.push(S::TerminalOptionAsMeta);
+                }
+                vec![
+                    group(
+                        t!("settings-group-shell"),
+                        vec![S::TerminalShell, S::TerminalStartFolder],
+                    ),
+                    group(
+                        t!("settings-group-terminal-integration"),
+                        vec![
+                            S::TerminalPrompt,
+                            S::TerminalShellIntegration,
+                            S::TerminalMarkErrors,
+                            S::TerminalGitEditor,
+                        ],
+                    ),
+                    group(
+                        t!("settings-group-font"),
+                        vec![S::TerminalFont, S::TerminalSize, S::TerminalFontWeight],
+                    ),
+                    group(
+                        t!("settings-group-cursor"),
+                        vec![
+                            S::TerminalTheme,
+                            S::TerminalCursorStyle,
+                            S::TerminalCursorBlinking,
+                        ],
+                    ),
+                    group(
+                        t!("settings-group-panel"),
+                        vec![S::TerminalPosition, S::TerminalTabPosition],
+                    ),
+                    group(t!("settings-group-behavior"), behavior),
+                ]
+            }
+            SettingsPage::Git => {
+                let mut groups = vec![
+                    group(
+                        t!("settings-group-git-basics"),
+                        vec![
+                            S::GitPath,
+                            S::GitOpenWorktree,
+                            S::GitLogPlacement,
+                            S::GitLogAllBranches,
+                            S::GitScanDepth,
+                            S::GitTrustAllRepositories,
+                        ],
+                    ),
+                    group(
+                        t!("settings-group-git-changes"),
+                        vec![
+                            S::GitStagingArea,
+                            S::GitConfirmCommitAll,
+                            S::GitTree,
+                            S::GitLineCounts,
+                            S::GitCommitHistory,
+                        ],
+                    ),
+                    group(
+                        t!("settings-group-diff"),
+                        vec![
+                            S::GitCombinedDiff,
+                            S::DiffInline,
+                            S::DiffCollapse,
+                            S::DiffIndentHeuristic,
+                            S::GitInlineBlame,
+                        ],
+                    ),
+                    group(
+                        t!("settings-group-remote"),
+                        vec![
+                            S::GitPullMode,
+                            S::GitConfirmPush,
+                            S::GitRememberCredentials,
+                            S::GitAutoFetch,
+                        ],
+                    ),
+                ];
+                // 放在 Git 设置页最底部，避免已信任仓库较多时把「更改 / 差异 / 远程」等常用设置挤到下方。
+                if !listed.git_trusted_repos.is_empty() {
+                    let mut rows: Vec<Setting> = (0..listed.git_trusted_repos.len())
+                        .map(S::GitTrustedRepo)
+                        .collect();
+                    if listed.git_trusted_repos.len() >= 2 {
+                        rows.push(S::GitClearTrustedRepos);
+                    }
+                    groups.push(group(t!("settings-group-git-trusted"), rows));
+                }
+                groups
+            }
+            SettingsPage::Ai => {
+                let headers = listed.ai_headers.iter().map(|&name| S::AiHeader(name));
+                vec![
+                    group(
+                        t!("settings-group-features"),
+                        vec![S::GitGenerateCommitMessage, S::AiCommitPrompt],
+                    ),
+                    group(
+                        t!("settings-group-api"),
+                        vec![
+                            S::AiBaseUrl,
+                            S::AiApiKey,
+                            S::AiProtocol,
+                            S::AiModel,
+                            S::AiReasoningEffort,
+                            S::AiTimeout,
+                            S::AiVerifyCertificate,
+                        ],
+                    ),
+                    // 与语言服务器页相同：没有请求头时只有「添加请求头…」。
+                    group(
+                        t!("settings-group-ai-headers"),
+                        headers.chain([S::AddAiHeader]).collect(),
+                    ),
+                ]
+            }
+            SettingsPage::Remote => {
+                let remote_env = listed.remote_env.iter().map(|&name| S::RemoteEnv(name));
+                let mut sections = vec![
+                    group(
+                        t!("settings-group-sign-in"),
+                        vec![S::RemoteRememberPasswords],
+                    ),
+                    group(t!("settings-group-git"), vec![S::RemoteGitIdentity]),
+                    group(
+                        t!("settings-group-remote-defaults"),
+                        vec![S::RemoteServerDir],
+                    ),
+                    group(
+                        t!("settings-group-remote-env"),
+                        remote_env.chain([S::AddRemoteEnv]).collect(),
+                    ),
+                ];
+                // 打开的目录在远端主机上时列出这台主机的设置，标题中写明主机。
+                if let Some(host) = listed.remote_host {
+                    let title = kept(&t!("settings-group-host", host = host));
+                    let env = listed.host_env.iter().map(|&name| S::HostEnv(name));
+                    sections.extend([
+                        group(title, vec![S::HostShell, S::HostServerDir]),
+                        group(
+                            t!("settings-group-host-env"),
+                            env.chain([S::AddHostEnv]).collect(),
+                        ),
+                    ]);
+                }
+                sections
+            }
+            SettingsPage::Modules => vec![plain(vec![
+                S::GitModule,
+                S::TerminalModule,
+                S::RemoteModule,
+                S::LspModule,
+                S::PluginsModule,
+            ])],
+            SettingsPage::Format => {
+                let tools = |ids: &[&'static str], make: fn(&'static str) -> Setting, add| {
+                    ids.iter().map(|&id| make(id)).chain([add]).collect()
+                };
+                // 打开的目录在远端主机上时，格式化命令按主机编辑，组标题写明主机。修复命令只有
+                // 全局的设置。
+                let format_title = match listed.remote_host {
+                    Some(host) => kept(&t!("settings-section-format-tools-host", host = host)),
+                    None => t!("settings-section-format-tools"),
+                };
+                vec![
+                    group(
+                        t!("settings-group-on-save"),
+                        vec![
+                            S::TrimTrailingWhitespace,
+                            S::InsertFinalNewline,
+                            S::FormatOnSave,
+                            S::FixOnSave,
+                            S::SkipOnSave,
+                        ],
+                    ),
+                    // 没有列出的语言时只有「添加语言…」，直接跟在组标题下面。
+                    group(
+                        format_title,
+                        tools(&listed.format, S::FormatCommand, S::AddLanguage),
+                    ),
+                    group(
+                        t!("settings-section-fix-tools"),
+                        tools(&listed.fix, S::FixCommand, S::AddFixLanguage),
+                    ),
+                ]
+            }
+            SettingsPage::LanguageServices => {
+                let servers = listed.lsp.iter().map(|&(id, slot)| S::LspCommand(id, slot));
+                // 与格式化页相同：远端主机上按主机编辑，组标题写明主机。
+                let servers_title = match listed.remote_host {
+                    Some(host) => kept(&t!("settings-section-lsp-servers-host", host = host)),
+                    None => t!("settings-section-lsp-servers"),
+                };
+                vec![
+                    plain(vec![
+                        S::LspAutoStart,
+                        S::LspInlayHints,
+                        S::LspInitializeTimeout,
+                    ]),
+                    // 与格式化页相同：没有列出的语言时只有「添加语言…」。
+                    group(servers_title, servers.chain([S::AddLspLanguage]).collect()),
+                ]
+            }
+            SettingsPage::Keys => Vec::new(),
+            SettingsPage::About => vec![
+                plain(vec![S::Version]),
+                group(
+                    t!("settings-group-updates"),
+                    vec![S::CheckUpdates, S::Updates],
+                ),
+                group(t!("settings-group-links"), vec![S::Repository]),
+            ],
+        }
+    }
+
+    /// 返回这一页的第一项；切换到这一页时选中第一项。
+    pub fn first(self) -> Setting {
+        match self {
+            SettingsPage::Keys => Setting::KeySearch,
+            SettingsPage::Plugins => Setting::PluginSearch,
+            page => page.sections(&Listed::default())[0].items[0],
+        }
+    }
+}
+
+impl Setting {
+    /// 返回该设置项所在的页。
+    pub fn page(self) -> SettingsPage {
+        use Setting as S;
+        match self {
+            S::Language
+            | S::RestoreFolder
+            | S::StartupView
+            | S::RestoreWindow
+            | S::OpenFilesInNewWindow
+            | S::RecordRecentFolders
+            | S::RecordRecentFiles => SettingsPage::General,
+            S::AutoSave
+            | S::HotExit
+            | S::CloseWithoutSaving
+            | S::ConfirmClose
+            | S::CloseWhenEmpty
+            | S::QuitOnLastWindowClose => SettingsPage::General,
+            S::Proxy => SettingsPage::General,
+            S::CheckUpdates => SettingsPage::About,
+            S::Theme
+            | S::LightTheme
+            | S::DarkTheme
+            | S::AppIcon
+            | S::UiFont
+            | S::UiSize
+            | S::FontWeight => SettingsPage::Appearance,
+            S::Zoom | S::StatusBar | S::Animations | S::SmoothScrolling | S::SystemTitleBar => {
+                SettingsPage::Appearance
+            }
+            S::BackgroundImage
+            | S::BackgroundFit
+            | S::BackgroundOpacity
+            | S::NewTheme(_)
+            | S::ImportTheme
+            | S::ThemePreview
+            | S::SaveTheme
+            | S::ReplaceTheme
+            | S::CancelTheme => SettingsPage::Appearance,
+            S::EditorFont
+            | S::EditorSize
+            | S::EditorLineHeight
+            | S::EditorFontWeight
+            | S::TabWidth
+            | S::InsertSpaces => SettingsPage::Editor,
+            S::EditorLigatures | S::ItalicComments | S::WheelZoom => SettingsPage::Editor,
+            S::LineNumbers | S::WordWrap | S::EditorRulers | S::WordSeparators => {
+                SettingsPage::Editor
+            }
+            S::AlignColumns => SettingsPage::Editor,
+            S::Minimap
+            | S::StickyScroll
+            | S::RenderWhitespace
+            | S::RenderLineEndings
+            | S::RenderControlCharacters => SettingsPage::Editor,
+            S::BracketColorization
+            | S::BracketGuides
+            | S::BracketGuidesHorizontal
+            | S::HighlightActiveBracketPair => SettingsPage::Editor,
+            S::UnsavedChanges | S::InlineDiagnostics | S::ColorDecorators => SettingsPage::Editor,
+            S::HoverAbove => SettingsPage::Editor,
+            S::WholeLines | S::CursorStyle | S::SmoothCaret => SettingsPage::Editor,
+            S::CursorBlinking | S::DragAndDrop | S::AutoPair(_) => SettingsPage::Editor,
+            S::FullTabNames
+            | S::CloseTabOnDoubleClick
+            | S::NewFileOnDoubleClick
+            | S::MaxTabs
+            | S::HttpResponseBeside => SettingsPage::Files,
+            S::DefaultLanguage | S::DetectLanguageOnPaste | S::VimMode | S::VimClipboard => {
+                SettingsPage::Editor
+            }
+            S::VimFindBar | S::VimRelativeNumber => SettingsPage::Editor,
+            S::VimYankHighlight | S::VimKey(_) => SettingsPage::Editor,
+            S::PreviewOnClick
+            | S::DropFolder
+            | S::TreeSortOrder
+            | S::TreeDetails
+            | S::TreeStickyScroll
+            | S::TreeIndentGuides
+            | S::ExpandLongNames
+            | S::FilesExclude
+            | S::CompactFolders
+            | S::CopyPathSeparator
+            | S::CopyRelativePathSeparator
+            | S::Outline
+            | S::OutlinePosition
+            | S::FindInFiles => SettingsPage::Files,
+            S::AutoReveal => SettingsPage::Files,
+            S::MarkdownFont
+            | S::MarkdownSize
+            | S::TextWidth
+            | S::MarkdownFitTables
+            | S::MarkdownLineNumbers
+            | S::MarkdownStrictBreaks
+            | S::MarkdownFrontVertical
+            | S::MarkdownOutline
+            | S::MarkdownNumberHeadings
+            | S::MarkdownDrag => SettingsPage::Markdown,
+            S::RemoteImages | S::MarkdownShortcuts | S::MarkdownFocus | S::MarkdownTypewriter => {
+                SettingsPage::Markdown
+            }
+            S::MarkdownSelectionToolbar
+            | S::LatexPath
+            | S::LatexFocus
+            | S::SplitPreviewPosition => SettingsPage::Markdown,
+            S::MarkdownImageFolder | S::MarkdownImageName => SettingsPage::Markdown,
+            S::TrimTrailingWhitespace | S::InsertFinalNewline => SettingsPage::Format,
+            S::FormatOnSave | S::FixOnSave | S::SkipOnSave | S::FormatCommand(_) => {
+                SettingsPage::Format
+            }
+            S::FixCommand(_) | S::AddLanguage | S::AddFixLanguage => SettingsPage::Format,
+            S::LspAutoStart
+            | S::LspInlayHints
+            | S::LspInitializeTimeout
+            | S::LspCommand(..)
+            | S::AddLspLanguage => SettingsPage::LanguageServices,
+            S::TerminalShell | S::TerminalPosition | S::TerminalTabPosition | S::TerminalFont => {
+                SettingsPage::Terminal
+            }
+            S::TerminalSize | S::TerminalFontWeight | S::TerminalCopyOnSelect => {
+                SettingsPage::Terminal
+            }
+            S::TerminalRightClick
+            | S::TerminalTheme
+            | S::TerminalCursorStyle
+            | S::TerminalCursorBlinking => SettingsPage::Terminal,
+            S::TerminalConfirmClose
+            | S::TerminalStartFolder
+            | S::TerminalPrompt
+            | S::TerminalShellIntegration
+            | S::TerminalMarkErrors
+            | S::TerminalGitEditor => SettingsPage::Terminal,
+            S::TerminalRestoreSession
+            | S::TerminalRestoreOutput
+            | S::TerminalApplicationPriority
+            | S::TerminalOptionAsMeta => SettingsPage::Terminal,
+            S::GitPath
+            | S::GitOpenWorktree
+            | S::GitLogPlacement
+            | S::GitStagingArea
+            | S::GitConfirmCommitAll
+            | S::GitTree
+            | S::DiffInline
+            | S::DiffCollapse
+            | S::DiffIndentHeuristic => SettingsPage::Git,
+            S::GitCombinedDiff | S::GitScanDepth => SettingsPage::Git,
+            S::GitInlineBlame
+            | S::GitPullMode
+            | S::GitConfirmPush
+            | S::GitAutoFetch
+            | S::GitLogAllBranches => SettingsPage::Git,
+            S::GitCommitHistory | S::GitLineCounts => SettingsPage::Git,
+            S::GitRememberCredentials
+            | S::GitTrustAllRepositories
+            | S::GitTrustedRepo(_)
+            | S::GitClearTrustedRepos => SettingsPage::Git,
+            S::GitGenerateCommitMessage
+            | S::AiBaseUrl
+            | S::AiApiKey
+            | S::AiProtocol
+            | S::AiModel
+            | S::AiReasoningEffort
+            | S::AiCommitPrompt
+            | S::AiTimeout
+            | S::AiVerifyCertificate
+            | S::AiHeader(_)
+            | S::AddAiHeader => SettingsPage::Ai,
+            S::ExplorerMenu | S::FileAssociations => SettingsPage::General,
+            S::OpenConfig | S::ExportSettings | S::ImportSettings => SettingsPage::General,
+            S::InstallPlugin
+            | S::PluginSearch
+            | S::PluginUpdateAll
+            | S::PluginCheckUpdates
+            | S::GithubToken
+            | S::Plugin(_)
+            | S::PluginHeader(_)
+            | S::PluginActions(_)
+            | S::PluginBreadcrumb
+            | S::PluginReset(..)
+            | S::PluginResetAll(_)
+            | S::PluginGlobalScope
+            | S::PluginProject
+            | S::PluginProblem(..)
+            | S::PluginRequired(..)
+            | S::PluginDetails(_)
+            | S::PluginProvides(_)
+            | S::PluginRun(..)
+            | S::PluginLog(_)
+            | S::PluginShown(..)
+            | S::PluginValue(..)
+            | S::PluginRememberedEmpty(_)
+            | S::PluginRememberedValue(..)
+            | S::PluginEditInputs(_)
+            | S::PluginForgetInputs(_)
+            | S::PluginKeysNote(_)
+            | S::PluginShownNote
+            | S::PluginKey(..)
+            | S::PluginsEmpty
+            | S::PluginStarter(_)
+            | S::CommunityLoad
+            | S::CommunityRefresh
+            | S::CommunityStatus
+            | S::CommunityRetry
+            | S::CommunityPlugin(_) => SettingsPage::Plugins,
+            S::GitModule
+            | S::TerminalModule
+            | S::RemoteModule
+            | S::LspModule
+            | S::PluginsModule => SettingsPage::Modules,
+            S::RemoteRememberPasswords | S::RemoteGitIdentity => SettingsPage::Remote,
+            S::RemoteServerDir
+            | S::RemoteEnv(_)
+            | S::AddRemoteEnv
+            | S::HostShell
+            | S::HostServerDir
+            | S::HostEnv(_)
+            | S::AddHostEnv => SettingsPage::Remote,
+            S::Version | S::Updates | S::Repository => SettingsPage::About,
+            S::Keymap | S::KeyMatches | S::KeySearch => SettingsPage::Keys,
+        }
+    }
+}
+
+/// 返回搜索 `query` 时正文列出的各组：每页中名称或说明含有 `query` 的设置项
+/// （[`Setting::matches`]）合为一组，以页名为标题，页名或组标题含有 `query` 时是该页或该组的
+/// 全部设置项。
+pub fn search_sections(query: &str, listed: &Listed, modules: Modules) -> Vec<Section> {
+    let query = query.trim().to_lowercase();
+    let query = query.as_str();
+    let named = move |title: &str| title.to_lowercase().contains(query);
+    let found = SettingsPage::listed(modules).map(|page| {
+        let whole = named(page.title());
+        let items: Vec<Setting> = if page == SettingsPage::Keys {
+            let keymap = (whole || Setting::Keymap.matches(query)).then_some(Setting::Keymap);
+            let commands = (crate::keymap::count_matches(query) > 0).then_some(Setting::KeyMatches);
+            keymap.into_iter().chain(commands).collect()
+        } else if page == SettingsPage::Plugins {
+            listed.search_plugins(whole, named)
+        } else {
+            let items = page.sections(listed).into_iter().flat_map(|section| {
+                let whole = whole || section.title.is_some_and(named);
+                (section.items.into_iter())
+                    .filter(|s| s.control() != SettingControl::Action)
+                    .filter(move |s| whole || s.matches(query))
+            });
+            items.collect()
+        };
+        Section {
+            title: Some(page.title()),
+            items,
+        }
+    });
+    found.filter(|s| !s.items.is_empty()).collect()
+}

@@ -1,0 +1,7 @@
+language hlsl
+name HLSL
+extensions hlsl hlsli fx fxh
+comment line "//"
+comment block "/*" "*/"
+indent-after "{(["
+limn hlsl

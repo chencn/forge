@@ -1,0 +1,23 @@
+[package]
+name = "xtask"
+description = "开发自动化：生成测试样本、测量启动时间和内存。"
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+
+[dependencies]
+winc-config.workspace = true
+winc-version.workspace = true
+# 打包时把应用图标的 SVG 渲染成各个尺寸的 PNG，与应用内预览 SVG 用的是同一个渲染器。
+winc-preview.workspace = true
+png.workspace = true
+# 录制 Vim 模式的对照用例：按键记法与录制文件的格式。
+winc-vim.workspace = true
+# 读取语言定义，生成文件类型和编辑元数据。
+winc-syntax.workspace = true
+
+[lints]
+workspace = true

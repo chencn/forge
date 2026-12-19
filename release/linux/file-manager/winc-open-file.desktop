@@ -1,0 +1,15 @@
+# Dolphin service menu, installed to /usr/share/kio/servicemenus. Text files only: most code and
+# configuration types are subclasses of text/plain, and service menus match subclasses.
+[Desktop Entry]
+Type=Service
+MimeType=text/plain;
+Actions=openWithWinc;
+X-KDE-Priority=TopLevel
+
+[Desktop Action openWithWinc]
+Name=Open with Winc
+Name[zh_CN]=通过 Winc 打开
+Name[zh_TW]=透過 Winc 開啟
+Name[zh_HK]=透過 Winc 開啟
+Icon=winc
+Exec=winc %F

@@ -1,0 +1,10 @@
+language go
+name Go
+extensions go
+comment line "//"
+comment block "/*" "*/"
+indent-after "{(["
+indent-unit "	"
+editor backticks
+
+limn go

@@ -1,0 +1,11 @@
+language cmake
+name CMake
+extensions cmake
+files CMakeLists.txt CMakeCache.txt
+comment line "#"
+ignore-case
+indent-after "("
+indent-unit "  "
+long-bracket-comments "#"
+
+limn cmake

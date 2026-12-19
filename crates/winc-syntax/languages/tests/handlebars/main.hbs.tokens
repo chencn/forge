@@ -1,0 +1,29 @@
+  1 | {{! greeting }}
+    | ^^^^^^^^^^^^^^^ comment
+  2 | {{#each items}}
+    | ^^ decorator
+    |    ^^^^ keyword
+    |              ^^ decorator
+  3 |   {{~#if done}}
+    |   ^^^ decorator
+    |       ^^ keyword
+    |              ^^ decorator
+  4 |   {{name}}
+    |   ^^ decorator
+    |         ^^ decorator
+  5 |   {{/if~}}
+    |   ^^ decorator
+    |      ^^ keyword
+    |        ^^^ decorator
+  6 | {{/each}}
+    | ^^ decorator
+    |    ^^^^ keyword
+    |        ^^ decorator
+  7 | {{{raw}}}
+    | ^^^ decorator
+    |       ^^^ decorator
+  8 | <script>const total = 1;</script>
+    |  ^^^^^^ tag
+    |         ^^^^^ keyword
+    |                       ^ number
+    |                           ^^^^^^ tag

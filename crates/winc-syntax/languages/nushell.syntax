@@ -1,0 +1,10 @@
+language nushell
+name Nushell
+extensions nu
+interpreters nu
+comment line "#"
+editor single-quotes backticks
+indent-after "{(["
+indent-unit "  "
+name-chars "-"
+limn nu

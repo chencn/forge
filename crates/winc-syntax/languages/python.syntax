@@ -1,0 +1,12 @@
+language python
+name Python
+extensions py pyi pyw bzl star
+files SConstruct SConscript BUILD BUILD.bazel WORKSPACE WORKSPACE.bazel MODULE.bazel BUCK
+interpreters python pypy
+comment line "#"
+indent-after ":([{"
+editor single-quotes triple-quotes
+string-prefixes f b u r t rb br fr rf tr rt
+
+limn py
+role word capitalized -> type

@@ -1,0 +1,8 @@
+language common-lisp
+name Common Lisp
+extensions lisp lsp cl asd
+comment line ;
+comment block "#|" "|#" nested
+indent-after "{(["
+
+limn lisp

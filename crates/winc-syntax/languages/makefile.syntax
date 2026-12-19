@@ -1,0 +1,13 @@
+language makefile
+name Makefile
+extensions mk mak
+files Makefile makefile GNUmakefile OCamlMakefile
+prefixes Makefile.
+interpreters make
+comment line "#"
+name-chars "-"
+indent-after "{"
+indent-unit "	"
+editor single-quotes backticks
+
+limn make

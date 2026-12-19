@@ -1,0 +1,11 @@
+language kotlin
+name Kotlin
+extensions kt kts
+interpreters kotlin kscript
+comment line "//"
+comment block "/*" "*/" nested
+indent-after "{(["
+editor triple-quotes
+
+limn kt
+role word capitalized -> type

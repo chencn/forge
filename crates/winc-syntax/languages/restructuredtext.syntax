@@ -1,0 +1,8 @@
+language restructuredtext
+name reStructuredText
+extensions rst
+comment line ".."
+surround "*`"
+indent-unit "   "
+editor cjk-pairs
+limn rst

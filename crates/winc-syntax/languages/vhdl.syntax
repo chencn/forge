@@ -1,0 +1,8 @@
+language vhdl
+name VHDL
+extensions vhd vhdl
+comment line "--"
+comment block "/*" "*/"
+ignore-case
+indent-after "("
+limn vhdl

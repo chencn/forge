@@ -1,0 +1,10 @@
+language toml
+name TOML
+extensions toml
+files Cargo.lock Pipfile poetry.lock uv.lock pdm.lock
+comment line "#"
+indent-after "[{"
+indent-unit "  "
+editor single-quotes triple-quotes
+
+limn toml

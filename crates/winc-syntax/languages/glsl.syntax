@@ -1,0 +1,7 @@
+language glsl
+name GLSL
+extensions glsl vert frag geom tesc tese comp
+comment line "//"
+comment block "/*" "*/"
+indent-after "{(["
+limn glsl

@@ -1,0 +1,10 @@
+language json
+name JSON
+extensions json jsonc json5 jsonl ndjson geojson webmanifest code-workspace winc-project sublime-project
+files .babelrc .eslintrc .prettierrc .jshintrc .swcrc composer.lock flake.lock
+comment line //
+comment block /* */
+indent-after "{["
+indent-unit "  "
+
+limn json

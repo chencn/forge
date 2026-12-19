@@ -1,0 +1,130 @@
+# Pull request checks that the branch rules require, read from a pull request without building it.
+#
+# - "Commit messages": the title and the subject of every commit use `type: subject` in printable
+#   ASCII. The rules are in "Commit Messages" in CONTRIBUTING.md.
+# - "Source branch": a pull request into `main` comes from `dev` of this repository.
+# - "Release version": a pull request into `main` carries a version that is not released yet.
+#
+# pull_request_target runs this workflow from the default branch, and without the approval that
+# pull requests from forks need for CI. So no job here checks out or runs code from a pull request:
+# they read it only through the API or as Git objects. The Actions policy of the repository allows
+# the event for this file and pull-requests.yml.
+#
+# These jobs live apart from pull-requests.yml, whose scheduled and comment runs report on the head
+# of `dev`: a skipped job of the same name there would count as passed for a pull request from `dev`
+# into `main`, whose head is that commit. This workflow runs only for pull request events, so every
+# result it reports belongs to a pull request's own head.
+
+name: Pull request checks
+
+on:
+  pull_request_target:
+    types: [opened, edited, reopened, synchronize]
+
+permissions: {}
+
+jobs:
+  commits:
+    name: Commit messages
+    runs-on: ubuntu-24.04
+    concurrency:
+      group: commits-${{ github.event.pull_request.number }}
+      cancel-in-progress: true
+    env:
+      # In the C locale, [[:graph:]] and [[:print:]] match printable ASCII only.
+      LC_ALL: C
+      PATTERN: '^(build|chore|ci|docs|feat|fix|perf|refactor|revert|style|test): [[:graph:]][[:print:]]*$'
+      # Subjects that Git and GitHub write themselves: reverts and autosquash commits.
+      EXEMPT: '^(Revert "|fixup! |squash! |amend! )'
+      HINT: >-
+        Use "type: subject" in printable ASCII, for example "fix: keep the cursor column after
+        undo". Types: build, chore, ci, docs, feat, fix, perf, refactor, revert, style, test.
+    steps:
+      # Pull requests into `main` are merged with a merge commit, so their title may also start
+      # with "Merge".
+      - name: Title
+        env:
+          TITLE: ${{ github.event.pull_request.title }}
+          BASE_REF: ${{ github.event.pull_request.base.ref }}
+        run: |
+          if [[ "${TITLE}" =~ ${PATTERN} || "${TITLE}" =~ ${EXEMPT} ]] \
+            || [[ "${BASE_REF}" == main && "${TITLE}" == Merge\ * ]]; then
+            exit 0
+          fi
+          echo "::error title=Invalid pull request title::${TITLE}"
+          echo "${HINT}"
+          exit 1
+
+      # Only the commit objects are fetched, without trees or files, and nothing is checked out.
+      # A failed fetch or log stops the step, so missing commits never pass as none. Merge commits
+      # are skipped whatever their subject.
+      - name: Commits
+        env:
+          BASE: ${{ github.event.pull_request.base.sha }}
+          HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          git init -q
+          git remote add origin "${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}"
+          git fetch -q --no-tags --filter=tree:0 origin "${BASE}" "${HEAD}"
+          commits="$(git log --no-merges --format='%H %s' "${BASE}..${HEAD}")"
+          status=0
+          while IFS= read -r line; do
+            [[ -n "${line}" ]] || continue
+            sha="${line%% *}"
+            subject="${line#* }"
+            if [[ ! "${subject}" =~ ${PATTERN} && ! "${subject}" =~ ${EXEMPT} ]]; then
+              echo "::error title=Invalid commit subject::${sha:0:12} ${subject}"
+              status=1
+            fi
+          done <<< "${commits}"
+          if ((status != 0)); then
+            echo "${HINT} Reword the commits with \`git rebase -i\`, then force-push."
+          fi
+          exit "${status}"
+
+  # `main` holds released code: only `dev` of this repository merges into it. The job also runs
+  # when a pull request is retargeted, because that raises the `edited` event.
+  source:
+    name: Source branch
+    if: github.event.pull_request.base.ref == 'main'
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Only dev merges into main
+        env:
+          HEAD_REPO: ${{ github.event.pull_request.head.repo.full_name }}
+          HEAD_REF: ${{ github.event.pull_request.head.ref }}
+        run: |
+          if [[ "${HEAD_REPO}" != "${GITHUB_REPOSITORY}" || "${HEAD_REF}" != dev ]]; then
+            echo "::error::Only ${GITHUB_REPOSITORY}:dev can be merged into main." \
+              "Open the pull request against dev instead."
+            exit 1
+          fi
+
+  # Every merge into `main` is a release, so its version must not be released yet. VERSION is read
+  # from the head commit through the API.
+  version:
+    name: Release version
+    if: github.event.pull_request.base.ref == 'main'
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    steps:
+      - name: Version is not released yet
+        env:
+          GH_TOKEN: ${{ github.token }}
+          HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          version="$(gh api -H 'Accept: application/vnd.github.raw' \
+            "repos/${GITHUB_REPOSITORY}/contents/VERSION?ref=${HEAD}")"
+          version="${version//[[:space:]]/}"
+          if [[ ! "${version}" =~ ^[0-9]+\.[0-9]+\.[0-9]+([-+][0-9A-Za-z.+-]+)?$ ]]; then
+            echo "::error::VERSION is not a semantic version: ${version}"
+            exit 1
+          fi
+          if git ls-remote --exit-code --tags "${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}" \
+            "refs/tags/v${version}" >/dev/null; then
+            echo "::error::v${version} is already released. Raise the version in VERSION" \
+              "on dev before merging into main."
+            exit 1
+          fi
+          echo "Merging releases v${version}." | tee -a "$GITHUB_STEP_SUMMARY"

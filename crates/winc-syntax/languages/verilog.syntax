@@ -1,0 +1,7 @@
+language verilog
+name Verilog
+extensions v vh sv svh
+comment line "//"
+comment block "/*" "*/"
+indent-after "{(["
+limn verilog

@@ -1,0 +1,8 @@
+language jai
+name Jai
+extensions jai
+comment line //
+comment block /* */ nested
+indent-after "{(["
+role word capitalized -> type
+limn jai

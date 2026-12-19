@@ -1,0 +1,41 @@
+{
+  "fill-specializations" : [
+    {
+      "value" : {
+        "linear-gradient" : [
+          "srgb:0.21961,0.44314,0.88235,1.00000",
+          "srgb:0.21961,0.44314,0.88235,1.00000"
+        ]
+      }
+    }
+  ],
+  "groups" : [
+    {
+      "layers" : [
+        {
+          "glass" : true,
+          "image-name" : "w-accent.svg",
+          "name" : "Forge F Accent"
+        },
+        {
+          "glass" : true,
+          "image-name" : "w-body.svg",
+          "name" : "Forge F Body"
+        }
+      ],
+      "name" : "Winc Mark",
+      "shadow" : {
+        "kind" : "neutral",
+        "opacity" : 0.45
+      },
+      "specular" : true,
+      "translucency" : {
+        "enabled" : true,
+        "value" : 0.4
+      }
+    }
+  ],
+  "supported-platforms" : {
+    "squares" : "shared"
+  }
+}

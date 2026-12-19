@@ -1,0 +1,8 @@
+language cue
+name CUE
+extensions cue
+comment line "//"
+indent-after "{(["
+indent-unit "	"
+editor triple-quotes
+limn cue

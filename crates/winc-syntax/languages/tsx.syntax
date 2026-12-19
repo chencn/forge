@@ -1,0 +1,11 @@
+language tsx
+name TSX
+extensions tsx
+indent-after "{(["
+comment line //
+comment block /* */
+name-chars "$"
+indent-unit "  "
+editor single-quotes backticks
+limn tsx
+role word capitalized -> type

@@ -1,0 +1,8 @@
+language kdl
+name KDL
+extensions kdl
+comment line "//"
+comment block "/*" "*/" nested
+name-chars "-"
+indent-after "{"
+limn kdl

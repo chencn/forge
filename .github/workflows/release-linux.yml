@@ -1,0 +1,133 @@
+name: Release · Linux
+
+on:
+  workflow_call:
+    inputs:
+      source-sha:
+        required: true
+        type: string
+      arch:
+        description: arm64 or x64
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    # Each architecture is built and packaged on a runner of its own kind, never cross-compiled.
+    runs-on: ${{ inputs.arch == 'arm64' && 'ubuntu-24.04-arm' || 'ubuntu-24.04' }}
+    # The signing keys are secrets of the release environment: a job gets them only on a v* tag
+    # and after a maintainer approves the run. No deployment is recorded.
+    environment:
+      name: release
+      deployment: false
+    timeout-minutes: 60
+    env:
+      CARGO_INCREMENTAL: 0
+      ARCH: ${{ inputs.arch }}
+      PLATFORM: linux-${{ inputs.arch }}
+      TARGET: ${{ inputs.arch == 'arm64' && 'aarch64-unknown-linux-gnu' || 'x86_64-unknown-linux-gnu' }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.sha }}
+      - name: Validate architecture
+        run: '[[ "$ARCH" == arm64 || "$ARCH" == x64 ]]'
+      - uses: ./.github/actions/build-setup
+        with:
+          target: ${{ env.TARGET }}
+          source-sha: ${{ inputs.source-sha }}
+      - name: Install system dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y build-essential pkg-config libxkbcommon-dev libwayland-dev libx11-dev libxi-dev libxcursor-dev libxrandr-dev desktop-file-utils squashfs-tools patchelf
+      - name: Configure build
+        env:
+          WINC_UPDATE_PRIVATE_KEY: ${{ secrets.WINC_UPDATE_PRIVATE_KEY }}
+        run: |
+          node release/common/config.mjs --output "$RUNNER_TEMP/build-config.json"
+      # The packages do not carry the remote servers. The build records their sizes and SHA-256
+      # (WINC_REMOTE_SERVERS), and the app downloads the one an SSH host needs; the remote-servers
+      # and windows-servers jobs build them once, and the server-assets job publishes them.
+      - name: Download remote servers
+        uses: actions/download-artifact@v8
+        with:
+          pattern: remote-servers*
+          merge-multiple: true
+          path: target/remote-server
+      - name: Record remote servers
+        run: node release/common/servers.mjs manifest --dir target/remote-server
+      # Compiled against the oldest supported glibc (release/linux/baseline.env), not the runner's.
+      - name: Compile
+        run: |
+          bash release/linux/baseline.sh cargo build --release --locked --target "$TARGET" -p winc -p winc-pty
+          bash release/linux/baseline.sh cargo xtask icons "target/$TARGET/release/bundle/icons"
+      - name: Verify glibc baseline
+        run: bash release/linux/verify-baseline.sh "target/$TARGET/release/winc" "target/$TARGET/release/winc-pty"
+      - name: Bundle and verify Arch package
+        run: bash release/linux/arch/package.sh "$TARGET"
+      - name: Bundle and verify RPM package
+        run: bash release/linux/rpm/package.sh "$TARGET"
+      - name: Prepare native packaging tools
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: node release/linux/download-tools.mjs
+      - name: Bundle deb and AppImage
+        env:
+          LINUXDEPLOY_DEBUG_LOG: ${{ runner.temp }}/linuxdeploy.log
+        run: bash release/linux/package.sh "$TARGET"
+      # The signing key is given only to the step that signs: the packaging tools above are
+      # downloaded programs and do not need it.
+      - name: Sign the update feed
+        env:
+          WINC_UPDATE_PRIVATE_KEY: ${{ secrets.WINC_UPDATE_PRIVATE_KEY }}
+        run: node release/common/sign-updates.mjs --platform "$PLATFORM" --bundle "target/$TARGET/release/bundle"
+      - name: Check the update feed against the packages
+        run: bash release/linux/baseline.sh cargo test --locked -p winc-app updates::tests::release_appcast_matches_packages -- --ignored
+      - name: Show linuxdeploy log
+        if: always()
+        run: cat "$RUNNER_TEMP/linuxdeploy.log" 2>/dev/null || echo "(no linuxdeploy log)"
+      - name: Verify AppImage
+        run: |
+          shopt -s nullglob
+          images=(target/"$TARGET"/release/bundle/appimage/*.AppImage)
+          ((${#images[@]} == 1)) || { echo "::error::expected one AppImage"; exit 1; }
+          workdir="$(mktemp -d)"
+          trap 'rm -rf "$workdir"' EXIT
+          (cd "$workdir" && "$GITHUB_WORKSPACE/${images[0]}" --appimage-extract >/dev/null 2>&1)
+          test -d "$workdir/squashfs-root/usr/lib"
+          # The remote servers are downloaded when a host needs one; the app records them.
+          test ! -e "$workdir/squashfs-root/usr/lib/winc"
+          LC_ALL=C grep -aqE 'Linux-x86_64:[0-9]+:[0-9a-f]{64}' \
+            "$workdir/squashfs-root/usr/bin/winc"
+          if find "$workdir/squashfs-root/usr/lib" -name 'libwayland*' -print -quit | grep -q .; then
+            echo "::error::AppImage still bundles Wayland libraries"
+            exit 1
+          fi
+      - name: Verify Debian package
+        run: |
+          dpkg-deb --info target/"$TARGET"/release/bundle/deb/*.deb
+          dpkg-deb --contents target/"$TARGET"/release/bundle/deb/*.deb | tee "$RUNNER_TEMP/deb-contents"
+          grep -q ./usr/bin/winc-pty "$RUNNER_TEMP/deb-contents"
+          grep -q ./usr/bin/winc "$RUNNER_TEMP/deb-contents"
+          # The remote servers are downloaded when a host needs one, as in the AppImage.
+          if grep -q ./usr/lib/winc "$RUNNER_TEMP/deb-contents"; then
+            echo "::error::Debian package still bundles the remote servers"
+            exit 1
+          fi
+      - name: Stage release assets
+        run: |
+          node release/common/collect-assets.mjs --platform "$PLATFORM" \
+            --bundle "target/$TARGET/release/bundle" --out "$RUNNER_TEMP/release-assets"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: release-assets-linux-${{ inputs.arch }}
+          path: ${{ runner.temp }}/release-assets
+          compression-level: 0
+          if-no-files-found: error
+          overwrite: true

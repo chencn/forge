@@ -1,0 +1,8 @@
+language justfile
+name Justfile
+extensions just
+files justfile Justfile .justfile
+comment line "#"
+indent-after "{(["
+editor single-quotes backticks
+limn just

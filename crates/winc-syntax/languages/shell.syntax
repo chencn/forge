@@ -1,0 +1,11 @@
+language shell
+name Shell
+extensions sh bash zsh ksh ash
+files .bashrc .bash_profile .bash_aliases .bash_logout .zshrc .zprofile .zshenv .zlogin .zlogout
+files .profile .envrc PKGBUILD APKBUILD
+interpreters sh bash zsh ksh dash ash mksh
+comment line "#"
+indent-after "{"
+editor single-quotes backticks
+
+limn bash

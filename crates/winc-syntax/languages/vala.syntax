@@ -1,0 +1,9 @@
+language vala
+name Vala
+extensions vala vapi
+comment line "//"
+comment block "/*" "*/"
+indent-after "{(["
+editor single-quotes triple-quotes
+limn vala
+role word capitalized -> type

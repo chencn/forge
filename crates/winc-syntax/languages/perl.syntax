@@ -1,0 +1,16 @@
+language perl
+name Perl
+extensions pl pm t psgi pod
+files latexmkrc .latexmkrc LatexMk
+interpreters perl
+comment line "#"
+comment block "=pod" "=cut"
+comment block "=head" "=cut"
+comment block "=over" "=cut"
+comment block "=item" "=cut"
+comment block "=begin" "=cut"
+comment block "=for" "=cut"
+comment block "=encoding" "=cut"
+indent-after "{(["
+editor single-quotes backticks
+limn perl

@@ -1,0 +1,11 @@
+language dockerfile
+name Dockerfile
+extensions dockerfile
+files Dockerfile Containerfile
+prefixes Dockerfile. Containerfile.
+
+comment line "#"
+indent-after "{"
+editor single-quotes backticks
+
+limn docker

@@ -1,0 +1,12 @@
+language xml
+name XML
+extensions xml plist xsd xsl xslt xaml axaml csproj fsproj vbproj vcxproj props targets nuspec
+extensions resx storyboard xib xcscheme wsdl rss atom kml
+comment block "<!--" "-->"
+name-chars "-"
+indent-after "{"
+tag-indent
+indent-unit "  "
+editor names-in-strings
+
+limn xml

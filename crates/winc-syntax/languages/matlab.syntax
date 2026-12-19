@@ -1,0 +1,7 @@
+language matlab
+name MATLAB
+comment line %
+indent-after "{(["
+indent-unit "    "
+
+limn matlab

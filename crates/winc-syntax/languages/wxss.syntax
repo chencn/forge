@@ -1,0 +1,10 @@
+language wxss
+name WXSS
+extensions wxss
+comment block "/*" "*/"
+name-chars "-"
+name-sigils "-"
+indent-after "{"
+indent-unit "  "
+editor single-quotes names-in-strings
+limn css

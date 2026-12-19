@@ -1,0 +1,9 @@
+# `winc-app`、`winc-editor`、`winc-preview` 各有一份自己的 clippy.toml（另外禁止直接访问文件系统），
+# 其中重复了本文件的设置：修改本文件时同步修改那三份，`xtask` 的测试检查它们没有遗漏。
+# 文档中可以不加反引号的专有名词；".." 保留 clippy 默认的那一组（macOS、GitHub……）。
+doc-valid-idents = ["AppImage", "ConPTY", "EdDSA", "IntelliJ", ".."]
+# Windows 上 `std::fs::canonicalize` 返回带 `\\?\` 前缀的路径；一律用去掉了前缀的版本。
+disallowed-methods = [
+    { path = "std::fs::canonicalize", reason = "用 winc_config::files::canonicalize：Windows 上去掉 \\\\?\\ 前缀" },
+    { path = "std::path::Path::canonicalize", reason = "用 winc_config::files::canonicalize：Windows 上去掉 \\\\?\\ 前缀" },
+]

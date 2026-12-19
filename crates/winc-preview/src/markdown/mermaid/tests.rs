@@ -1,0 +1,24 @@
+//! mermaid 解析的测试：流程图的形状与连线、状态图、时序图的事件、饼图、类图、实体关系图、
+//! 思维导图、Git 提交图、甘特图，以及不受支持的图。
+
+use super::*;
+
+#[test]
+fn too_many_edges_are_left_as_source() {
+    // `A & B --> C & D` 生成两组节点数之积条连线：20 × 20 = 400 条低于上限，正常绘制；
+    // 30 × 30 = 900 条超过上限，不绘制，按代码块显示原文。
+    let chain = |n: usize| {
+        let group = |side: &str| {
+            (0..n)
+                .map(|i| format!("{side}{i}"))
+                .collect::<Vec<_>>()
+                .join(" & ")
+        };
+        format!("graph LR\n{} --> {}", group("a"), group("b"))
+    };
+    let Some(Diagram::Flow(flow)) = parse(&chain(20)) else {
+        panic!("400 条连线应当照常画");
+    };
+    assert_eq!((flow.nodes.len(), flow.edges.len()), (40, 400));
+    assert_eq!(parse(&chain(30)), None);
+}

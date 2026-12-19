@@ -1,0 +1,10 @@
+language fsharp
+name F#
+extensions fs fsi fsx
+comment line "//"
+comment block "(*" "*)" nested
+name-chars "'"
+editor triple-quotes
+
+limn fsharp
+role word capitalized -> type

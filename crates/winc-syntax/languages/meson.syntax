@@ -1,0 +1,8 @@
+language meson
+name Meson
+files meson.build meson.options meson_options.txt
+comment line "#"
+indent-after "([{"
+indent-unit "  "
+editor single-quotes triple-quotes
+limn meson

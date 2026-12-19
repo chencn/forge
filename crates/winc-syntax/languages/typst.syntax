@@ -1,0 +1,8 @@
+language typst
+name Typst
+extensions typ
+comment line //
+comment block /* */
+indent-after "{(["
+
+limn typst

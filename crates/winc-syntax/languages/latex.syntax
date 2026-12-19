@@ -1,0 +1,8 @@
+language latex
+name LaTeX
+extensions tex ltx sty cls dtx
+comment line "%"
+indent-unit "  "
+surround "$"
+
+limn tex

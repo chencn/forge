@@ -1,0 +1,87 @@
+  1 | #!/usr/bin/env rdmd
+    | ^^^^^^^^^^^^^^^^^^^ comment
+  2 | module demo.shapes;
+    | ^^^^^^ keyword
+  3 | import std.stdio : writeln;
+    | ^^^^^^ keyword
+  4 | 
+  5 | /* block /* is not nested */
+    | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^ comment
+  6 | /+ outer /+ nested +/ still a comment +/
+    | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ comment
+  7 | @safe nothrow @nogc
+    | ^^^^^ decorator
+    |       ^^^^^^^ keyword
+    |               ^^^^^ decorator
+  8 | struct Circle(T) if (is(T : double)) {
+    | ^^^^^^ keyword
+    |        ^^^^^^ type
+    |                  ^^ keyword
+    |                      ^^ keyword
+    |                             ^^^^^^ builtin
+  9 |     private T radius = 1.5e2L;
+    |     ^^^^^^^ keyword
+    |                        ^^^^^^ number
+ 10 |     enum mask = 0x1F_u, bits = 0b1010_1010, big = 1_000_000UL;
+    |     ^^^^ keyword
+    |                 ^^^^^^ number
+    |                                ^^^^^^^^^^^ number
+    |                                                   ^^^^^^^^^^^ number
+ 11 | 
+ 12 |     T area(T scale = 2) const pure {
+    |       ^^^^ function
+    |                      ^ number
+    |                         ^^^^^ keyword
+    |                               ^^^^ keyword
+ 13 |         auto name = "r=\n\u00e9\&amp;"c;
+    |         ^^^^ keyword
+    |                     ^^^ string
+    |                        ^^ escape
+    |                          ^^^^^^ escape
+    |                                ^^^^^^ escape
+    |                                      ^^ string
+ 14 |         auto raw = r"C:\temp";
+    |         ^^^^ keyword
+    |                    ^^^^^^^^^^ string
+ 15 |         auto tick = `back "quoted" tick`w;
+    |         ^^^^ keyword
+    |                     ^^^^^^^^^^^^^^^^^^^^^ string
+ 16 |         auto ch = '\'', rune = '中', code = '\x41';
+    |         ^^^^ keyword
+    |                   ^^^^ string
+    |                                ^^^ string
+    |                                            ^^^^^^ string
+ 17 |         auto nest = q"(a (b) "c" d)";
+    |         ^^^^ keyword
+    |                     ^^^^^^^^^^^^^^^^ string
+ 18 |         auto text = q"quote
+    |         ^^^^ keyword
+    |                     ^^^^^^^ string
+ 19 |             "inside" \ is raw
+    | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ string
+ 20 | quote";
+    | ^^^^^^ string
+ 21 |         auto slash = q"/with "quotes"/";
+    |         ^^^^ keyword
+    |                      ^^^^^^^^^^^^^^^^^^ string
+ 22 |         auto tokens = q{ int x = 1; { nested } };
+    |         ^^^^ keyword
+    |                       ^^^^^^^^^^^^^^^^^^^^^^^^^^ string
+ 23 |         foreach (i; 0 .. 10) writeln(i, scale);
+    |         ^^^^^^^ keyword
+    |                     ^ number
+    |                          ^^ number
+    |                              ^^^^^^^ function
+ 24 |         return radius * scale;
+    |         ^^^^^^ keyword
+ 25 |     }
+ 26 | }
+ 27 | 
+ 28 | unittest {
+    | ^^^^^^^^ keyword
+ 29 |     assert(Circle!double().area == 3.0);
+    |     ^^^^^^ keyword
+    |            ^^^^^^ type
+    |                   ^^^^^^ builtin
+    |                                    ^^^ number
+ 30 | }

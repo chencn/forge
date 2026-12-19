@@ -1,0 +1,11 @@
+language protobuf
+name Protocol Buffers
+extensions proto
+comment line "//"
+comment block "/*" "*/"
+indent-after "{(["
+indent-unit "  "
+editor single-quotes
+
+limn proto
+role word capitalized -> type

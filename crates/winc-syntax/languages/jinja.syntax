@@ -1,0 +1,11 @@
+language jinja
+name Jinja
+extensions j2 jinja jinja2
+comment block "{#" "#}"
+comment block "<!--" "-->"
+name-chars "-"
+indent-after "{"
+tag-indent
+indent-unit "  "
+editor names-in-strings
+limn jinja

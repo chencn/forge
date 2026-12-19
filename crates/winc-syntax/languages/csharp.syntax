@@ -1,0 +1,10 @@
+language csharp
+name C#
+extensions cs csx
+comment line "//"
+comment block "/*" "*/"
+indent-after "{(["
+editor triple-quotes
+
+limn cs
+role word capitalized -> type

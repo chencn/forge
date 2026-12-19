@@ -1,0 +1,12 @@
+language julia
+name Julia
+extensions jl
+interpreters julia
+comment line "#"
+comment block "#=" "=#" nested
+indent-after "{(["
+editor triple-quotes
+string-prefixes r b raw
+
+limn julia
+role word capitalized -> type

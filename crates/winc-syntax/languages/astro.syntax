@@ -1,0 +1,12 @@
+language astro
+name Astro
+extensions astro
+first-line frontmatter
+comment block "<!--" "-->"
+name-chars "-"
+indent-after "{"
+tag-indent
+indent-unit "  "
+editor names-in-strings
+
+limn astro

@@ -1,0 +1,14 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Contribution guidelines
+    url: https://github.com/DEEIX-AI/Winc/blob/HEAD/.github/CONTRIBUTING.md
+    about: Read the contribution guidelines before opening an issue or pull request.
+  - name: Security vulnerabilities
+    url: https://github.com/DEEIX-AI/Winc/blob/HEAD/.github/SECURITY.md
+    about: Report vulnerabilities privately by email; do not open a public issue.
+  - name: Questions and discussion
+    url: https://t.me/deeix_chat
+    about: Ask usage questions and talk with other users in the Telegram group.
+  - name: QQ group (Chinese)
+    url: https://github.com/DEEIX-AI/Winc/blob/HEAD/README.zh-CN.md#联系我们
+    about: 中文用户交流群，群号 260867503，二维码见 README。

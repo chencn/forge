@@ -1,0 +1,8 @@
+language vim
+name Vim Script
+extensions vim
+files .vimrc _vimrc .gvimrc _gvimrc .exrc vimrc gvimrc
+comment line "\""
+indent-unit "  "
+editor single-quotes
+limn vim

@@ -1,0 +1,8 @@
+language dotenv
+name Dotenv
+extensions env
+prefixes .env.
+comment line "#"
+indent-unit "  "
+editor single-quotes
+limn dotenv

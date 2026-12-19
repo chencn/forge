@@ -1,0 +1,7 @@
+language wgsl
+name WGSL
+extensions wgsl
+comment line //
+comment block /* */ nested
+indent-after "{(["
+limn wgsl

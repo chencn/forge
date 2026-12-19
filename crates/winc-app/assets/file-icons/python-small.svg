@@ -1,0 +1,7 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="32" height="32" viewBox="0 0 32 32">
+  <title>Winc python document, small</title>
+  <path d="M7.500 1.500h12.500l6.500 6.500v20a2.500 2.500 0 0 1-2.500 2.500h-16.500a2.500 2.500 0 0 1-2.500-2.500v-24a2.500 2.500 0 0 1 2.500-2.500z" fill="#FFFFFF" stroke="#AEB5C1" stroke-linejoin="round"/>
+  <path d="M5.500 23h20v5.500a2 2 0 0 1-2 2h-16a2 2 0 0 1-2-2z" fill="#1D1E22"/>
+  <path d="M20 1.500v4.500a2 2 0 0 0 2 2h4.500" fill="#E6EAF0" stroke="#AEB5C1" stroke-linejoin="round"/>
+  <text x="16" y="17.0" font-size="10.5" fill="#2F6FB0" font-family="Inter, 'SF Pro Text', 'Segoe UI', Helvetica, Arial, sans-serif" font-weight="700" text-anchor="middle">PY</text>
+</svg>

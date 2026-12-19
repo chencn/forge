@@ -1,0 +1,8 @@
+language mdx
+name MDX
+extensions mdx
+comment block "{/*" "*/}"
+surround "*_~$"
+indent-unit "  "
+editor cjk-pairs
+limn mdx

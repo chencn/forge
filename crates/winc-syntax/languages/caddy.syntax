@@ -1,0 +1,10 @@
+language caddy
+name Caddyfile
+extensions caddyfile
+files Caddyfile
+prefixes Caddyfile.
+comment line "#"
+indent-after "{"
+indent-unit "	"
+editor backticks
+limn caddy

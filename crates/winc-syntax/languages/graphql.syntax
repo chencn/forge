@@ -1,0 +1,10 @@
+language graphql
+name GraphQL
+extensions graphql gql graphqls
+comment line "#"
+indent-after "{(["
+indent-unit "  "
+editor triple-quotes
+
+limn graphql
+role word capitalized -> type

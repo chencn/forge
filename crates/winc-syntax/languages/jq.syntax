@@ -1,0 +1,9 @@
+language jq
+name jq
+extensions jq
+interpreters jq
+comment line "#"
+indent-after "{(["
+indent-unit "  "
+name-sigils "$"
+limn jq

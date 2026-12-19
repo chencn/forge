@@ -1,0 +1,11 @@
+language haskell
+name Haskell
+extensions hs hs-boot hsc
+interpreters runhaskell runghc
+comment line "--"
+comment block "{-" "-}" nested
+name-chars "'"
+indent-unit "  "
+
+limn haskell
+role word capitalized -> type

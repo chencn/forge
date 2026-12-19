@@ -1,0 +1,12 @@
+language typescript
+name TypeScript
+extensions ts mts cts
+interpreters ts-node tsx
+name-chars "$"
+indent-after "{(["
+indent-unit "  "
+editor single-quotes backticks
+comment line //
+comment block /* */
+limn ts
+role word capitalized -> type

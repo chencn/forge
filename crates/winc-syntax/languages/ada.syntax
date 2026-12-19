@@ -1,0 +1,7 @@
+language ada
+name Ada
+extensions adb ads ada
+comment line "--"
+ignore-case
+indent-after "("
+limn ada

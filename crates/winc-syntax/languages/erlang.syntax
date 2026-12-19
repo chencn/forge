@@ -1,0 +1,10 @@
+language erlang
+name Erlang
+extensions erl hrl escript
+files rebar.config rebar.lock
+interpreters escript
+comment line "%"
+indent-after "{(["
+editor single-quotes
+
+limn erlang

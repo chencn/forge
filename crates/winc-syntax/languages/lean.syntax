@@ -1,0 +1,9 @@
+language lean
+name Lean
+extensions lean
+comment line "--"
+comment block "/-" "-/" nested
+name-chars "'!?"
+indent-unit "  "
+limn lean
+role word capitalized -> type

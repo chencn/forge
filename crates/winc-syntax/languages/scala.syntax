@@ -1,0 +1,12 @@
+language scala
+name Scala
+extensions scala sc
+interpreters scala
+comment line "//"
+comment block "/*" "*/" nested
+indent-after "{(["
+editor triple-quotes
+string-prefixes s f raw
+
+limn scala
+role word capitalized -> type

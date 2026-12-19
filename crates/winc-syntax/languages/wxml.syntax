@@ -1,0 +1,10 @@
+language wxml
+name WXML
+extensions wxml
+comment block "<!--" "-->"
+name-chars "-"
+indent-after "{"
+tag-indent
+indent-unit "  "
+editor names-in-strings
+limn wxml

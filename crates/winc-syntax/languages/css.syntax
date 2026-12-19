@@ -1,0 +1,11 @@
+language css
+name CSS
+extensions css
+comment block "/*" "*/"
+name-chars "-"
+name-sigils "-"
+indent-after "{"
+indent-unit "  "
+editor single-quotes names-in-strings
+
+limn css

@@ -1,0 +1,8 @@
+language nginx
+name Nginx
+extensions nginx
+files nginx.conf
+comment line "#"
+indent-after "{"
+editor single-quotes
+limn nginx

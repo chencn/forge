@@ -1,0 +1,10 @@
+language ocaml
+name OCaml
+extensions ml mli mll mly
+interpreters ocaml
+comment block "(*" "*)" nested
+name-chars "'"
+indent-unit "  "
+
+limn ocaml
+role word capitalized -> type

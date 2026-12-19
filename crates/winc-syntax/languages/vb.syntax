@@ -1,0 +1,10 @@
+language vb
+name Visual Basic
+extensions vb vbs bas
+comment line "'"
+comment line "REM "
+comment line "rem "
+comment line "Rem "
+ignore-case
+indent-after "("
+limn vb

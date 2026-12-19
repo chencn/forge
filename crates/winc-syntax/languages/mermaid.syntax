@@ -1,0 +1,7 @@
+language mermaid
+name Mermaid
+extensions mmd mermaid
+comment line %%
+indent-unit "    "
+
+limn mermaid

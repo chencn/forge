@@ -1,0 +1,8 @@
+language objective-cpp
+name Objective-C++
+extensions mm
+comment line "//"
+comment block "/*" "*/"
+indent-after "{(["
+string-prefixes L u u8 R LR uR u8R
+limn objcpp

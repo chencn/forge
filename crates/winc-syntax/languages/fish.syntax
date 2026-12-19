@@ -1,0 +1,8 @@
+language fish
+name Fish
+extensions fish
+interpreters fish
+comment line "#"
+indent-after "{"
+editor single-quotes backticks
+limn fish

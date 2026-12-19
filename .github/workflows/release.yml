@@ -1,117 +1,236 @@
-# 打 tag 即发版：tag 是版本号的唯一事实来源。
-# 构建前用 tag 强制覆盖 package.json / package-lock.json / tauri.conf.json /
-# Cargo.toml 里的版本，发版前不需要手动同步任何文件，也不会忘。
-#
-# 产物（全部进 GitHub Release）：
-#   Windows  Forge_x.y.z_x64-setup.exe（NSIS）+ Forge_x.y.z_x64_en-US.msi
-#   Linux    Forge_x.y.z_amd64.deb + Forge_x.y.z_amd64.AppImage
-#   macOS    Forge_x.y.z_universal.dmg（x64 + arm64 双架构）
-# 以及应用内更新用的 latest.json（含全部平台条目与 minisign 签名）。
-# 更新端点：https://github.com/chencn/forge/releases/latest/download/latest.json
-#
-# 需要的仓库 Secrets（Settings → Secrets and variables → Actions）：
-#   TAURI_SIGNING_PRIVATE_KEY          更新签名私钥文件的内容（无密码，见 README）
-#   TAURI_SIGNING_PRIVATE_PASSWORD     留空即可（私钥未设密码，此行仅为占位说明）
-
 name: Release
 
+# Coordinate shared inputs, native builds and publication in the source ref's
+# context. Tag code must never write caches in the default branch's scope.
+#
+# The macOS jobs run on GitHub's runner unless an Avrea runner is chosen, for when GitHub's macOS
+# runners are backed up. A manual run can pick `github` or `avrea`; with `auto`, and in runs
+# started by a tag push or by "Release · Tag", the repository variable RELEASE_MACOS_RUNNER
+# decides: `avrea` selects the Avrea runner, anything else or unset keeps GitHub's. The signing
+# keys then reach the Avrea runner, so it is chosen only for a run that needs it.
 on:
   push:
-    tags: ["v*"]
+    tags:
+      - "v*.*.*"
+      - "v*.*.*-*"
+  workflow_dispatch:
+    inputs:
+      release_tag:
+        description: "Existing tag to dispatch; leave empty to build the selected ref"
+        type: string
+        default: ""
+      macos_runner:
+        description: "Runner for the macOS jobs; auto follows RELEASE_MACOS_RUNNER"
+        type: choice
+        options: [auto, github, avrea]
+        default: auto
+      windows_signing:
+        description: "Windows signing provider; auto follows WINDOWS_SIGNING_PROVIDER or detected credentials"
+        type: choice
+        options: [auto, signpath, pfx, none]
+        default: auto
 
 permissions:
-  contents: write
+  contents: read
 
 concurrency:
-  # 同一个 tag 不允许两个构建并发发版；不同 tag 互不影响。
-  group: release-${{ github.ref }}
+  group: release-${{ inputs.release_tag || github.ref_name }}
   cancel-in-progress: false
 
 jobs:
-  build:
-    strategy:
-      fail-fast: false
-      # 串行构建与发布：tauri-action 在多平台 matrix 下若并发运行，会导致各平台的 latest.json 竞态覆盖丢失。
-      max-parallel: 1
-      matrix:
-        include:
-          # bundles 用 CLI 参数分平台指定（tauri.conf.json 的 targets 只认单值或列表，
-          # 不认分平台 map）；产物对应关系见文件头注释。
-          - os: windows-latest # NSIS 通用多语言安装器（Forge_x.y.z_x64-setup.exe）
-            args: --bundles nsis
-          - os: ubuntu-22.04 # deb + AppImage；用 22.04 保证老发行版的 glibc 兼容
-            args: --bundles deb,appimage
-          - os: macos-latest # universal：一次构建同时含 x64 与 arm64
-            args: --target universal-apple-darwin --bundles app,dmg
-    runs-on: ${{ matrix.os }}
+  dispatch:
+    name: Dispatch release on its tag
+    if: >-
+      github.repository == 'chencn/forge'
+      && inputs.release_tag != '' && github.ref_type != 'tag'
+    runs-on: ubuntu-24.04
+    permissions:
+      actions: write
     steps:
-      - uses: actions/checkout@v4
-
-      - uses: actions/setup-node@v4
-        with:
-          node-version: 22
-          cache: npm
-
-      - uses: dtolnay/rust-toolchain@stable
-        with:
-          targets: ${{ matrix.os == 'macos-latest' && 'aarch64-apple-darwin,x86_64-apple-darwin' || '' }}
-
-      - uses: swatinem/rust-cache@v2
-        with:
-          workspaces: src-tauri
-
-      - name: 安装 Linux 打包依赖
-        if: matrix.os == 'ubuntu-22.04'
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y libwebkit2gtk-4.1-dev build-essential curl wget file libxdo-dev libssl-dev libayatana-appindicator3-dev librsvg2-dev patchelf
-
-      - name: 校验 tag 形式并取版本号
-        id: ver
-        shell: bash
-        run: |
-          # 只认 v1.2.3 / v1.2.3-beta.1 这类 tag，别的名字直接失败，不给模糊空间。
-          node -e "const t=process.argv[1];if(!/^v\d+\.\d+\.\d+([-+].+)?$/.test(t)){console.error('tag 必须形如 v1.2.3（可带 -prerelease），当前: '+t);process.exit(1)}" "$GITHUB_REF_NAME"
-          echo "version=${GITHUB_REF_NAME#v}" >> "$GITHUB_OUTPUT"
-
-      - name: 用 tag 覆盖版本号
-        shell: bash
+      - name: Dispatch
         env:
-          VERSION: ${{ steps.ver.outputs.version }}
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+          RELEASE_TAG: ${{ inputs.release_tag }}
+          MACOS_RUNNER: ${{ inputs.macos_runner }}
+          WINDOWS_SIGNING: ${{ inputs.windows_signing }}
         run: |
-          # package.json 与 package-lock.json 一并处理；加 --allow-same-version 避免源码版本与 tag 恰好相同时报错。
-          npm version "$VERSION" --allow-same-version --no-git-tag-version --no-workspace-update
-          node - <<'EOF'
-          const fs = require("fs");
-          // tauri.conf.json：应用版本，安装包文件名与 latest.json 都从这里来。
-          const confPath = "src-tauri/tauri.conf.json";
-          const conf = JSON.parse(fs.readFileSync(confPath, "utf8"));
-          conf.version = process.env.VERSION;
-          fs.writeFileSync(confPath, JSON.stringify(conf, null, 2) + "\n");
-          // 只更新工作区发布版本；主程序和浏览器 MCP 通过 version.workspace 共同继承。
-          let cargo = fs.readFileSync("src-tauri/Cargo.toml", "utf8");
-          const workspaceVersion = /(^\[workspace\.package\][^\[]*?^[ \t]*version[ \t]*=[ \t]*)"[^"]*"/m;
-          if (!workspaceVersion.test(cargo)) throw new Error("Missing workspace release version");
-          cargo = cargo.replace(workspaceVersion, `$1"${process.env.VERSION}"`);
-          fs.writeFileSync("src-tauri/Cargo.toml", cargo);
-          EOF
+          gh workflow run release.yml --ref "refs/tags/$RELEASE_TAG" -f macos_runner="$MACOS_RUNNER" -f windows_signing="$WINDOWS_SIGNING"
+          echo "Release $RELEASE_TAG dispatched in its tag context." >> "$GITHUB_STEP_SUMMARY"
 
-      - name: 安装前端依赖
-        run: npm ci
+  prepare:
+    name: Prepare shared inputs
+    # Forks have no signing secrets; the later jobs need this one and are skipped with it.
+    if: >-
+      github.repository == 'chencn/forge'
+      && (inputs.release_tag == '' || github.ref_type == 'tag')
+    uses: ./.github/workflows/release-prepare.yml
+    with:
+      release-tag: ${{ inputs.release_tag || (github.ref_type == 'tag' && github.ref_name) || '' }}
 
-      # `forge_shell_cmd.dll` 由 src-tauri/build.rs 在编译主 crate 时一并编出，
-      # 落到 windows/shell/ 供 tauri resources 打进安装包，这里不需要单独一步。
-
-      - uses: tauri-apps/tauri-action@v0
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          # 更新包必须签名，公钥钉在 tauri.conf.json 的 plugins.updater.pubkey。
-          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
-          TAURI_SIGNING_PRIVATE_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_PASSWORD }}
+  remote-servers:
+    name: Remote servers
+    needs: prepare
+    # The runner choice is described at the top of this file.
+    runs-on: >-
+      ${{ (inputs.macos_runner == 'avrea'
+      || (inputs.macos_runner != 'github' && vars.RELEASE_MACOS_RUNNER == 'avrea'))
+      && 'avrea-macos-26-8-vcpu' || 'macos-26' }}
+    timeout-minutes: 30
+    env:
+      CARGO_INCREMENTAL: 0
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v7
         with:
-          tagName: ${{ github.ref_name }}
-          releaseName: Forge ${{ github.ref_name }}
-          releaseBody: 在下方 Assets 里下载对应平台的安装包。应用内「设置 → 关于 → 检查更新」由 latest.json 驱动，自动匹配当前安装方式。
-          releaseDraft: false
-          prerelease: ${{ contains(github.ref_name, '-') }}
-          args: ${{ matrix.args }}
+          ref: ${{ github.sha }}
+      - uses: ./.github/actions/build-setup
+        with:
+          target: aarch64-apple-darwin
+          source-sha: ${{ needs.prepare.outputs.source-sha }}
+      # One job builds every remote server, because a package cannot build the others' targets:
+      # the Linux ones are static and need only Rust's linker, the macOS ones need Apple's SDK.
+      - name: Compile remote servers
+        run: cargo xtask server
+      - name: Check the remote servers
+        run: |
+          for binary in target/remote-server/winc-server-Linux-x86_64 target/remote-server/winc-server-Linux-aarch64; do
+            # ELF: cross-built for Linux and only uploaded to hosts.
+            file -b "$binary" | grep -q '^ELF 64-bit'
+          done
+          darwin=target/remote-server/winc-server-Darwin
+          file -b "$darwin-arm64" | grep -q 'Mach-O 64-bit executable arm64'
+          file -b "$darwin-x86_64" | grep -q 'Mach-O 64-bit executable x86_64'
+          # An empty input ends the server at once; a killed or failed process would not exit 0.
+          "$darwin-arm64" </dev/null
+      - uses: actions/upload-artifact@v7
+        with:
+          name: remote-servers
+          path: target/remote-server/winc-server-*
+          compression-level: 0
+          if-no-files-found: error
+          overwrite: true
+
+  windows-servers:
+    name: Windows remote servers
+    needs: prepare
+    runs-on: windows-2022
+    timeout-minutes: 30
+    env:
+      CARGO_INCREMENTAL: 0
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.sha }}
+      - uses: ./.github/actions/build-setup
+        with:
+          target: x86_64-pc-windows-msvc
+          source-sha: ${{ needs.prepare.outputs.source-sha }}
+      # The Windows servers need the MSVC linker, so only a Windows runner can build them.
+      - name: Compile remote servers
+        run: cargo xtask server windows
+      - name: Check the remote servers
+        run: |
+          for binary in target/remote-server/winc-server-Windows-x86_64 target/remote-server/winc-server-Windows-aarch64; do
+            # PE executables start with "MZ".
+            [ "$(head -c 2 "$binary")" = MZ ]
+          done
+          # Windows starts only files named .exe. An empty input ends the server at once; a killed
+          # or failed process would not exit 0.
+          cp target/remote-server/winc-server-Windows-x86_64 "$RUNNER_TEMP/winc-server.exe"
+          "$RUNNER_TEMP/winc-server.exe" </dev/null
+      - uses: actions/upload-artifact@v7
+        with:
+          name: remote-servers-windows
+          path: target/remote-server/winc-server-*
+          compression-level: 0
+          if-no-files-found: error
+          overwrite: true
+
+  # The packages do not carry the remote servers: the app downloads the one an SSH host needs
+  # from the update channel. They become release assets here, deployed to winc.si with the rest.
+  server-assets:
+    name: Stage remote servers
+    needs: [prepare, remote-servers, windows-servers]
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.sha }}
+      - uses: actions/setup-node@v7
+        with:
+          node-version: "26.12.1"
+          package-manager-cache: false
+      - name: Download remote servers
+        uses: actions/download-artifact@v8
+        with:
+          pattern: remote-servers*
+          merge-multiple: true
+          path: target/remote-server
+      - name: Stage release assets
+        run: |
+          node release/common/servers.mjs stage --dir target/remote-server \
+            --out "$RUNNER_TEMP/release-assets"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: release-assets-servers
+          path: ${{ runner.temp }}/release-assets
+          compression-level: 0
+          if-no-files-found: error
+          overwrite: true
+
+  windows-x64:
+    name: Windows x64
+    needs: [prepare, remote-servers, windows-servers]
+    permissions:
+      actions: read
+      contents: read
+      id-token: write
+      attestations: write
+    uses: ./.github/workflows/release-windows.yml
+    with:
+      source-sha: ${{ needs.prepare.outputs.source-sha }}
+      arch: x64
+      signing: ${{ inputs.windows_signing || 'auto' }}
+    secrets: inherit
+
+  publish:
+    name: Assemble draft release
+    needs: [prepare, server-assets, windows-x64]
+    if: needs.prepare.outputs.release-tag != ''
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.sha }}
+      - name: Verify publication source
+        env:
+          SOURCE_SHA: ${{ needs.prepare.outputs.source-sha }}
+          RELEASE_TAG: ${{ needs.prepare.outputs.release-tag }}
+        run: node release/common/source.mjs
+      - uses: actions/setup-node@v7
+        with:
+          node-version: "26.12.1"
+          package-manager-cache: false
+      - name: Download verified release assets
+        uses: actions/download-artifact@v8
+        with:
+          pattern: release-assets-*
+          path: release-assets
+          merge-multiple: true
+      # One writer creates the draft and SHA256SUMS only after all six targets pass
+      # verification. Publishing the draft, and deploying it to winc.si, remain human steps.
+      - name: Upload release assets
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+          RELEASE_TAG: ${{ needs.prepare.outputs.release-tag }}
+          SOURCE_SHA: ${{ needs.prepare.outputs.source-sha }}
+        run: node release/common/publish.mjs --tag "$RELEASE_TAG" --sha "$SOURCE_SHA" --dir release-assets

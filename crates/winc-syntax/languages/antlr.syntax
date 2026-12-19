@@ -1,0 +1,8 @@
+language antlr
+name ANTLR
+extensions g4
+comment line "//"
+comment block "/*" "*/"
+indent-after "{(["
+editor single-quotes
+limn antlr

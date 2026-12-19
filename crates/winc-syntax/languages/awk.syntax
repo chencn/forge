@@ -1,0 +1,7 @@
+language awk
+name AWK
+extensions awk gawk
+interpreters awk gawk mawk nawk
+comment line "#"
+indent-after "{(["
+limn awk

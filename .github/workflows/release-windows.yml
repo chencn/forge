@@ -1,0 +1,304 @@
+name: Release · Windows
+
+on:
+  workflow_call:
+    inputs:
+      source-sha:
+        required: true
+        type: string
+      arch:
+        description: arm64 or x64
+        required: true
+        type: string
+      signing:
+        description: "Windows signing provider override: auto, signpath, pfx, or none"
+        required: false
+        type: string
+        default: auto
+
+permissions:
+  actions: read
+  contents: read
+  id-token: write
+  attestations: write
+
+jobs:
+  build:
+    runs-on: ${{ inputs.arch == 'arm64' && 'windows-11-arm' || 'windows-2022' }}
+    # The signing keys are secrets of the release environment: a job gets them only on a v* tag
+    # and after a maintainer approves the run. No deployment is recorded.
+    environment:
+      name: release
+      deployment: false
+    timeout-minutes: 90
+    env:
+      CARGO_INCREMENTAL: 0
+      ARCH: ${{ inputs.arch }}
+      PLATFORM: windows-${{ inputs.arch }}
+      TARGET: ${{ inputs.arch == 'arm64' && 'aarch64-pc-windows-msvc' || 'x86_64-pc-windows-msvc' }}
+      WATCH_TARGET: ${{ inputs.arch == 'arm64' && 'aarch64-unknown-linux-musl' || 'x86_64-unknown-linux-musl' }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.sha }}
+      - name: Validate architecture
+        run: '[[ "$ARCH" == arm64 || "$ARCH" == x64 ]]'
+      - uses: ./.github/actions/build-setup
+        with:
+          target: ${{ env.TARGET }}
+          source-sha: ${{ inputs.source-sha }}
+      - name: Select Windows signing provider
+        env:
+          REQUESTED_PROVIDER: ${{ inputs.signing }}
+          VAR_PROVIDER: ${{ vars.WINDOWS_SIGNING_PROVIDER }}
+          SIGNPATH_API_TOKEN: ${{ secrets.SIGNPATH_API_TOKEN }}
+          SIGNPATH_ORGANIZATION_ID: ${{ vars.SIGNPATH_ORGANIZATION_ID }}
+          SIGNPATH_PROJECT_SLUG: ${{ vars.SIGNPATH_PROJECT_SLUG }}
+          SIGNPATH_SIGNING_POLICY: ${{ vars.SIGNPATH_SIGNING_POLICY }}
+          WINDOWS_CERTIFICATE: ${{ secrets.WINDOWS_CERTIFICATE }}
+        run: |
+          choice="${REQUESTED_PROVIDER:-auto}"
+          if [[ "$choice" == "auto" && -n "$VAR_PROVIDER" ]]; then
+            choice="$VAR_PROVIDER"
+          fi
+          case "$choice" in
+            none)
+              echo "::notice::Windows signing disabled by configuration (none); building an unsigned Windows installer"
+              echo "WINDOWS_SIGNING_PROVIDER=none" >> "$GITHUB_ENV"
+              ;;
+            signpath)
+              if [[ -z "$SIGNPATH_API_TOKEN" || -z "$SIGNPATH_ORGANIZATION_ID" || -z "$SIGNPATH_PROJECT_SLUG" ]]; then
+                echo "::error::SignPath signing requested, but SIGNPATH_API_TOKEN, SIGNPATH_ORGANIZATION_ID, and SIGNPATH_PROJECT_SLUG must all be set"
+                exit 1
+              fi
+              {
+                echo "WINDOWS_SIGNING_PROVIDER=signpath"
+                echo "SIGNPATH_POLICY=${SIGNPATH_SIGNING_POLICY:-release-signing}"
+              } >> "$GITHUB_ENV"
+              ;;
+            pfx)
+              if [[ -z "$WINDOWS_CERTIFICATE" ]]; then
+                echo "::error::PFX signing requested, but WINDOWS_CERTIFICATE is not set"
+                exit 1
+              fi
+              echo "WINDOWS_SIGNING_PROVIDER=pfx" >> "$GITHUB_ENV"
+              ;;
+            auto|"")
+              if [[ -n "$SIGNPATH_API_TOKEN" || -n "$SIGNPATH_ORGANIZATION_ID" || -n "$SIGNPATH_PROJECT_SLUG" ]]; then
+                if [[ -z "$SIGNPATH_API_TOKEN" || -z "$SIGNPATH_ORGANIZATION_ID" || -z "$SIGNPATH_PROJECT_SLUG" ]]; then
+                  echo "::error::Incomplete SignPath configuration: set SIGNPATH_API_TOKEN, SIGNPATH_ORGANIZATION_ID, and SIGNPATH_PROJECT_SLUG together"
+                  exit 1
+                fi
+                {
+                  echo "WINDOWS_SIGNING_PROVIDER=signpath"
+                  echo "SIGNPATH_POLICY=${SIGNPATH_SIGNING_POLICY:-release-signing}"
+                } >> "$GITHUB_ENV"
+              elif [[ -n "$WINDOWS_CERTIFICATE" ]]; then
+                echo "WINDOWS_SIGNING_PROVIDER=pfx" >> "$GITHUB_ENV"
+              else
+                echo "::warning::No Windows signing provider configured; building an unsigned Windows installer"
+                echo "WINDOWS_SIGNING_PROVIDER=none" >> "$GITHUB_ENV"
+              fi
+              ;;
+            *)
+              echo "::error::Invalid Windows signing provider '$choice' (expected auto, signpath, pfx, or none)"
+              exit 1
+              ;;
+          esac
+      - name: Import Windows code-signing certificate
+        if: env.WINDOWS_SIGNING_PROVIDER == 'pfx'
+        shell: pwsh
+        env:
+          WINDOWS_CERTIFICATE: ${{ secrets.WINDOWS_CERTIFICATE }}
+          WINDOWS_CERTIFICATE_PASSWORD: ${{ secrets.WINDOWS_CERTIFICATE_PASSWORD }}
+        run: |
+          $pfx = Join-Path $env:RUNNER_TEMP "codesign.pfx"
+          [IO.File]::WriteAllBytes($pfx, [Convert]::FromBase64String($env:WINDOWS_CERTIFICATE))
+          $secure = ConvertTo-SecureString $env:WINDOWS_CERTIFICATE_PASSWORD -AsPlainText -Force
+          $cert = Import-PfxCertificate -FilePath $pfx -CertStoreLocation Cert:\CurrentUser\My -Password $secure
+          Remove-Item $pfx
+          # A thumbprint is a public hash of the certificate, not a secret.
+          "WINDOWS_CERTIFICATE_THUMBPRINT=$($cert.Thumbprint)" | Out-File -FilePath $env:GITHUB_ENV -Append
+
+      - name: Configure build
+        env:
+          WINC_UPDATE_PRIVATE_KEY: ${{ secrets.WINC_UPDATE_PRIVATE_KEY }}
+        run: |
+          args=()
+          if [[ -n "${WINDOWS_CERTIFICATE_THUMBPRINT:-}" ]]; then
+            args+=(--thumbprint "$WINDOWS_CERTIFICATE_THUMBPRINT")
+          fi
+          node release/common/config.mjs "${args[@]}" --output "$RUNNER_TEMP/build-config.json"
+      # The packages do not carry the remote servers. The build records their sizes and SHA-256
+      # (WINC_REMOTE_SERVERS), and the app downloads the one an SSH host needs; the remote-servers
+      # and windows-servers jobs build them once, and the server-assets job publishes them.
+      - name: Download remote servers
+        uses: actions/download-artifact@v8
+        with:
+          pattern: remote-servers*
+          merge-multiple: true
+          path: target/remote-server
+      - name: Record remote servers
+        run: node release/common/servers.mjs manifest --dir target/remote-server
+      - name: Compile
+        run: |
+          cargo build --release --locked --target "$TARGET" -p winc -p winc-pty
+          cargo xtask icons "target/$TARGET/release/bundle/icons"
+      # The file watcher runs inside WSL distributions. It is static and has no C code, so the
+      # linker bundled with Rust is enough to build it on Windows.
+      - name: Compile WSL file watcher
+        env:
+          CARGO_TARGET_X86_64_UNKNOWN_LINUX_MUSL_LINKER: rust-lld
+          CARGO_TARGET_AARCH64_UNKNOWN_LINUX_MUSL_LINKER: rust-lld
+        run: |
+          rustup target add "$WATCH_TARGET"
+          cargo build --release --locked --target "$WATCH_TARGET" -p winc-watch
+      - name: Fetch console host
+        shell: pwsh
+        run: ./release/windows/conpty.ps1 -Destination "target/$env:TARGET/release" -Target $env:TARGET
+      - name: Install native packaging tools
+        shell: pwsh
+        run: |
+          choco install nsis --version=3.11 --allow-downgrade --yes --no-progress
+          choco install wixtoolset --version=3.14.1 --allow-downgrade --yes --no-progress
+      - name: Sign executables (PFX)
+        if: env.WINDOWS_SIGNING_PROVIDER == 'pfx'
+        shell: pwsh
+        run: ./release/windows/sign.ps1 -Target $env:TARGET
+      - name: Stage unsigned executables for SignPath
+        if: env.WINDOWS_SIGNING_PROVIDER == 'signpath'
+        shell: pwsh
+        run: ./release/windows/signpath.ps1 -Phase stage-binaries -Target $env:TARGET
+      - name: Upload unsigned executables for SignPath
+        id: upload-unsigned-binaries
+        if: env.WINDOWS_SIGNING_PROVIDER == 'signpath'
+        uses: actions/upload-artifact@v7
+        with:
+          name: unsigned-windows-binaries-${{ inputs.arch }}
+          path: ${{ runner.temp }}/unsigned-binaries
+          retention-days: 1
+          if-no-files-found: error
+          overwrite: true
+      - name: Sign executables with SignPath
+        if: env.WINDOWS_SIGNING_PROVIDER == 'signpath'
+        uses: signpath/github-action-submit-signing-request@v3
+        with:
+          api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
+          organization-id: ${{ vars.SIGNPATH_ORGANIZATION_ID }}
+          project-slug: ${{ vars.SIGNPATH_PROJECT_SLUG }}
+          signing-policy-slug: ${{ env.SIGNPATH_POLICY }}
+          artifact-configuration-slug: winc-binaries
+          github-artifact-id: ${{ steps.upload-unsigned-binaries.outputs.artifact-id }}
+          wait-for-completion: true
+          wait-for-completion-timeout-in-seconds: 1800
+          output-artifact-directory: ${{ runner.temp }}/signed-binaries
+      - name: Apply SignPath-signed executables
+        if: env.WINDOWS_SIGNING_PROVIDER == 'signpath'
+        shell: pwsh
+        run: ./release/windows/signpath.ps1 -Phase apply-binaries -Target $env:TARGET
+      - name: Bundle NSIS and MSI installers
+        run: |
+          pwsh -NoProfile -File release/windows/package.ps1 -Phase installers -Target "$TARGET"
+      - name: Package portable
+        shell: pwsh
+        run: ./release/windows/package.ps1 -Phase portable -Target $env:TARGET
+      - name: Stage unsigned installers for SignPath
+        if: env.WINDOWS_SIGNING_PROVIDER == 'signpath'
+        shell: pwsh
+        run: ./release/windows/signpath.ps1 -Phase stage-installers -Target $env:TARGET
+      - name: Upload unsigned installers for SignPath
+        id: upload-unsigned-installers
+        if: env.WINDOWS_SIGNING_PROVIDER == 'signpath'
+        uses: actions/upload-artifact@v7
+        with:
+          name: unsigned-windows-installers-${{ inputs.arch }}
+          path: ${{ runner.temp }}/unsigned-installers
+          retention-days: 1
+          if-no-files-found: error
+          overwrite: true
+      - name: Sign installers with SignPath
+        if: env.WINDOWS_SIGNING_PROVIDER == 'signpath'
+        uses: signpath/github-action-submit-signing-request@v3
+        with:
+          api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
+          organization-id: ${{ vars.SIGNPATH_ORGANIZATION_ID }}
+          project-slug: ${{ vars.SIGNPATH_PROJECT_SLUG }}
+          signing-policy-slug: ${{ env.SIGNPATH_POLICY }}
+          artifact-configuration-slug: winc-installers
+          github-artifact-id: ${{ steps.upload-unsigned-installers.outputs.artifact-id }}
+          wait-for-completion: true
+          wait-for-completion-timeout-in-seconds: 1800
+          output-artifact-directory: ${{ runner.temp }}/signed-installers
+      - name: Apply SignPath-signed installers
+        if: env.WINDOWS_SIGNING_PROVIDER == 'signpath'
+        shell: pwsh
+        run: ./release/windows/signpath.ps1 -Phase apply-installers -Target $env:TARGET
+      - name: Sign latest.json
+        if: inputs.arch == 'x64'
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_PASSWORD }}
+        run: |
+          version="$(node release/common/version.mjs)"
+          node release/common/forge-latest.mjs \
+            --installer "target/$TARGET/release/bundle/nsis/Forge_${version}_x64-setup.exe" \
+            --output "target/$TARGET/release/bundle/updates/latest.json"
+      - name: Verify Windows signatures
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $root = "target/$env:TARGET/release"
+          $files = @(
+            "$root/forge.exe"
+            "$root/winc-pty.exe"
+            "$root/conpty.dll"
+            "$root/OpenConsole.exe"
+          )
+          $files += Get-ChildItem "$root/bundle/nsis/*-setup.exe", "$root/bundle/msi/*.msi" |
+            ForEach-Object FullName
+          $required = $env:WINDOWS_SIGNING_PROVIDER -ne 'none'
+          $testCert = $env:WINDOWS_SIGNING_PROVIDER -eq 'signpath' -and $env:SIGNPATH_POLICY -eq 'test-signing'
+          $failed = $false
+          foreach ($file in $files) {
+            $sig = Get-AuthenticodeSignature -FilePath $file
+            $line = "$($sig.Status): $file ($($sig.SignerCertificate.Subject))"
+            if ($sig.Status -eq 'Valid') {
+              Write-Host $line
+            } elseif ($testCert -and $sig.SignerCertificate) {
+              Write-Host "::warning::Test certificate signature: $line"
+            } elseif ($required) {
+              Write-Host "::error::$line"
+              $failed = $true
+            } else {
+              Write-Host "::warning::$line"
+            }
+          }
+          if ($failed) { exit 1 }
+
+      - name: Verify installers and native updates
+        shell: pwsh
+        run: ./release/windows/verify.ps1 -Target $env:TARGET
+      - name: Stage release assets
+        run: |
+          node release/common/collect-assets.mjs --platform "$PLATFORM" \
+            --bundle "target/$TARGET/release/bundle" --out "$RUNNER_TEMP/release-assets"
+      # GitHub provides attestations for public repositories only, so private builds skip this.
+      # The action records the workflow, commit, and run as SLSA provenance.
+      - name: Attest Windows build provenance
+        if: github.event.repository.visibility == 'public'
+        uses: actions/attest-build-provenance@v4
+        with:
+          subject-path: |
+            ${{ runner.temp }}/release-assets/*.exe
+            ${{ runner.temp }}/release-assets/*.msi
+            ${{ runner.temp }}/release-assets/*.zip
+      - uses: actions/upload-artifact@v7
+        with:
+          name: release-assets-windows-${{ inputs.arch }}
+          path: ${{ runner.temp }}/release-assets
+          compression-level: 0
+          if-no-files-found: error
+          overwrite: true

@@ -1,0 +1,8 @@
+language objective-c
+name Objective-C
+extensions m
+comment line "//"
+comment block "/*" "*/"
+indent-after "{(["
+string-prefixes L u u8
+limn objc

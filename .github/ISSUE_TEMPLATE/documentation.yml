@@ -1,0 +1,42 @@
+name: Documentation
+description: Report missing, unclear, or outdated documentation or interface text.
+title: "[Docs]: "
+type: Task
+body:
+  - type: input
+    id: location
+    attributes:
+      label: Location
+      description: >-
+        Link to the page or file (README, winc.si, release notes), or name the screen where the
+        text appears.
+      placeholder: "README.md#building-from-source, Settings → Editor, Release Notes 0.1.970"
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Version
+      description: >-
+        The version you use, shown in Settings → About or by running `winc --version`, so the text
+        can be checked against that version.
+      placeholder: "0.1.970"
+    validations:
+      required: true
+  - type: textarea
+    id: issue
+    attributes:
+      label: What is missing, unclear, or outdated?
+      description: Quote the current text when there is any, and suggest a fix if you have one.
+    validations:
+      required: true
+  - type: checkboxes
+    id: checklist
+    attributes:
+      label: Pre-submit checklist
+      description: Duplicate issues are closed in favor of the earlier one.
+      options:
+        - label: I searched existing issues and pull requests.
+          required: true
+        - label: I included the specific location of the text.
+          required: true

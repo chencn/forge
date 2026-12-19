@@ -1,0 +1,9 @@
+language solidity
+name Solidity
+extensions sol
+comment line "//"
+comment block "/*" "*/"
+indent-after "{(["
+editor single-quotes
+limn solidity
+role word capitalized -> type

@@ -1,0 +1,14 @@
+# Nemo action, installed to /usr/share/nemo/actions. Applies to selected folders.
+[Nemo Action]
+Name=Open in Winc
+Name[zh_CN]=在 Winc 中打开
+Name[zh_TW]=在 Winc 中開啟
+Name[zh_HK]=在 Winc 中開啟
+Comment=Open the selected folders in Winc
+Comment[zh_CN]=在 Winc 中打开所选文件夹
+Comment[zh_TW]=在 Winc 中開啟所選資料夾
+Comment[zh_HK]=在 Winc 中開啟所選資料夾
+Exec=winc %F
+Icon-Name=winc
+Selection=notnone
+Extensions=dir;

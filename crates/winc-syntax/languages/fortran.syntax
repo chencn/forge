@@ -1,0 +1,8 @@
+language fortran
+name Fortran
+extensions f90 f95 f03 f08 f18 f for f77
+comment line "!"
+ignore-case
+indent-after "("
+editor single-quotes
+limn fortran

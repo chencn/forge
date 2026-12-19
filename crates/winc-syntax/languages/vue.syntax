@@ -1,0 +1,11 @@
+language vue
+name Vue
+extensions vue
+comment block "<!--" "-->"
+name-chars "-"
+indent-after "{"
+tag-indent
+indent-unit "  "
+editor names-in-strings
+
+limn vue

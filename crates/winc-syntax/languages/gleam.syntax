@@ -1,0 +1,8 @@
+language gleam
+name Gleam
+extensions gleam
+comment line "//"
+indent-after "{(["
+indent-unit "  "
+limn gleam
+role word capitalized -> type

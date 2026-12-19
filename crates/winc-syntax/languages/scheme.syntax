@@ -1,0 +1,9 @@
+language scheme
+name Scheme
+extensions scm ss sld rkt
+interpreters guile racket
+comment line ";"
+comment block "#|" "|#" nested
+name-chars "-*!?<>=+/"
+indent-unit "  "
+limn scheme

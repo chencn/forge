@@ -1,0 +1,9 @@
+language cpp
+name C++
+extensions cpp cc cxx c++ hpp hh hxx h++ inl ipp tpp ixx cppm cu cuh ino
+comment line "//"
+comment block "/*" "*/"
+indent-after "{(["
+string-prefixes L u u8 R LR uR u8R
+
+limn cpp

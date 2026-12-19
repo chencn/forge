@@ -1,0 +1,105 @@
+# D
+language d
+name D
+extensions d di
+comment line "//"
+comment block "/*" "*/"
+comment block "/+" "+/" nested
+
+keywords keyword
+  abstract alias align asm assert auto body break case cast catch class const continue debug
+  default delegate delete deprecated do else enum export extern final finally for foreach
+  foreach_reverse function goto if immutable import in inout interface invariant is lazy macro
+  mixin module new nothrow out override package pragma private protected public pure ref return
+  scope shared static struct super switch synchronized template this throw try typeid typeof
+  union unittest version while with
+keywords builtin
+  true false null bool byte cdouble cent cfloat char creal dchar double float idouble ifloat int
+  ireal long real short ubyte ucent uint ulong ushort void wchar string wstring dstring size_t
+  ptrdiff_t noreturn __FILE__ __FILE_FULL_PATH__ __MODULE__ __LINE__ __FUNCTION__
+  __PRETTY_FUNCTION__ __DATE__ __TIME__ __TIMESTAMP__ __VENDOR__ __VERSION__ __EOF__ __gshared
+  __traits __parameters __vector
+role word capitalized -> type
+role word before ( -> function
+role word after class struct interface union template -> type
+
+mode code
+  @spaces
+  /\/\+/   comment push nested-comment
+  /\/\*/   comment push block-comment
+  /\/\/.*/   comment
+  /#!.*/   comment
+  /[rx]"/   string push wysiwyg
+  /`/   string push backtick
+  /q"\(/   string push delimited-paren
+  /q"\[/   string push delimited-bracket
+  /q"</   string push delimited-angle
+  /q"\{/   string push delimited-brace
+  /q\{/   string push token-string
+  /q"[^A-Za-z0-9_\s"(\[<{]/   string push raw delim "q\"" "$\""
+  /q"[A-Za-z_][A-Za-z0-9_]*/   string push heredoc delim "q\"" "$\"" next-line
+  /"/   string push double
+  /'(?:\\(?:u[0-9a-fA-F]{4}|U[0-9a-fA-F]{8}|x[0-9a-fA-F]{2}|&[A-Za-z0-9]+;|[0-7]{1,3}|.)|[^'\\\x80-\xff]|[\xc0-\xff][\x80-\xbf]+)'/   string
+  /@[A-Za-z_][A-Za-z0-9_]*/   decorator
+  /0[xX][0-9a-fA-F_]+(?:\.[0-9a-fA-F_]*)?(?:[pP][+-]?[0-9_]+)?(?:[uU]?[lL]|[lL][uU]|[uUfF]|i)?/   number
+  /0[bB][01_]+(?:[uU]?[lL]|[lL][uU]|[uU])?/   number
+  /[0-9][0-9_]*(?:\.[0-9][0-9_]*)?(?:[eE][+-]?[0-9_]+)?(?:[uU]?[lL]|[lL][uU]|[uUfF]|i)?/   number
+  /[A-Za-z_\xc0-\xff][A-Za-z0-9_\x80-\xff]*/   word
+
+mode block-comment kind comment
+  /\*\//   comment pop
+  /[^*]+/   comment
+
+mode nested-comment kind comment
+  /\/\+/   comment push nested-comment
+  /\+\//   comment pop
+  /[^+\/]+/   comment
+
+mode double kind string
+  /\\(?:u[0-9a-fA-F]{4}|U[0-9a-fA-F]{8}|x[0-9a-fA-F]{2}|&[A-Za-z0-9]+;|[0-7]{1,3}|.|$)/   escape
+  /"[cwd]?/   string pop
+  /[^"\\]+/   string
+
+mode wysiwyg kind string
+  /"[cwd]?/   string pop
+  /[^"]+/   string
+
+mode backtick kind string
+  /`[cwd]?/   string pop
+  /[^`]+/   string
+
+mode delimited-paren kind string
+  /\(/   string open
+  /\)"[cwd]?/   string close
+  /\)/   string close
+  /[^()]+/   string
+
+mode delimited-bracket kind string
+  /\[/   string open
+  /\]"[cwd]?/   string close
+  /\]/   string close
+  /[^\[\]]+/   string
+
+mode delimited-angle kind string
+  /</   string open
+  />"[cwd]?/   string close
+  />/   string close
+  /[^<>]+/   string
+
+mode delimited-brace kind string
+  /\{/   string open
+  /\}"[cwd]?/   string close
+  /\}/   string close
+  /[^{}]+/   string
+
+mode token-string kind string
+  /\{/   string open
+  /\}/   string close
+  /[^{}]+/   string
+
+mode raw kind string until-delim
+
+mode heredoc kind string until-delim prefix
+
+fragment spaces
+  /[ \t]+/   skip

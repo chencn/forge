@@ -1,0 +1,8 @@
+language device-tree
+name Device Tree
+extensions dts dtsi
+comment line //
+comment block /* */
+indent-after "{(["
+name-chars ",-+.#?"
+limn dts

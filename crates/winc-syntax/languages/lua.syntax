@@ -1,0 +1,10 @@
+language lua
+name Lua
+extensions lua luau rockspec
+interpreters lua luajit
+comment line "--"
+indent-after "{(["
+editor single-quotes
+long-bracket-comments "--"
+
+limn lua

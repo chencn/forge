@@ -1,0 +1,9 @@
+language clojure
+name Clojure
+extensions clj cljs cljc edn bb
+interpreters clojure bb
+comment line ";"
+name-chars "-*!?<>=+"
+indent-unit "  "
+
+limn clojure

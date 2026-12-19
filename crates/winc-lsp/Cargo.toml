@@ -1,0 +1,30 @@
+[package]
+name = "winc-lsp"
+description = "语言服务器客户端：进程、消息传输与文档同步。"
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+
+[dependencies]
+globset.workspace = true
+notify.workspace = true
+ropey.workspace = true
+
+# 按进程组终止服务器及其派生的进程。
+[target.'cfg(unix)'.dependencies]
+libc.workspace = true
+
+# 把服务器放进作业对象，终止时一并结束其派生的进程；启动时不新建控制台窗口。
+[target.'cfg(windows)'.dependencies]
+windows-sys = { workspace = true, features = [
+  "Win32_Foundation",
+  "Win32_Security",
+  "Win32_System_JobObjects",
+  "Win32_System_Threading",
+] }
+
+[lints]
+workspace = true

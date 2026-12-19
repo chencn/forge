@@ -1,0 +1,12 @@
+language elixir
+name Elixir
+extensions ex exs
+files mix.lock
+interpreters elixir
+comment line "#"
+name-suffixes "?!"
+indent-unit "  "
+editor single-quotes triple-quotes
+
+limn elixir
+role word capitalized -> type

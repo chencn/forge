@@ -1,0 +1,12 @@
+language nim
+name Nim
+extensions nim nims nimble
+interpreters nim
+comment line "#"
+comment block "#[" "]#" nested
+indent-after ":=([{"
+indent-unit "  "
+editor single-quotes triple-quotes
+string-prefixes r
+limn nim
+role word capitalized -> type

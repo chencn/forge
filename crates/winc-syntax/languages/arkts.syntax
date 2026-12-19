@@ -1,0 +1,11 @@
+language arkts
+name ArkTS
+extensions ets
+name-chars "$"
+indent-after "{(["
+indent-unit "  "
+editor single-quotes backticks
+comment line //
+comment block /* */
+role word capitalized -> type
+limn arkts

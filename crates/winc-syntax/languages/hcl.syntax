@@ -1,0 +1,11 @@
+language hcl
+name HCL
+extensions tf tfvars hcl nomad tftest
+files .terraformrc terraform.rc
+comment line "#"
+comment line "//"
+comment block "/*" "*/"
+indent-after "{(["
+indent-unit "  "
+
+limn hcl

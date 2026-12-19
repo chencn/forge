@@ -1,0 +1,8 @@
+language prisma
+name Prisma
+extensions prisma
+comment line "//"
+indent-after "{"
+indent-unit "  "
+limn prisma
+role word capitalized -> type

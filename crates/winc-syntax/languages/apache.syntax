@@ -1,0 +1,7 @@
+language apache
+name Apache
+files .htaccess httpd.conf apache.conf apache2.conf
+comment line "#"
+indent-unit "  "
+editor single-quotes
+limn apache

@@ -1,0 +1,11 @@
+language sass
+name Sass
+extensions sass
+comment line "//"
+name-sigils "-$"
+comment block "/*" "*/"
+name-chars "-"
+indent-after "{"
+indent-unit "  "
+editor single-quotes names-in-strings
+limn sass

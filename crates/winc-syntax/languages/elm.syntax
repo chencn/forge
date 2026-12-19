@@ -1,0 +1,9 @@
+language elm
+name Elm
+extensions elm
+comment line "--"
+comment block "{-" "-}" nested
+indent-after "=([{"
+editor single-quotes triple-quotes
+limn elm
+role word capitalized -> type

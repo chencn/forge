@@ -1,0 +1,13 @@
+language groovy
+name Groovy
+extensions groovy gradle
+files Jenkinsfile
+prefixes Jenkinsfile.
+interpreters groovy
+comment line "//"
+comment block "/*" "*/"
+indent-after "{(["
+editor single-quotes triple-quotes
+
+limn groovy
+role word capitalized -> type

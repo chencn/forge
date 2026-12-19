@@ -1,0 +1,7 @@
+language asl
+name ASL
+extensions asl
+comment line "//"
+comment block "/*" "*/"
+indent-after "{("
+limn asl

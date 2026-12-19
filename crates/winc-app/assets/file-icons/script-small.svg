@@ -1,0 +1,7 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="32" height="32" viewBox="0 0 32 32">
+  <title>Winc script document, small</title>
+  <path d="M7.500 1.500h12.500l6.500 6.500v20a2.500 2.500 0 0 1-2.500 2.500h-16.500a2.500 2.500 0 0 1-2.500-2.500v-24a2.500 2.500 0 0 1 2.500-2.500z" fill="#FFFFFF" stroke="#AEB5C1" stroke-linejoin="round"/>
+  <path d="M5.500 23h20v5.500a2 2 0 0 1-2 2h-16a2 2 0 0 1-2-2z" fill="#1D1E22"/>
+  <path d="M20 1.500v4.500a2 2 0 0 0 2 2h4.500" fill="#E6EAF0" stroke="#AEB5C1" stroke-linejoin="round"/>
+  <g transform="translate(16 13.2) scale(0.44) translate(-22 -38)" fill="none" stroke="#3D7F35" stroke-width="5.4" stroke-linecap="round" stroke-linejoin="round"><path d="M11 31l7 7l-7 7M22 46h11"/></g>
+</svg>

@@ -1,0 +1,13 @@
+language powershell
+name PowerShell
+extensions ps1 psm1 psd1
+interpreters pwsh powershell
+comment line "#"
+comment block "<#" "#>"
+ignore-case
+name-chars "-"
+name-sigils "$"
+indent-after "{(["
+editor single-quotes
+
+limn powershell

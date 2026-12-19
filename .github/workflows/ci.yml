@@ -1,0 +1,315 @@
+# Build checks: rustfmt, and clippy (warnings fail), the tests, and the documentation build
+# (warnings fail) on macOS, Linux, and Windows, for pull requests into `dev` and for every push to
+# `dev`. Pull requests that change only documentation or repository templates skip the builds.
+#
+# Pull requests into `main` come only from `dev`, so they are not built again: a required check is
+# matched on the pull request's head commit, and the push to `dev` already checked that commit.
+#
+# Clippy with the documentation build, and the tests, run as separate jobs on each platform, so
+# that neither waits for the other.
+#
+# Caches: a pull request can read caches saved by its own branch or by `dev`, but not by other pull
+# requests. Pushes to `dev` save the dependency cache and pull requests only restore it, so they
+# recompile little more than the workspace crates. Each job keeps its own cache: Clippy and the
+# documentation build need only the metadata of the dependencies, the tests need them compiled.
+#
+# "CI" collects the results. It is the check to require in the branch rules, because skipped jobs
+# do not report the names that a rule expects.
+#
+# macOS jobs run on GitHub's runner. A maintainer can move the macOS lint and tests of a pull
+# request to an Avrea runner by adding the label "ci: macOS runner", for when GitHub's macOS runners
+# are backed up; adding or removing a label starts the checks again, so the change takes effect at
+# once. The runner is named here rather than in a repository variable: pull requests from forks
+# receive no variables.
+#
+# Other labels also start a run, since a trigger cannot filter by label name. Such a run takes its
+# own concurrency group, so it does not cancel the checks in progress, and all its jobs are skipped.
+# A skipped job reports success under its name, so "CI" takes another name in that run and the
+# result of the last real run stays in place.
+
+name: CI
+
+on:
+  pull_request:
+    branches: [dev]
+    types: [opened, synchronize, reopened, labeled, unlabeled]
+  push:
+    branches: [dev]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# A new commit on the same pull request or branch cancels the checks still running. A run for
+# another label is alone in its group; see the top of this file.
+concurrency:
+  group: >-
+    ci-${{ github.ref }}${{ (github.event.action == 'labeled' || github.event.action == 'unlabeled')
+    && github.event.label.name != 'ci: macOS runner' && format('-{0}', github.run_id) || '' }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+  # Dependencies need no debug information; builds are faster and caches smaller.
+  CARGO_PROFILE_DEV_DEBUG: line-tables-only
+  CARGO_INCREMENTAL: 0
+
+jobs:
+  changes:
+    name: Changes
+    # Skips the run for other labels; the jobs that need this one are skipped with it.
+    if: >-
+      (github.event.action != 'labeled' && github.event.action != 'unlabeled')
+      || github.event.label.name == 'ci: macOS runner'
+    runs-on: ubuntu-24.04
+    outputs:
+      code: ${{ steps.diff.outputs.code }}
+      remote: ${{ steps.diff.outputs.remote }}
+      # The runner for the macOS lint and tests; see the top of this file.
+      macos: >-
+        ${{ contains(github.event.pull_request.labels.*.name, 'ci: macOS runner')
+        && 'avrea-macos-26-8-vcpu' || 'macos-26' }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+
+      # Any change outside the paths listed below counts as code. Pushes to `dev` and manual runs
+      # always build, so that the cache stays current. "remote" marks a pull request that changes
+      # how the client reaches a remote host or the server it starts there.
+      - name: Changed files
+        id: diff
+        env:
+          BASE: ${{ github.event.pull_request.base.sha }}
+          HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          if [[ "$GITHUB_EVENT_NAME" != pull_request ]]; then
+            echo "code=true" >> "$GITHUB_OUTPUT"
+            echo "remote=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          remote="$(git diff --name-only "${BASE}...${HEAD}" -- \
+            crates/winc-backend/src/remote.rs crates/winc-backend/src/remote/ crates/winc-server/ \
+            .github/workflows/ci.yml)"
+          echo "remote=$([[ -n "${remote}" ]] && echo true || echo false)" >> "$GITHUB_OUTPUT"
+          code="$(git diff --name-only "${BASE}...${HEAD}" -- . \
+            ':!*.md' ':!LICENSE' ':!NOTICE' ':!.github/ISSUE_TEMPLATE/' \
+            ':!.github/workflows/pull-requests.yml' ':!.github/workflows/pull-request-checks.yml' \
+            ':!.github/scripts/')"
+          echo "code=$([[ -n "${code}" ]] && echo true || echo false)" >> "$GITHUB_OUTPUT"
+
+  # Formatting is the same on every platform, so it is checked once, on Linux.
+  format:
+    name: Format
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+
+      # Installs the version and components named in rust-toolchain.toml.
+      - name: Install Rust
+        run: rustup toolchain install
+
+      - name: rustfmt
+        run: cargo fmt --all --check
+
+  lint:
+    name: lint (${{ matrix.name }})
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: macOS
+            os: ${{ needs.changes.outputs.macos }}
+          - name: Linux
+            os: ubuntu-24.04
+          - name: Windows
+            os: windows-2022
+    steps:
+      # On Windows, Git converts line endings to CRLF by default, which changes the language
+      # bundles, shell scripts, and test samples; the tests compare LF.
+      - name: Keep LF line endings
+        run: git config --global core.autocrlf false
+
+      - uses: actions/checkout@v7
+
+      # Installs the version and components named in rust-toolchain.toml.
+      - name: Install Rust
+        run: rustup toolchain install
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          save-if: ${{ github.ref == 'refs/heads/dev' }}
+
+      - name: Clippy
+        run: cargo clippy --workspace --all-targets --locked -- -D warnings
+
+      - name: Docs
+        run: cargo doc --workspace --no-deps --locked
+        env:
+          RUSTDOCFLAGS: -D warnings
+
+  test:
+    name: test (${{ matrix.name }})
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: macOS
+            os: ${{ needs.changes.outputs.macos }}
+          - name: Linux
+            os: ubuntu-24.04
+          - name: Windows
+            os: windows-2022
+    steps:
+      # On Windows, Git converts line endings to CRLF by default, which changes the language
+      # bundles, shell scripts, and test samples; the tests compare LF.
+      - name: Keep LF line endings
+        run: git config --global core.autocrlf false
+
+      - uses: actions/checkout@v7
+
+      # Installs the version and components named in rust-toolchain.toml.
+      - name: Install Rust
+        run: rustup toolchain install
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          save-if: ${{ github.ref == 'refs/heads/dev' }}
+
+      # The terminal tests start the installed shells (zsh and fish are skipped when missing); the
+      # font tests need a monospace font and a CJK font.
+      #
+      # The package files are cached for each runner image: the CJK font is 61 MB, and the Ubuntu
+      # mirror at times serves it at about 100 kB/s, which held this step for ten minutes. With the
+      # files restored, nothing is downloaded.
+      - name: Runner image version
+        if: runner.os == 'Linux'
+        id: image
+        run: echo "version=${ImageVersion}" >> "$GITHUB_OUTPUT"
+
+      - name: Restore Linux packages
+        if: runner.os == 'Linux'
+        id: packages
+        uses: actions/cache@v6
+        with:
+          path: ~/linux-packages
+          key: linux-packages-${{ steps.image.outputs.version }}-zsh-fish-dejavu-noto-cjk-poppler
+
+      # The restored files go back to the archive directory of apt, which then installs them
+      # without the network: apt reads package files as an unprivileged user that has no access
+      # to the home directory, so files named there are downloaded again instead. Restored files
+      # that no longer install (they are missing a dependency, say) are replaced by a fresh
+      # download.
+      - name: Install Linux packages
+        if: runner.os == 'Linux'
+        env:
+          RESTORED: ${{ steps.packages.outputs.cache-hit }}
+          PACKAGES: zsh fish fonts-dejavu-core fonts-noto-cjk poppler-utils
+        run: |
+          if [[ "${RESTORED}" == true ]] \
+            && sudo cp ~/linux-packages/*.deb /var/cache/apt/archives/ \
+            && sudo apt-get install -y --no-install-recommends --no-download ${PACKAGES}; then
+            exit 0
+          fi
+          sudo apt-get clean
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends --download-only ${PACKAGES}
+          rm -rf ~/linux-packages
+          mkdir -p ~/linux-packages
+          cp /var/cache/apt/archives/*.deb ~/linux-packages/
+          sudo apt-get install -y --no-install-recommends ${PACKAGES}
+
+      - name: Test
+        run: cargo test --workspace --locked --no-fail-fast
+
+      # The step above runs on the system's ConPTY; this one repeats the end-to-end tests on the
+      # version the installers ship. The files are removed so the build cache never holds them.
+      - name: Test the bundled console host
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          ./release/windows/conpty.ps1 -Destination target/debug
+          cargo test -p winc-pty --test windows --locked --no-fail-fast
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Remove-Item target/debug/conpty.dll, target/debug/OpenConsole.exe
+
+      # Connecting to a Windows host: the runner logs in to its own OpenSSH server once with each
+      # login shell the client supports (cmd, PowerShell, and Git Bash as a POSIX shell). The
+      # runner account is an administrator, so its key goes in administrators_authorized_keys.
+      # Installing the server takes about 40 seconds, so this runs only for pull requests that
+      # change the remote code. The test was built by the step above with the same features.
+      - name: Test a Windows host over SSH
+        if: runner.os == 'Windows' && needs.changes.outputs.remote == 'true'
+        # Three runs of a few seconds each, or about a minute when an upload stalls.
+        timeout-minutes: 10
+        shell: pwsh
+        env:
+          WINC_TEST_SSH_TARGET: winc-test
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if (-not (Get-Service sshd -ErrorAction SilentlyContinue)) {
+            Add-WindowsCapability -Online -Name OpenSSH.Server~~~~0.0.1.0 | Out-Null
+          }
+          Start-Service sshd
+          $ssh = Join-Path $HOME .ssh
+          New-Item -ItemType Directory -Force $ssh | Out-Null
+          ssh-keygen -q -t ed25519 -N '' -f (Join-Path $ssh id_ed25519)
+          $keys = "$env:ProgramData\ssh\administrators_authorized_keys"
+          Copy-Item (Join-Path $ssh id_ed25519.pub) $keys
+          icacls $keys /inheritance:r /grant 'Administrators:F' /grant 'SYSTEM:F' | Out-Null
+          "Host winc-test`n  HostName localhost`n  StrictHostKeyChecking accept-new`n" |
+            Set-Content (Join-Path $ssh config)
+          $settings = 'HKLM:\SOFTWARE\OpenSSH'
+          if (-not (Test-Path $settings)) { New-Item $settings | Out-Null }
+          $shells = [ordered]@{
+            cmd = $null
+            PowerShell = "$env:SystemRoot\System32\WindowsPowerShell\v1.0\powershell.exe"
+            'Git Bash' = "$env:ProgramFiles\Git\bin\bash.exe"
+          }
+          $failed = @()
+          foreach ($name in $shells.Keys) {
+            if ($shells[$name]) {
+              New-ItemProperty $settings -Name DefaultShell -Value $shells[$name] -Force | Out-Null
+            } else {
+              Remove-ItemProperty $settings -Name DefaultShell -ErrorAction SilentlyContinue
+            }
+            Write-Host "::group::Login shell: $name"
+            cargo test --workspace --test windows_host --locked -- --ignored
+            if ($LASTEXITCODE -ne 0) {
+              $failed += $name
+              # What reached the host: a partial upload is left as winc-server.exe.<pid>.
+              Get-ChildItem (Join-Path $HOME .winc-server-test) -Recurse -File -ErrorAction Ignore |
+                Format-Table Directory, Name, Length -AutoSize | Out-String | Write-Host
+            }
+            Write-Host '::endgroup::'
+          }
+          if ($failed) { Write-Host "::error::Failed with login shells: $($failed -join ', ')"; exit 1 }
+
+  result:
+    name: >-
+      ${{ (github.event.action == 'labeled' || github.event.action == 'unlabeled')
+      && github.event.label.name != 'ci: macOS runner' && 'CI (label change)' || 'CI' }}
+    if: >-
+      always()
+      && ((github.event.action != 'labeled' && github.event.action != 'unlabeled')
+          || github.event.label.name == 'ci: macOS runner')
+    needs: [changes, format, lint, test]
+    runs-on: ubuntu-24.04
+    steps:
+      - name: All checks passed
+        env:
+          RESULTS: ${{ join(needs.*.result, ' ') }}
+        run: |
+          echo "Results: ${RESULTS}"
+          [[ ! " ${RESULTS} " =~ \ (failure|cancelled)\  ]]

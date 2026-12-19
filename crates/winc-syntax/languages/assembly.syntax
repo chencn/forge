@@ -1,0 +1,7 @@
+language assembly
+name Assembly
+extensions asm s nasm
+comment line ";"
+comment line "#"
+editor single-quotes
+limn asm
