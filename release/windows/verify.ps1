@@ -145,6 +145,9 @@ foreach ($kind in @('nsis', 'msi')) {
             foreach ($file in @('forge.exe', 'winc-pty.exe')) {
                 if ((Get-FileHash "$directory/$file").Hash -ne (Get-FileHash "$root/target/$Target/release/$file").Hash) { throw "nsis: $file was not replaced after Forge quit" }
             }
+            # NSIS 默认关闭右键菜单，后续公共校验前显式开启一次。
+            $process = Start-Process -FilePath $setup -ArgumentList "/S /CONTEXTMENU=1 /D=$directory" -Wait -PassThru
+            if ($process.ExitCode -ne 0) { throw "nsis installation with '/CONTEXTMENU=1' failed: $($process.ExitCode)" }
         } else {
             $process = Start-Process msiexec.exe -ArgumentList "/i `"$setup`" /qn /norestart ADDLOCAL=ContextMenu INSTALLFOLDER=`"$directory`"" -Wait -PassThru
             if ($process.ExitCode -notin @(0, 1641, 3010)) { throw "msi: adding the context menu failed: $($process.ExitCode)" }
