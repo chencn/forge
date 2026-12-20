@@ -1,4 +1,4 @@
-// Assemble all verified targets, write SHA256SUMS, then upload once into one draft release.
+// Assemble all verified targets, write SHA256SUMS, upload once into one draft release, then publish it.
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { appendFileSync, createReadStream, readdirSync, writeFileSync } from "node:fs";
@@ -120,9 +120,16 @@ async function main() {
     })));
   }
   gh(["release", "upload", tag, ...files.map((name) => join(directory, name)), "--repo", repository, "--clobber"]);
-  console.log(`Draft release ready: ${release.html_url}`);
+  // 所有文件上传完成后再发布，避免半成品 Release 对外可见。
+  const prerelease = version.includes("-");
+  release = JSON.parse(gh(["api", "--method", "PATCH", `repos/${repository}/releases/${release.id}`, "--input", "-"], JSON.stringify({
+    draft: false,
+    prerelease,
+    make_latest: prerelease ? "false" : "true",
+  })));
+  console.log(`Release published: ${release.html_url}`);
   if (process.env.GITHUB_STEP_SUMMARY) {
-    appendFileSync(process.env.GITHUB_STEP_SUMMARY, `Draft release: ${release.html_url}\n\nBuilt from ${sha}; uploaded ${files.length} files.\n`);
+    appendFileSync(process.env.GITHUB_STEP_SUMMARY, `Release published: ${release.html_url}\n\nBuilt from ${sha}; uploaded ${files.length} files.\n`);
   }
 }
 

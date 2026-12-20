@@ -225,8 +225,8 @@ jobs:
           pattern: release-assets-*
           path: release-assets
           merge-multiple: true
-      # One writer creates the draft and SHA256SUMS only after all six targets pass
-      # verification. Publishing the draft, and deploying it to winc.si, remain human steps.
+      # One writer creates the draft, SHA256SUMS and published release only after all six targets
+      # pass verification. Deploying the release to winc.si remains a human step.
       - name: Upload release assets
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
