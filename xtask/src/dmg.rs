@@ -97,11 +97,6 @@ pub fn app(target: Option<&str>, prebuilt: bool) -> Result<(PathBuf, String), St
             servers += 1;
         }
     }
-    // 许可证和版权声明随程序分发，其中包括所用 CPUI 的声明。
-    for name in ["LICENSE", "NOTICE"] {
-        std::fs::copy(root().join(name), contents.join("Resources").join(name)).map_err(io)?;
-    }
-
     // 可执行文件先单独签，应用的签名才包含它们（否则校验报未签名的子组件）。框架保留发布包
     // 自带的签名。
     run(Command::new("codesign")
