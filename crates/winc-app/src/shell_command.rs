@@ -70,13 +70,13 @@ pub(crate) fn placement() -> Option<Placement> {
     }
 }
 
-/// macOS：程序位于 `.app` 内时链接到 `/usr/local/bin/winc`，该目录在系统默认的 `PATH`
+/// macOS：程序位于 `.app` 内时链接到 `/usr/local/bin/forge`，该目录在系统默认的 `PATH`
 /// （`/etc/paths`）中。
 #[cfg(target_os = "macos")]
 fn macos_placement(exe: &std::path::Path) -> Option<Placement> {
     bundle_of(exe)?;
     Some(Placement {
-        link: "/usr/local/bin/winc".into(),
+        link: "/usr/local/bin/forge".into(),
         target: exe.to_path_buf(),
     })
 }
@@ -111,27 +111,27 @@ pub(crate) fn current_appimage() -> Option<std::path::PathBuf> {
     appimage_of(&exe, appdir.as_deref(), appimage.as_deref())
 }
 
-/// AppImage：链接到用户目录的 `~/.local/bin/winc`（XDG 约定的用户可执行文件目录），不需要授权。
+/// AppImage：链接到用户目录的 `~/.local/bin/forge`（XDG 约定的用户可执行文件目录），不需要授权。
 #[cfg(target_os = "linux")]
 fn appimage_placement(appimage: &std::path::Path, home: &std::path::Path) -> Option<Placement> {
     (appimage.is_absolute() && home.is_absolute()).then(|| Placement {
-        link: home.join(".local/bin/winc"),
+        link: home.join(".local/bin/forge"),
         target: appimage.to_path_buf(),
     })
 }
 
-/// 链接指向的 `found` 是否由 winc 创建；只有这种链接可以替换或移除。
+/// 链接指向的 `found` 是否由 Forge 创建；只有这种链接可以替换或移除。
 ///
-/// winc 创建的链接都指向绝对路径，相对路径的链接一定属于其他程序。目标已不存在的绝对路径链接同样
+/// Forge 创建的链接都指向绝对路径，相对路径的链接一定属于其他程序。目标已不存在的绝对路径链接同样
 /// 视为可替换，这类链接是应用移动后的遗留。
 #[cfg(unix)]
 fn is_ours(placement: &Placement, found: &std::path::Path) -> bool {
-    let bundled = found.ends_with("Contents/MacOS/winc");
+    let bundled = found.ends_with("Contents/MacOS/forge");
     let appimage = found.extension().is_some_and(|e| e == "AppImage");
     found.is_absolute() && (found == placement.target || bundled || appimage || !found.exists())
 }
 
-/// 创建链接；已有 winc 创建的链接时替换。先创建临时链接再改名，失败时原链接不受影响。
+/// 创建链接；已有 Forge 创建的链接时替换。先创建临时链接再改名，失败时原链接不受影响。
 #[cfg(unix)]
 pub(crate) fn install(placement: &Placement) -> Outcome {
     let link = &placement.link;
@@ -143,7 +143,7 @@ pub(crate) fn install(placement: &Placement) -> Outcome {
         Ok(_) => return Outcome::Occupied,
         Err(_) => {}
     }
-    let temporary = link.with_file_name(".winc.tmp");
+    let temporary = link.with_file_name(".forge.tmp");
     let create = || {
         if let Some(dir) = link.parent() {
             std::fs::create_dir_all(dir)?;
@@ -161,7 +161,7 @@ pub(crate) fn install(placement: &Placement) -> Outcome {
     }
 }
 
-/// 移除链接；只移除 winc 创建的链接。
+/// 移除链接；只移除 Forge 创建的链接。
 #[cfg(unix)]
 pub(crate) fn uninstall(placement: &Placement) -> Outcome {
     let link = &placement.link;

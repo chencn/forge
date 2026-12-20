@@ -101,7 +101,7 @@ pub(crate) fn installed(root: &Path) -> (Vec<Source>, Vec<String>) {
     (themes, errors)
 }
 
-/// 旧版扩展可在 JSON 的 `tokenColors` 中引用 `TextMate` 的 XML 配色表。
+/// 部分扩展可在 JSON 的 `tokenColors` 中引用 `TextMate` 的 XML 配色表。
 pub(super) fn textmate(path: &Path, budget: &mut usize) -> Result<Vec<Json>, String> {
     use roxmltree::{Document, Node, ParsingOptions};
     fn field<'a>(node: Node<'a, 'a>, key: &str) -> Option<Node<'a, 'a>> {

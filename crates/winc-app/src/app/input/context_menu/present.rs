@@ -984,8 +984,8 @@ impl App {
                     .collect()
             }
             MenuTarget::RunConfigs => {
-                // Forge 的下拉先按类型分段（见 `run_configs_rows`），底部是编辑与重新识别两条，
-                // 这里只按「命令号」的次序列出，编号与各行的 tag 一一对应。
+                // 下拉先按类型分段（见 `run_configs_rows`），底部是编辑与重新识别两条，
+                // 这里只按命令号的次序列出，编号与各行的 tag 一一对应。
                 let mut entries: Vec<MenuEntry> = (0..self.run.list.len())
                     .map(|i| MenuEntry::Item(MenuCommand::RunSelect(i), true))
                     .collect();
@@ -1010,7 +1010,7 @@ impl App {
                 ]
             }
             MenuTarget::MavenTools => {
-                // Forge openToolWindowMenu：最大化/还原 + 分隔 + 关闭面板（Winc 没有左侧工具窗，略去「移到左侧」）。
+                // 工具窗菜单：最大化/还原 + 分隔 + 关闭面板。
                 let toggle = if self.maven.maximized {
                     MenuCommand::MavenRestore
                 } else {
@@ -1300,7 +1300,7 @@ impl App {
             _ => None,
         };
         let min_width = if matches!(target, MenuTarget::RunConfigs) {
-            // Forge 运行配置下拉（Popover minWidth=280）。
+            // 运行配置下拉的最小宽度为 280。
             280.0
         } else {
             control
@@ -1361,7 +1361,7 @@ impl App {
                 self.popup_rows(&entries, context, &mut 0)
             };
             let search_box = run_configs;
-            // Forge 的 `.run-popover-foot`：底部两条文字按钮常驻（不随列表滚动）。
+            // 底部两条文字按钮常驻，不随列表滚动。
             let footer = if run_configs {
                 self.run_configs_footer()
             } else {
@@ -1437,11 +1437,11 @@ impl App {
             .collect()
     }
 
-    /// Forge 运行配置下拉（`RunControls` 的 Popover）的各行：按类型分段。
+    /// 运行配置下拉的各行：按类型分段。
     ///
-    /// Forge 的 `sections` 是「钉选」加 `RUN_KIND_ORDER` 里每种类型一段，空的分组不出现；
-    /// Winc 还没有固定配置的功能，钉选段因此总是空的。每行是类型图标加名字，行尾是运行时
-    /// 的停止、其余时候的运行；最后是「编辑运行配置」与「重新识别」两条命令（带图标）。
+    /// 「钉选」段加每种运行类型一段，空的分组不出现；当前没有固定配置，钉选段为空。每行是
+    /// 类型图标加名字，行尾是运行时的停止、其余时候的运行；最后是「编辑运行配置」与
+    /// 「重新识别」两条命令（带图标）。
     fn run_configs_rows(&mut self, _entries: &[MenuEntry]) -> Vec<PopupRow> {
         use crate::app::terminal::run::RunIconKind;
         let mut rows = Vec::new();
@@ -1452,7 +1452,7 @@ impl App {
             if indices.is_empty() {
                 continue;
             }
-            // Forge 的分组标题是 CSS `text-transform: uppercase`，这里直接把标签转成大写。
+            // 分组标题直接转为大写显示。
             rows.push(PopupRow::Section(kind.label().to_uppercase()));
             for i in indices {
                 let label = self.run.label(&self.run.list[i]);
@@ -1469,15 +1469,13 @@ impl App {
                 }));
             }
         }
-        // 底部两条不列进滚动区：Forge 把它们放在 `.run-popover-foot` 里，横排一行、常驻可见
-        // （见 `PopupMenu::run_footer`）。
+        // 底部两条不列进滚动区：横排一行、常驻可见（见 `PopupMenu::run_footer`）。
         rows
     }
 
     /// 运行配置下拉底部动作条上的两条：`(动作号, 文字)`。
     ///
-    /// 文字照 Forge 的 `run.editConfigs` / `run.rescan`（菜单命令上的那两条是「编辑运行配置」，
-    /// 用在下拉里就是「编辑程序配置」）。
+    /// 文字使用菜单里的「编辑程序配置」「重新识别」两条。
     fn run_configs_footer(&self) -> Vec<(u8, String)> {
         vec![
             (0, winc_i18n::t!("terminal-run-foot-edit").to_string()),
@@ -1493,8 +1491,8 @@ impl App {
         self.open_button_menu(MenuButton::Project, MenuTarget::Project, menu_below(hit));
     }
 
-    /// 弹出 Winc 原有的项目菜单（附加目录、项目文件、重命名组、最近目录等）：顶栏项目切换器底部
-/// 「更多项目操作…」走这里，保留底座原有的全部项目功能。
+    /// 弹出项目菜单（附加目录、项目文件、重命名组、最近目录等）：顶栏项目切换器底部
+    /// 「更多项目操作…」走这里，包含全部项目操作。
     pub(in crate::app) fn open_winc_project_menu_from_toolbar(&mut self) {
         self.git_discover();
         self.git_scan_repositories();

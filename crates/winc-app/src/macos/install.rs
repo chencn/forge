@@ -4,7 +4,7 @@
 //! 只读的，无法就地更新；带隔离属性（从网络下载）的应用在下载位置直接打开时，系统将其复制到随机的
 //! 只读位置运行（App Translocation），同样无法更新。
 //!
-//! 仅在这两种情况下询问是否移到「应用程序」文件夹：复制到该文件夹（已有的旧版本先移到废纸篓），退出
+//! 仅在这两种情况下询问是否移到「应用程序」文件夹：复制到该文件夹（已有的应用副本先移到废纸篓），退出
 //! 后从新位置重新启动，并推出磁盘映像或将下载位置的原件移到废纸篓。应用位于其他可写位置时不询问。
 
 #![allow(
@@ -67,7 +67,7 @@ pub(super) fn volume_of(bundle: &Path) -> Option<PathBuf> {
 ///
 /// # Errors
 ///
-/// 目标正在运行、旧版本无法移到废纸篓、复制失败时返回原因。
+/// 目标正在运行、已有的应用副本无法移到废纸篓、复制失败时返回原因。
 pub fn move_to_applications(location: &Location) -> Result<PathBuf, String> {
     let unknown = || t!("app-move-unknown-location").to_owned();
     let name = location.bundle.file_name().ok_or_else(unknown)?;

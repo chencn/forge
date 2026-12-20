@@ -8,13 +8,13 @@ use super::*;
 fn sandbox() -> (std::path::PathBuf, Placement) {
     static NEXT: AtomicUsize = AtomicUsize::new(0);
     let serial = NEXT.fetch_add(1, Ordering::Relaxed);
-    let dir = std::env::temp_dir().join(format!("winc-shell-{}-{serial}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("forge-shell-{}-{serial}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
-    let target = dir.join("Winc.app/Contents/MacOS/winc");
+    let target = dir.join("Forge.app/Contents/MacOS/forge");
     std::fs::create_dir_all(target.parent().unwrap()).unwrap();
     std::fs::write(&target, "").unwrap();
     let placement = Placement {
-        link: dir.join("bin/winc"),
+        link: dir.join("bin/forge"),
         target,
     };
     (dir, placement)
@@ -45,18 +45,18 @@ fn another_program_at_the_link_is_left_alone() {
 #[test]
 fn the_authorized_script_quotes_paths() {
     let placement = Placement {
-        link: "/usr/local/bin/winc".into(),
-        target: "/Applications/Bob's \"Apps\"/winc.app/Contents/MacOS/winc".into(),
+        link: "/usr/local/bin/forge".into(),
+        target: "/Applications/Bob's \"Apps\"/Forge.app/Contents/MacOS/forge".into(),
     };
     let command = authorized_command(&placement, true);
     assert_eq!(
         command,
         "/bin/mkdir -p /usr/local/bin && /bin/ln -sfn \
-         '/Applications/Bob'\\''s \"Apps\"/winc.app/Contents/MacOS/winc' /usr/local/bin/winc"
+         '/Applications/Bob'\\''s \"Apps\"/Forge.app/Contents/MacOS/forge' /usr/local/bin/forge"
     );
     assert_eq!(
         authorized_command(&placement, false),
-        "/bin/rm -f /usr/local/bin/winc"
+        "/bin/rm -f /usr/local/bin/forge"
     );
     // AppleScript 字符串内的反斜杠和双引号要转义。
     assert_eq!(
@@ -76,7 +76,7 @@ fn relative_links_belong_to_other_programs() {
     let (dir, placement) = sandbox();
     let bin = placement.link.parent().unwrap();
     std::fs::create_dir_all(bin).unwrap();
-    std::os::unix::fs::symlink("../Cellar/other/1.0/bin/winc", &placement.link).unwrap();
+    std::os::unix::fs::symlink("../Cellar/other/1.0/bin/forge", &placement.link).unwrap();
     assert_eq!(install(&placement), Outcome::Occupied);
     assert_eq!(uninstall(&placement), Outcome::Occupied);
     assert!(std::fs::symlink_metadata(&placement.link).is_ok());

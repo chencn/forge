@@ -464,7 +464,7 @@ impl FoldMotion {
     }
 }
 
-/// 提交视图头部的两个页签（仿 Forge GitViewTabs）：提交工作区改动、或只看贮藏。
+/// 提交视图头部的两个页签：提交工作区改动、或只看贮藏。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum CommitTab {
     Commit,

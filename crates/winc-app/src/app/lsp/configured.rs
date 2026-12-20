@@ -671,7 +671,7 @@ impl ServerKey {
         self.user_options == options && self.env == env
     }
 
-    /// 返回初始化请求中的选项（JSON 原文）：用户的选项加上 Winc 自己的（如 Vue 插件）。
+    /// 返回初始化请求中的选项（JSON 原文）：用户的选项加上应用自己的（如 Vue 插件）。
     ///
     /// 两边都写了的键用用户的值；都是数组时合在一起，用户的在前，使用户加的插件与 Vue 插件
     /// 同时加载。
@@ -727,7 +727,7 @@ mod tests {
         std::fs::remove_dir_all(root).unwrap();
     }
 
-    /// 程序为 `program`、带有 Winc 自己的选项 `own` 的服务器。
+    /// 程序为 `program`、带有应用自己的选项 `own` 的服务器。
     fn key(program: &str, own: Option<&str>) -> ServerKey {
         ServerKey {
             root: PathBuf::from("/work"),

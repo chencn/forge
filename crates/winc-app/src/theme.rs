@@ -93,9 +93,9 @@ pub struct Palette {
     pub hover: Color,
     /// 列表和侧栏中选中项的底色。
     pub selected: Color,
-    /// Forge 的 `--bg-active`：运行配置下拉里被选中的那一行、以及同类的「活动项」底色。
+    /// 活动项底色：运行配置下拉里被选中的那一行、以及同类的「活动项」底色。
     ///
-    /// 与 [`Self::selected`] 分开是因为 Forge 这两处不同色：列表选中带强调色，活动项是中性灰
+    /// 与 [`Self::selected`] 分开是因为两处不同色：列表选中带强调色，活动项是中性灰
     /// （浅色 `#DDDFE4`、深色 `#40434A`）。
     pub bg_active: Color,
     /// 窗口没有焦点时选中项的底色，比 `selected` 淡。
@@ -682,7 +682,7 @@ pub const TOP_BAR_END: f32 = ISLAND_MARGIN + TOP_BAR;
 /// 窗口最上方 IDE 工具栏的高度（逻辑像素）：应用标记、工程、分支、运行和窗口按钮都在这一行，
 /// 位于所有卡片之上。
 pub const TOOLBAR_H: f32 = 40.0;
-/// 左侧活动栏（Forge 风格）的宽度：只放图标按钮，位于工具栏下方、状态栏上方。
+/// 左侧活动栏的宽度：只放图标按钮，位于工具栏下方、状态栏上方。
 pub const RAIL_W: f32 = 38.0;
 /// 活动栏上图标按钮的边长。
 pub const RAIL_BUTTON: f32 = 30.0;

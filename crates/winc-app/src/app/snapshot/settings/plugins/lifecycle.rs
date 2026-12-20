@@ -91,7 +91,7 @@ fn a_folder_named_after_a_new_plugin_but_holding_another_is_kept() {
     delete_for_test(&dir).unwrap();
 }
 
-/// 替换插件时异常退出、旧版本已移入临时目录而新版本尚未移入的，清理临时目录时放回旧版本。
+/// 替换插件时异常退出、原有插件已移入临时目录而新内容尚未移入的，清理临时目录时把原有插件放回。
 /// 插件文件夹已存在时不放回，标记为空时保留临时目录。
 #[test]
 fn cleanup_restores_a_plugin_left_in_an_interrupted_replace() {

@@ -1,12 +1,10 @@
-//! Forge 风格的项目头像（1:1 移植 `D:\app\code\forge\src\lib\projectAvatar.ts` 与
-//! `ProjectAvatar.tsx`）：按路径哈希挑一档双色渐变底，圆角为边长的 0.2，中央是等宽粗体的两字
+//! 项目头像：按路径哈希挑一档双色渐变底，圆角为边长的 0.2，中央是等宽粗体的两字
 //! 首字母。
 
 use super::*;
 
-/// 头像渐变色档（共 9 档，与顶栏晕染同序号），与 Forge
-/// `PROJECT_AVATAR_GRADIENTS` 逐项、同顺序一致：每项是 `[start, end]`。
-/// Forge 的 CSS 是 `linear-gradient(to top right, end, start)`：左下是 end，右上是 start。
+/// 头像渐变色档（共 9 档，与顶栏晕染同序号）：每项是 `[start, end]`。
+/// 渐变方向为左下到右上：左下是 end，右上是 start。
 const AVATAR_GRADIENTS: [(u32, u32); 9] = [
     (0xE08855, 0xE9806F),
     (0xB08B14, 0xBB7F19),
@@ -19,7 +17,7 @@ const AVATAR_GRADIENTS: [(u32, u32); 9] = [
     (0x5FAD65, 0x3D968B),
 ];
 
-/// 返回某路径头像的 `(end, start)` 颜色，与 Forge `getProjectAvatarBackground` 一致。
+/// 返回某路径头像的 `(end, start)` 颜色。
 pub(in crate::view) fn gradient_colors(path: &str) -> (Color, Color) {
     let index = super::project_gradient_index(path);
     let (start, end) = AVATAR_GRADIENTS[index.min(AVATAR_GRADIENTS.len() - 1)];
@@ -36,8 +34,7 @@ pub(in crate::view) fn draw_avatar(
     clip: Rect,
 ) {
     let (end, start) = gradient_colors(path);
-    // Forge `linear-gradient(to top right, end, start)`：45° 从左上角量向右上，
-    // 左下（t=0）是 end，右上（t=1）是 start。
+    // 45° 从左上角量向右上：左下（t=0）是 end，右上（t=1）是 start。
     let stops = [
         ColorStop::new(end, 0.0),
         ColorStop::new(start, 1.0),
@@ -53,9 +50,8 @@ pub(in crate::view) fn draw_avatar(
     if initials.is_empty() {
         return;
     }
-    // Forge：`font-size: max(8, floor(13 * size / 20))`，等宽字体、白色。
+    // 字号为 `max(8, floor(13 * size / 20))`，等宽粗体、白色。
     let size = ((13.0 * rect.w) / 20.0).floor().max(8.0);
-    // Forge `.project-avatar`：`font-family: var(--font-mono); font-weight: 600`。
     let font = Font::mono(size).weight(cpui_render::FontWeight::SEMIBOLD);
     let w = frame.measure(font, &initials);
     let cap = app.metrics.ui.cap_height * size / app.fonts.ui;
@@ -64,7 +60,7 @@ pub(in crate::view) fn draw_avatar(
     frame.text(font, (x, baseline), &initials, Color::hex(0xFFFFFF), clip);
 }
 
-/// 项目头像的两字首字母，逐条移植 Forge `getProjectAvatarInitials`：
+/// 项目头像的两字首字母：
 /// 先按驼峰取前两个大写起头的字母；否则依次用空格、逗号、连字符、下划线、点、反引号/引号
 /// 分词，取首尾两词的首个字母；都没有时退回驼峰结果。
 pub(in crate::view) fn initials(name: &str) -> String {

@@ -144,7 +144,7 @@ pub fn run() {
     let bench = Bench::from_env();
     bench.on_start();
 
-    // Forge 2.0.0 之前的配置格式与当前版本不兼容：启动时清掉这些配置并重置，须在读配置之前。
+    // 当前配置格式与遗留配置文件不兼容：启动时清掉这些配置并重置，须在读配置之前。
     // 便携版首次运行时导入用户目录中的配置和状态，同样须在读取配置之前；测量时不读写状态，不导入。
     if !bench.silent() {
         winc_config::files::reset_legacy_forge();
@@ -278,7 +278,7 @@ pub fn run() {
         eprintln!("winc: {problem}");
     }
     // `--wait` 给的全是打不开的目标（例如目录）时没有标签可等，窗口在命令行目标处理完之后
-    // 不会自行退出，调用 winc 的程序（如 `git`）会一直等待。此时直接以失败状态退出。
+    // 不会自行退出，调用本应用的程序（如 `git`）会一直等待。此时直接以失败状态退出。
     if args.wait && !args.stdin && args.diffs.is_empty() && editor.documents.is_empty() {
         eprintln!(
             "winc: {}",

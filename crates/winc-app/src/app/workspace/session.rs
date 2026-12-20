@@ -96,7 +96,7 @@ impl App {
 
     /// 在当前窗口把本机项目/目录 `target` 打开为新的项目会话，当前项目留在后台页签。
     ///
-    /// Forge 的多项目页签依赖每个项目独立的会话；如果沿用 `switch_folder` 会替换当前项目，
+    /// 多项目页签依赖每个项目独立的会话；如果沿用 `switch_folder` 会替换当前项目，
     /// 退出时只保存最近打开的一个。单独构造的测试 App、没有当前项目或远端目录时退回
     /// `switch_folder`。
     fn open_folder_as_project(&mut self, target: &Path, root: &Path) {
@@ -185,7 +185,7 @@ impl App {
     ///
     /// 已经打开了其他目录时先记录其现场，备份或询问未保存的修改，再关闭原目录的标签和终端。
     /// 终端有程序在运行时先确认。`path` 就是当前目录时只显示文件树；已在
-    /// 另一个 winc 窗口里打开时切到该窗口。
+    /// 另一个应用窗口里打开时切到该窗口。
     ///
     /// `path` 为项目文件时打开项目；其第一个目录已在当前窗口打开时就地载入项目。
     pub(in crate::app) fn switch_folder(&mut self, path: &Path) {
@@ -288,7 +288,7 @@ impl App {
         let Some(root) = self.editor.root().map(Path::to_path_buf) else {
             return;
         };
-        // 项目的现场以项目文件为键；兼容旧版本以第一个目录为键、属于同一项目的现场。
+        // 项目的现场以项目文件为键；同时读取以第一个目录为键、属于同一项目的现场。
         let session = match &project {
             Some(project) => (self.state.session_for(&project.file).cloned()).or_else(|| {
                 let old = self.state.session_for(&root)?;

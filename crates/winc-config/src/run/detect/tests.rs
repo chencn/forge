@@ -101,7 +101,7 @@ fn detects_forge_languages_and_scenarios() {
 }
 
 /// npm 脚本按 `package.json` 里书写的次序出（不按字典序），并按工作目录分块；不同子目录的
-/// 同名脚本各是各的一条（Forge `npm()` 同款规则）。
+/// 同名脚本各是各的一条。
 #[test]
 fn npm_scripts_keep_file_order_and_working_dirs() {
     let root = temporary("npm-order");

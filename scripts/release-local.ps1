@@ -7,14 +7,14 @@ Forge 本地发版脚本（Windows x64，自用）。
 在本地完成一次可验证的 Windows 发布构建，不需要推送 Git 或触发 GitHub Actions：
   1. 编译 winc / winc-pty、生成图标、编译 WSL watcher（winc-watch）；
   2. 生成 NSIS 安装包 dist/Forge_<VERSION>_x64-setup.exe；
-  3. 用旧版 Forge 1.x 的更新私钥签名并生成 dist/latest.json；
+  3. 用更新私钥签名并生成 dist/latest.json；
   4. 生成便携版 dist/Forge-<VERSION>-windows-x64-portable.zip；
   5. 用源码里的 FORGE_PUBLIC_KEY 重新校验 latest.json 的 minisign 签名和 URL；
   6. 生成 dist/SHA256SUMS 和 dist/release-local-report.json。
 
 默认使用本机已有的 .tmp/forge.key 和 .tmp/forge.key.pub（不会被 Git 跟踪），也支持环境变量：
   $env:TAURI_SIGNING_PRIVATE_KEY = 'D:\app\code\forge\.tmp\forge.key'
-  $env:TAURI_SIGNING_PRIVATE_KEY_PASSWORD = ''   # 旧私钥未设密码时留空，有密码则填实际密码
+  $env:TAURI_SIGNING_PRIVATE_KEY_PASSWORD = ''   # 私钥未设密码时留空，有密码则填实际密码
   pwsh .\scripts\release-local.ps1
 
 也可以显式指定密钥：

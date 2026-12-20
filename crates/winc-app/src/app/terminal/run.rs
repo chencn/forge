@@ -64,9 +64,9 @@ pub(crate) struct RunEntry {
 }
 
 impl RunEntry {
-    /// Forge `RunConfigIcon` 对 Java 配置优先用主类源文件的类型图标（`markers` 里的 `.java`）。
+    /// Java 配置优先使用主类源文件的类型图标（`markers` 里的 `.java`）。
     ///
-    /// Winc 的运行配置只保存命令行，这里从命令里的主类（Maven `-Dexec.mainClass=`、Gradle
+    /// 运行配置只保存命令行，这里从命令里的主类（Maven `-Dexec.mainClass=`、Gradle
     /// `<fqcn>.main()`）或直接运行的 `.java` 路径反推源码文件。
     pub(crate) fn java_source_file(&self) -> Option<PathBuf> {
         if self.icon_kind() != RunIconKind::Java {
@@ -201,7 +201,7 @@ fn resolve_java_source(folder: &Path, command: &str) -> Option<PathBuf> {
     candidates.into_iter().find(|path| path.is_file())
 }
 
-/// 运行配置下拉、顶栏选择器和运行会话页签上的类型图标（对齐 Forge `RunKindIcon` 的 24 种类型）。
+/// 运行配置下拉、顶栏选择器和运行会话页签上的类型图标，共 24 种类型。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum RunIconKind {
     Spring,
@@ -231,10 +231,10 @@ pub(crate) enum RunIconKind {
 }
 
 impl RunEntry {
-    /// 按命令判断这条配置对应 Forge 的哪种运行类型。
+    /// 按命令判断这条配置的运行类型。
     ///
     /// `.winc/run.json` 的配置没有 `kind` 字段，识别出的配置也以命令落盘；这里从命令的第一个
-    /// 可执行程序和常用子命令/参数推断，与 Forge 的图标分组保持一致。
+    /// 可执行程序和常用子命令/参数推断。
     pub(crate) fn icon_kind(&self) -> RunIconKind {
         let raw = self.config.command.to_ascii_lowercase();
         let tool = raw
@@ -323,7 +323,7 @@ impl RunEntry {
 }
 
 impl RunIconKind {
-    /// 这种类型在运行配置下拉里的分组标题（Forge `runKindLabel`）。
+    /// 这种类型在运行配置下拉里的分组标题。
     pub(in crate::app) fn label(self) -> String {
         match self {
             RunIconKind::Spring => t!("run-kind-spring").to_string(),
@@ -353,7 +353,7 @@ impl RunIconKind {
         }
     }
 
-    /// 分组与行图标的次序，与 Forge `RUN_KIND_ORDER` 同序；命令行垫底。
+    /// 分组与行图标的次序；命令行垫底。
     pub(in crate::app) const ORDER: [RunIconKind; 24] = [
         RunIconKind::Spring,
         RunIconKind::Npm,
@@ -391,7 +391,7 @@ pub(crate) struct RunConfigs {
     pub selected: Option<(PathBuf, String, Option<String>)>,
     /// 底部的「运行」工具窗口是否处于打开状态（活动栏运行按钮的选中状态）。
     pub pane_open: bool,
-    /// 上次显示「运行」时的位置是编辑区页签（Forge 的 `lastPlace`）：收起后从活动栏再打开时
+    /// 上次显示「运行」时的位置是编辑区页签：收起后从活动栏再打开时
     /// 回到页签，而不是底部面板。默认在底部。
     pub last_tabbed: bool,
     /// 上一次同步运行配置时的活动终端标签 ID，只在切换到不同标签时跟随同步。
@@ -445,7 +445,7 @@ impl RunConfigs {
         chosen.or_else(|| self.list.first())
     }
 
-    /// 返回配置 `entry` 显示的名字：与 Forge `configLabel` 一致，设了工作目录的配置把工作目录
+    /// 返回配置 `entry` 显示的名字：设了工作目录的配置把工作目录
     /// 缀在前面（`frontend-mobile: dev`），跑在工程根上的照旧只有名字。配置来自不止一个目录时
     /// 再在最前面加上目录名，以「 · 」隔开（与菜单副标题中的分隔相同）。
     pub fn label(&self, entry: &RunEntry) -> String {
@@ -1007,7 +1007,7 @@ impl App {
 
     /// 运行配置下拉行尾那颗按钮：`stop` 时停掉第 `index` 条正在跑的会话，否则选中并启动它。
     ///
-    /// 与 Forge 一致：运行会顺手把下拉收起（输出在底部的运行窗口里），停止则留在原地，
+    /// 运行会顺手把下拉收起（输出在底部的运行窗口里），停止则留在原地，
     /// 那条配置的按钮随即变回运行。
     pub(in crate::app) fn run_row_action(&mut self, index: usize, stop: bool) {
         if stop {
@@ -1241,8 +1241,8 @@ impl App {
         self.stop_run_tab(at, index);
     }
 
-    /// 顶栏停止按钮：Forge 的停止按钮在任意会话（包括 Maven 临时会话）运行时
-    /// 都出现；选中的配置在跑就停它，否则停第一条仍在跑的运行标签。
+    /// 顶栏停止按钮：在任意会话（包括 Maven 临时会话）运行时都出现；
+    /// 选中的配置在跑就停它，否则停第一条仍在跑的运行标签。
     pub(in crate::app) fn stop_toolbar_run(&mut self) {
         if self.run_config_running() {
             self.stop_current_config();
@@ -1334,7 +1334,7 @@ impl App {
             && self.terminal.editor_at(self.terminal.group_at).is_none()
     }
 
-    /// 界面上现有的运行工具窗口页签（Forge 的 `pane|run`）。
+    /// 界面上现有的运行工具窗口页签。
     pub(crate) fn run_pane_tab_document(&self) -> Option<DocumentId> {
         self.editor
             .documents
@@ -1357,7 +1357,7 @@ impl App {
             .is_some_and(|doc| doc.run_pane)
     }
 
-    /// 运行工具窗口里现在没有运行输出可显示（还没跑过配置时显示 Forge 的空状态提示）。
+    /// 运行工具窗口里现在没有运行输出可显示（还没跑过配置时显示空状态提示）。
     pub(crate) fn run_pane_empty(&self) -> bool {
         self.run_pane_shown()
             && !self.terminal.dock_groups(super::Dock::Primary).any(|at| {
@@ -1481,11 +1481,11 @@ impl App {
         true
     }
 
-    /// 活动栏的运行按钮（对齐 Forge `railPane("run")`）：底部已显示时再点一次收起；在编辑区
+    /// 活动栏的运行按钮：底部已显示时再点一次收起；在编辑区
     /// 页签里时跳到该页签；上次从页签收起时恢复成页签；收着时拉到底部。收起只隐藏界面，
     /// 不结束任何运行进程。
     pub(in crate::app) fn toggle_run_pane(&mut self) {
-        // 运行工具窗口已经作为编辑区页签打开：切到那个页签（Forge railPane 的 tabbed 分支）。
+        // 运行工具窗口已经作为编辑区页签打开：切到那个页签。
         if let Some(document) = self.run_pane_tab_document() {
             self.run.pane_open = false;
             self.run.last_tabbed = true;
@@ -1496,13 +1496,13 @@ impl App {
             self.request_redraw();
             return;
         }
-        // 上次从页签收起：再点活动栏按钮回到页签（Forge 的 lastPlace）。
+        // 上次从页签收起：再点活动栏按钮回到页签。
         if self.run.last_tabbed && !self.run_pane_shown() {
             self.move_run_pane_to_tab();
             self.start_terminal();
             return;
         }
-        // 已经在底栏显示：再点一次收起底部面板（Forge 的 docked -> hidePane）。
+        // 已经在底栏显示：再点一次收起底部面板。
         // 只隐藏面板，运行会话和进程都留在后台；再次点击活动栏按钮会重新展开。
         if self.run_pane_shown() {
             self.collapse_terminal_dock();
@@ -1724,7 +1724,7 @@ impl App {
         self.run_pane_shown()
     }
 
-    /// 把运行工具窗口移进编辑区成为「运行」页签（Forge 的 `tabPane("run")`）。
+    /// 把运行工具窗口移进编辑区成为「运行」页签。
     ///
     /// 移动的是整个运行工具窗口（全部运行会话），普通终端会话仍留在底部面板里；底部面板随之
     /// 收起，页签里显示与底部相同的运行标题栏、会话标签、动作条和输出。
@@ -1848,7 +1848,7 @@ impl App {
         self.fix_window_active_tabs();
     }
 
-    /// 把运行工具窗口从编辑区页签放回底部面板（Forge 的 `dockPane("run")`）。
+    /// 把运行工具窗口从编辑区页签放回底部面板。
     pub(in crate::app) fn dock_run_pane_from_tab(&mut self) {
         let Some(document) = self.run_pane_tab_document() else {
             return;
@@ -1890,7 +1890,7 @@ impl App {
     }
 
     /// 运行页签标题栏的「收起」：隐藏运行工具窗口页签，会话留在后台继续运行。
-    /// `last_tabbed` 保持为真，之后点活动栏的运行按钮会回到页签（Forge 的 `lastPlace`）。
+    /// `last_tabbed` 保持为真，之后点活动栏的运行按钮会回到页签。
     pub(in crate::app) fn hide_run_pane_tab(&mut self) {
         let Some(document) = self.run_pane_tab_document() else {
             return;

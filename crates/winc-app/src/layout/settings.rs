@@ -352,7 +352,7 @@ pub enum Setting {
     TerminalRestoreSession,
     /// 重新打开目录时终端先显示上次的输出（`terminal.restoreOutput`）。
     TerminalRestoreOutput,
-    /// 用户未设置提示符时使用 winc 的提示符。
+    /// 用户未设置提示符时使用应用提示符。
     TerminalPrompt,
     /// 内置终端中的 `git` 在本应用中编辑提交信息（`terminal.gitEditor`）。
     TerminalGitEditor,

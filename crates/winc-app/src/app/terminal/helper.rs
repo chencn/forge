@@ -36,7 +36,7 @@ impl App {
     /// 面板在 `card` 时终端内容使用的范围（见 [`Self::terminal_content_card`]）。
     pub(crate) fn terminal_content_card_in(&self, card: Rect) -> Rect {
         let mut card = self.terminal_whole_card_in(card);
-        // 运行工具窗口（底部停靠或编辑区页签）在标题行下还有 Forge 的运行动作条，
+        // 运行工具窗口（底部停靠或编辑区页签）在标题行下还有运行动作条，
         // 内容区从它下面开始。
         let run_pane_tab = self
             .terminal
@@ -1174,7 +1174,7 @@ fn integration_dir(config: &winc_config::Config) -> Option<Vec<u8>> {
 pub(super) enum Integration {
     /// 不注入：设置里关了，或要运行的是一条命令。
     Off,
-    /// 注入；`prompt` 为假时不换上 winc 的提示符（`terminal.prompt`），`python` 为假时不加载
+    /// 注入；`prompt` 为假时不换上应用提示符（`terminal.prompt`），`python` 为假时不加载
     /// 启动目录中的 Python 环境。
     On { prompt: bool, python: bool },
 }
@@ -1522,7 +1522,7 @@ fn message_tab(message: &FromHelper) -> Option<u16> {
     }
 }
 
-/// 按 Forge 的规则清洗程序上报的终端标题（等价于 `normalizeTermTitle` + `isTabWorthyTitle`）：
+/// 清洗程序上报的终端标题：
 /// 去掉控制字符、把开头的 exe 全路径缩成程序名；不可用或过长的标题返回空串，让标签退回进程名。
 fn normalize_terminal_title(raw: &str) -> String {
     let mut title = raw.trim();

@@ -1,9 +1,9 @@
-//! 顶栏项目切换器（仿 Forge 的 `ProjectPicker`）。
+//! 顶栏项目切换器。
 //!
-//! 一个 Winc 窗口里可以同时开着多个项目会话（各自独立的 `App`，页签 / Git / 终端 / LSP 互不相通）；
-//! 切换器只换前台会话，旧会话留在同一个窗口的后台继续运行。点「已打开」里的项目切到它，点
+//! 一个窗口里可以同时开着多个项目会话（各自独立的 `App`，页签 / Git / 终端 / LSP 互不相通）；
+//! 切换器只换前台会话，后台会话留在同一个窗口里继续运行。点「已打开」里的项目切到它，点
 //! 「最近项目」在当前窗口里打开为新的项目会话（已经开着时直接切过去），行尾的 × 关闭项目会话
-//! 或把它从最近列表里移除。外观（芯片头像、弹层、行样式）对齐 Forge。
+//! 或把它从最近列表里移除。
 
 use winc_i18n::t;
 
@@ -12,9 +12,9 @@ use crate::app::ToolbarButton;
 use crate::app::workspace::files::Pick;
 
 impl App {
-    /// 处理顶栏左侧项目芯片的点击：弹出 Forge 风格的项目切换器。
+    /// 处理顶栏左侧项目芯片的点击：弹出项目切换器。
     ///
-    /// 没有打开项目、也没有最近记录时直接弹目录选择框（与 Forge 一致）。
+    /// 没有打开项目、也没有最近记录时直接弹目录选择框。
     pub(in crate::app) fn open_project_picker_from_toolbar(&mut self) {
         let hit = self
             .hits
@@ -31,7 +31,7 @@ impl App {
         }
         let rows = self.project_picker_rows();
         let mut popup = PopupMenu::new(rows, (hit.x, hit.bottom()), false);
-        // Forge `Popover`：minWidth 220、maxWidth 320；这里按内容最小 240、最高 480 并允许滚动。
+        // 弹层按内容最小 240、最高 480 并允许滚动。
         popup.min_width = 240.0;
         popup.max_height = Some(480.0);
         popup.popover = true;

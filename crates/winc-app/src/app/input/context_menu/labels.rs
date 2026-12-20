@@ -100,7 +100,7 @@ impl App {
             }
             MenuCommand::RunSelect(i) => {
                 let entry = self.run.list.get(i);
-                // Forge 的配置行只有图标和名称一行（命令行收在悬停提示里）；不再用第二行显示命令。
+                // 配置行只有图标和名称一行，命令行收在悬停提示里。
                 MenuLabel {
                     title: entry.map(|e| self.run.label(e)).unwrap_or_default(),
                     subtitle: None,

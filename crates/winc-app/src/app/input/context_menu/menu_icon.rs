@@ -26,7 +26,7 @@ pub(crate) enum MenuIcon {
     Plugin(icons::LineIcon),
     /// 插件工具栏「更多」菜单第几项所指按钮的图标。
     PluginButton(usize),
-    /// 运行配置条目：Forge `RunConfigIcon`（npm 包 / Cargo 齿轮 / 终端）。
+    /// 运行配置条目：npm 包 / Cargo 齿轮 / 终端等类型图标。
     Run(crate::app::terminal::run::RunIconKind),
     /// 描边图标：图标集里的一个图标。
     Stroke(icons::Icon),
@@ -85,7 +85,7 @@ impl App {
                 .get(i)
                 .map(|entry| MenuIcon::Run(entry.icon_kind())),
             MenuCommand::PluginContribution(i) => self.plugin_menu_icon(i).map(MenuIcon::Plugin),
-            // Forge 运行配置下拉底部那两条：扳手（编辑程序配置）与环形箭头（重新识别）。
+            // 运行配置下拉底部两条：扳手（编辑程序配置）与环形箭头（重新识别）。
             MenuCommand::RunEdit => Some(MenuIcon::Stroke(icons::Icon::Wrench)),
             MenuCommand::RunRescan => Some(MenuIcon::Stroke(icons::Icon::Refresh)),
             MenuCommand::PluginButton(i) => {

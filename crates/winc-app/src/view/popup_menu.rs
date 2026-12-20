@@ -12,69 +12,69 @@ use crate::icons::Direction;
 
 /// 一行的高度（逻辑像素）。
 pub(super) const ROW: f32 = 24.0;
-/// 运行配置下拉里一行的高度（逻辑像素，Forge `--menu-item-height` 那一档）。
+/// 运行配置下拉里一行的高度（逻辑像素）。
 const RUN_ROW: f32 = 28.0;
-/// 运行配置下拉里分组标题那一行的高度（逻辑像素）：Forge 标题上 8、一行 10.5 号字（约 14.7）、
+/// 运行配置下拉里分组标题那一行的高度（逻辑像素）：标题上 8、一行 10.5 号字（约 14.7）、
 /// 下 2，合计约 24.7。
 const SECTION_ROW: f32 = 25.0;
-/// 分组标题左右两侧的留白（逻辑像素，Forge `.run-section-label` 的 `margin` 左右 9）。
+/// 分组标题左右两侧的留白（逻辑像素）。
 const SECTION_INSET: f32 = 9.0;
-/// 运行配置下拉卡片的左右内边距（逻辑像素，Forge `.popover{padding:6px}` 加 1px 描边）。
+/// 运行配置下拉卡片的左右内边距（逻辑像素，含 1px 描边）。
 const RUN_PAD: f32 = 7.0;
-/// 运行配置行的左右内边距（逻辑像素，Forge `.run-row-main` 的 `padding: 0 7px`）。
+/// 运行配置行的左右内边距（逻辑像素）。
 const RUN_PAD_X: f32 = 7.0;
-/// 运行配置行的类型图标尺寸（逻辑像素，Forge `RunConfigIcon` 默认 `size=13`）。
+/// 运行配置行的类型图标尺寸（逻辑像素）。
 const RUN_ICON: f32 = 13.0;
-/// 运行配置行里图标与名字的间距（逻辑像素，Forge `.run-row-main` 的 `gap: 8px`）。
+/// 运行配置行里图标与名字的间距（逻辑像素）。
 const RUN_GAP: f32 = 8.0;
-/// 运行配置行行尾那颗按钮的边长（逻辑像素，Forge `.icon-button.is-inline` 的 24 见方）。
+/// 运行配置行行尾那颗按钮的边长（逻辑像素）。
 const RUN_ACTION: f32 = 24.0;
-/// 行里的横向间距（逻辑像素，Forge `.run-row{gap:2px}`：主按钮与两颗按钮之间都隔 2）。
+/// 行里的横向间距（逻辑像素）：主按钮与两颗按钮之间都隔 2。
 const RUN_STEP: f32 = 2.0;
-/// 行尾两颗按钮（▶ / `⋯`）连同中间那道 2 一共占的宽度（逻辑像素）：Forge 每行行尾是两颗 24。
+/// 行尾两颗按钮（▶ / `⋯`）连同中间那道 2 一共占的宽度（逻辑像素）：每行行尾是两颗 24。
 const RUN_ACTIONS: f32 = 2.0 * RUN_ACTION + RUN_STEP;
-/// 行内容右侧让出的滚动条槽（逻辑像素）：Forge `.run-list` 的滚动条固定占 10，行因此比列表窄 10。
+/// 行内容右侧让出的滚动条槽（逻辑像素）：滚动条固定占 10，行因此比列表窄 10。
 const RUN_GUTTER: f32 = 10.0;
-/// 名字字号占界面字号的比（Forge `.run-row-name{font-size:12.5px}` 对 13 号界面字）。
+/// 名字字号占界面字号的比（12.5 / 13）。
 const RUN_NAME_EM: f32 = 12.5 / 13.0;
-/// 名字最宽多少（逻辑像素，Forge `.run-row-name{max-width:210px}`），再长就省略号。
+/// 名字最宽多少（逻辑像素），再长就省略号。
 const RUN_NAME_MAX: f32 = 210.0;
-/// 分组标题字号占界面字号的比（Forge `.run-section-label{font-size:10.5px}`）。
+/// 分组标题字号占界面字号的比（10.5 / 13）。
 const RUN_LABEL_EM: f32 = 10.5 / 13.0;
-/// 动作条文字按钮的字号占界面字号的比（Forge `.text-button{font-size:12px}`）。
+/// 动作条文字按钮的字号占界面字号的比（12 / 13）。
 const RUN_FOOT_EM: f32 = 12.0 / 13.0;
-/// 运行配置下拉底部动作条占的高度（逻辑像素，Forge `.run-popover-foot`）：上边距 6、分隔线 1、
+/// 运行配置下拉底部动作条占的高度（逻辑像素）：上边距 6、分隔线 1、
 /// 下内边距 6、一行 27 高的文字按钮，再加卡片自己的 6+1 下内边距。
 const RUN_FOOT: f32 = 47.0;
 /// 动作条里一颗文字按钮的高度（逻辑像素，`padding: 5px 8px` 加 12 号字的一行）。
 const RUN_FOOT_BTN: f32 = 27.0;
-/// 文字按钮左右的内边距（逻辑像素，Forge `.text-button` 的 `padding: 5px 8px`）。
+/// 文字按钮左右的内边距（逻辑像素）。
 const RUN_FOOT_PAD_X: f32 = 8.0;
-/// 文字按钮里图标与文字的间距（逻辑像素，Forge `.text-button` 的 `gap: 6px`）。
+/// 文字按钮里图标与文字的间距（逻辑像素）。
 const RUN_FOOT_GAP: f32 = 6.0;
-/// 动作条里图标尺寸（逻辑像素，Forge `size={13}`）。
+/// 动作条里图标尺寸（逻辑像素）。
 const RUN_FOOT_ICON: f32 = 13.0;
 /// 标题下面还有一行小字时，一行的高度（逻辑像素）。
 const ROW_TALL: f32 = 40.0;
 /// 分隔线那一行的高度（逻辑像素）。
 pub(super) const SEPARATOR: f32 = 9.0;
-/// 项目切换器里一行的高度（逻辑像素，Forge `.popover-item{min-height:var(--menu-item-height)}`）。
+/// 项目切换器里一行的高度（逻辑像素）。
 const PROJECT_ROW: f32 = 28.0;
-/// 项目切换器行的左右内边距（逻辑像素，Forge `.popover-item{padding:0 9px}`）。
+/// 项目切换器行的左右内边距（逻辑像素）。
 const PROJECT_PAD_X: f32 = 9.0;
-/// 项目头像的边长（逻辑像素，Forge `ProjectAvatar size=20`）。
+/// 项目头像的边长（逻辑像素）。
 const PROJECT_AVATAR: f32 = 20.0;
-/// 项目切换器行内各元素的间距（逻辑像素，Forge `.popover-item{gap:9px}`）。
+/// 项目切换器行内各元素的间距（逻辑像素）。
 const PROJECT_GAP: f32 = 9.0;
-/// 运行/未保存状态圆点的直径（逻辑像素，Forge `.ws-dot{width:6px;height:6px}`）。
+/// 运行/未保存状态圆点的直径（逻辑像素）。
 const PROJECT_DOT: f32 = 6.0;
-/// 行尾关闭/移除按钮的边长（逻辑像素，Forge `.ws-row-close{width:20px;height:20px}`）。
+/// 行尾关闭/移除按钮的边长（逻辑像素）。
 const PROJECT_CLOSE: f32 = 20.0;
-/// 底部操作行图标尺寸（逻辑像素，Forge `<FolderOpen size={14}>`）。
+/// 底部操作行图标尺寸（逻辑像素）。
 const PROJECT_ICON: f32 = 14.0;
-/// 项目名显示的最大宽度（逻辑像素）：再长就省略号，整张弹层不宽于 Forge 的 maxWidth 320。
+/// 项目名显示的最大宽度（逻辑像素）：再长就省略号，整张弹层最宽 320。
 const PROJECT_NAME_MAX: f32 = 180.0;
-/// 项目切换器里说明文字的字号占界面字号的比（Forge `.popover-note{font-size:12px}`）。
+/// 项目切换器里说明文字的字号占界面字号的比（12 / 13）。
 const PROJECT_NOTE_EM: f32 = 12.0 / 13.0;
 /// 顶部固定筛选框连同上下间距占用的高度（逻辑像素）：上 2 + 输入框 28 + 下 6。
 const FILTER_H: f32 = 36.0;
@@ -122,7 +122,7 @@ pub(super) fn draw(app: &mut App, frame: &mut Frame<'_>) {
     let window = app.layout.window;
     let mut grid_tip: Option<(Rect, String)> = None;
     for l in 0..popup.levels.len() {
-        // 项目切换器使用 Forge `.popover` 的内边距和自定义行，不需要 Winc 菜单的打勾/图标缩进列。
+        // 项目切换器使用弹层内边距和自定义行，不需要菜单的打勾/图标缩进列。
         let lead = if popup.popover {
             (0.0, 0.0)
         } else {
@@ -130,13 +130,13 @@ pub(super) fn draw(app: &mut App, frame: &mut Frame<'_>) {
         };
         let filter_h = if popup.search_box { FILTER_H } else { 0.0 };
         let (w, body) = measure(app, frame, &popup.levels[l].rows, lead);
-        // 底部动作条常驻：列表滚动，动作条不滚（Forge 的 `.run-list` 自己滚，foot 在外层）。
+        // 底部动作条常驻：列表滚动，动作条不滚。
         let foot = if l == 0 && !popup.run_footer.is_empty() {
             RUN_FOOT
         } else {
             0.0
         };
-        // 运行配置下拉用 Forge `.popover` 的 6+1 内边距；项目切换器同样是 Forge 气泡。
+        // 运行配置下拉使用 6+1 内边距；项目切换器同样使用弹层内边距。
         let pad = if foot > 0.0 || popup.popover {
             RUN_PAD
         } else {
@@ -150,7 +150,7 @@ pub(super) fn draw(app: &mut App, frame: &mut Frame<'_>) {
             content
         };
         let mut w = if l == 0 { w.max(popup.min_width) } else { w };
-        // 动作条里两颗按钮横排，比列表还宽时把卡片撑开（Forge 的 foot 是同一张弹层里的一行）。
+        // 动作条里两颗按钮横排，比列表还宽时把卡片撑开。
         if !popup.run_footer.is_empty() {
             let mut fw = pad;
             for (_, label) in &popup.run_footer {
@@ -166,7 +166,7 @@ pub(super) fn draw(app: &mut App, frame: &mut Frame<'_>) {
         let w = w.min(window.w - 2.0 * MARGIN).max(0.0);
         let mut h = h_all.min(window.h - 2.0 * MARGIN).max(0.0);
         if l == 0 && let Some(max) = popup.max_height {
-            // Forge 的运行配置下拉把列表限在 `min(320px, 45vh)` 里滚动，整个气泡因此不会顶到
+            // 运行配置下拉把列表限在 `min(320px, 45vh)` 里滚动，整个气泡因此不会顶到
             // 窗口上下边；底部动作条算在限高之外，永远看得见。
             h = h.min(max).max(foot.min(window.h - 2.0 * MARGIN));
         }
@@ -222,7 +222,7 @@ pub(super) fn draw(app: &mut App, frame: &mut Frame<'_>) {
         level.rect = Rect::new(x, y, w, h);
         level.header = if filter.is_some() { filter_h } else { 0.0 };
         // 列表可见区：运行配置下拉的 foot（47）已含卡片底部内边距，普通菜单底部再留 pad。
-        // Forge 的 `.run-list` 就贴到 `.run-popover-foot` 上沿（其 margin-top 6 在列表之外）。
+        // 运行列表贴到底部动作条上沿（其 margin-top 6 在列表之外）。
         let bottom_inset = if foot > 0.0 { foot } else { pad };
         let view_h = (h - pad - level.header - bottom_inset).max(0.0);
         level.view = Rect::new(x, y + pad + level.header, w, view_h);
@@ -231,7 +231,7 @@ pub(super) fn draw(app: &mut App, frame: &mut Frame<'_>) {
         level.content = pad + level.header + body + bottom_inset;
         level.scroll = level.scroll.clamp(0.0, (body - view_h).max(0.0));
         let mut top = level.view.y - drawn_scroll(level.scroll);
-        // 运行配置下拉的行从卡片内边距里起（Forge `.run-list` 贴 `.popover` 的 6+1），
+        // 运行配置下拉的行从卡片内边距里起（列表贴弹层的 6+1），
         // 其余菜单的行还按整张卡片算，文字缩进交给各行自己。
         let (row_x, row_w) = if foot > 0.0 || popup.popover {
             (x + pad, (w - 2.0 * pad).max(0.0))
@@ -381,13 +381,13 @@ fn measure(
                 )
             }
             PopupRow::Query(query) => (check + icons, frame.measure(Font::ui(size), query)),
-            // 分组标题：Forge `.run-section-label` 的左右各 9 的留白，字用界面字的 10.5/13。
+            // 分组标题：左右各 9 的留白，字用界面字的 10.5/13。
             PopupRow::Section(label) => {
                 let text = frame.measure(Font::ui(app.fonts.ui * RUN_LABEL_EM), label);
                 w = w.max(2.0 * RUN_PAD + SECTION_INSET * 2.0 + text);
                 continue;
             }
-            // Forge 的一行：图标、名字，行尾两颗按钮（▶ 与 `⋯`）各 24、中间隔 2；
+            // 配置行：图标、名字，行尾两颗按钮（▶ 与 `⋯`）各 24、中间隔 2；
             // 列表右侧还有 10 的滚动条槽，行比列表窄 10。
             PopupRow::Run(run) => {
                 let name = frame
@@ -575,7 +575,7 @@ fn draw_level(
 ) -> Option<(Rect, String)> {
     let p = &*app.palette;
     let card = level.rect;
-    // 运行配置下拉用 Forge `.popover` 的 6+1 内边距；项目切换器同样是 Forge 气泡。
+    // 运行配置下拉使用 6+1 内边距；项目切换器同样使用弹层内边距。
     let pad = if foot > 0.0 || popover {
         RUN_PAD
     } else {
@@ -583,7 +583,7 @@ fn draw_level(
     };
     draw_card(frame, p, card, RADIUS_POPUP, p.popup_bg);
     if let Some(query) = filter {
-        // Forge `.run-filter{margin:2px 2px 6px}` + `.run-filter-input{height:28px}`。
+        // 筛选框上下留白 2、2、6，输入框高 28。
         let field = Rect::new(
             card.x + pad + 2.0,
             card.y + pad + 2.0,
@@ -628,14 +628,14 @@ fn draw_level(
         let (title, subtitle, icon, checked, enabled, danger, key, submenu) = match row {
             PopupRow::Separator => {
                 let y = separator_y(app, frame, level, i, *rect);
-                // Forge `.popover-sep{margin:5px 4px}`：气泡里的分隔线缩进 4；其余菜单缩进 10。
+                // 弹层里的分隔线左右缩进 4；其余菜单缩进 10。
                 let inset = if popover { 4.0 } else { SEPARATOR_INSET };
                 let width = rect.w - 2.0 * inset;
                 let line = Rect::new(rect.x + inset, y, width, 1.0);
                 frame.rect_clipped(line, 0.0, p.separator, clip);
                 continue;
             }
-            // Forge `.run-section-label`：10.5 号字、弱色、左缩进 9 的分组标题。
+            // 分组标题：10.5 号字、弱色、左缩进 9。
             PopupRow::Section(text) => {
                 let line = Rect::new(rect.x, rect.y + 8.0, rect.w, SECTION_ROW - 8.0);
                 label(
@@ -649,7 +649,7 @@ fn draw_level(
                 );
                 continue;
             }
-            // Forge `.run-row`：类型图标（带类型色）、名字；悬停或选中的那条铺底色，
+            // 配置行：类型图标（带类型色）、名字；悬停或选中的那条铺底色，
             // 行尾是固定的两颗 24 见方按钮（▶/■ 与 `⋯`），列表右侧还剩 10 的滚动条槽。
             PopupRow::Run(run) => {
                 let row = Rect::new(rect.x, rect.y, (rect.w - RUN_GUTTER).max(0.0), rect.h);
@@ -663,8 +663,8 @@ fn draw_level(
                         (row.w - RUN_STEP - RUN_ACTIONS).max(0.0),
                         row.h,
                     );
-                    // Forge：悬停铺 `--accent-blue-bg`（主色 16%），选中的那条铺 `--bg-active`
-                    // （浅色 #DDDFE4 / 深色 #40434A，不是编辑器选区那种蓝）。
+                    // 主区域悬停时铺主色 16% 底，选中时铺活动项底色（浅色 #DDDFE4 / 深色 #40434A，
+                // 不是编辑器选区那种蓝）。
                     let fill = if hovered {
                         p.accent.alpha(p.accent.a * 0.16)
                     } else {
@@ -674,7 +674,7 @@ fn draw_level(
                 }
                 let cy = row.y + row.h / 2.0;
                 let icon_center = (row.x + RUN_PAD_X + RUN_ICON / 2.0, cy);
-                // Forge `RunConfigIcon`：Java 配置有主类源文件时画 Java 类型图标，其余按运行类型。
+                // Java 配置有主类源文件时画 Java 类型图标，其余按运行类型。
                 let mut drew_java = false;
                 if let Some(path) = &run.java_file {
                     drew_java = icons::draw_java_file_icon(
@@ -710,8 +710,7 @@ fn draw_level(
                     RUN_ACTION,
                 );
                 let mouse = app.mouse();
-                // 行尾按钮（▶ / ■）与 `⋯`：Forge 都是 `.icon-button.is-inline.run-row-action`，
-                // 基础色 `--text-secondary`，悬停 `--bg-hover` + `--text-primary`。
+                // 行尾按钮（▶ / ■）与 `⋯` 使用次文字色，悬停时铺底色并改用主文字色。
                 // 图标是 lucide 的 Play（11，空心圆角三角）与 Square（10，空心方块），不是实心图形。
                 let action_ink = if run.enabled { forge_secondary(p) } else { forge_secondary(p).alpha(forge_secondary(p).a * 0.25) };
                 if shown {
@@ -728,7 +727,7 @@ fn draw_level(
                     }
                     action_rects.push((i, run.running, run_rect));
                 }
-                // `⋯`（Forge `MoreVertical` size=12）：位置上一直留着，显不显示跟上面那颗一致。
+                // `⋯`（lucide `MoreVertical` size=12）：位置上一直留着，显不显示跟上面那颗一致。
                 if shown {
                     let hovered_more = more_rect.contains(mouse.0, mouse.1);
                     if hovered_more {
@@ -755,7 +754,7 @@ fn draw_level(
                 let hovered = level.hover == Some(i);
                 let mouse = app.mouse();
                 let cy = rect.y + rect.h / 2.0;
-                // Forge `.popover-item:hover{background:var(--accent-blue-bg);color:var(--accent-blue-text)}`。
+                // 悬停时铺主色 16% 底并用主色字。
                 if hovered {
                     let fill = p.accent.alpha(p.accent.a * 0.16);
                     frame.rect_clipped(*rect, RADIUS_ROW, fill, clip);
@@ -768,7 +767,7 @@ fn draw_level(
                 );
                 let root = project.root.to_string_lossy();
                 avatar::draw_avatar(app, frame, avatar, &project.name, &root, clip);
-                // Forge `.ws-row-close`：20 见方、右移 3（margin-right:-3px），只在行悬停时显示。
+                // 行尾按钮 20 见方、右移 3，只在行悬停时显示。
                 let close_rect = Rect::new(
                     rect.right() - PROJECT_PAD_X + 3.0 - PROJECT_CLOSE,
                     (cy - PROJECT_CLOSE / 2.0).round(),
@@ -873,7 +872,7 @@ fn draw_level(
                 }
                 continue;
             }
-            // 底部操作行：Forge `.popover-item`（14 号图标、gap 9、文字），悬停铺主色 16% 底并用主色字。
+            // 底部操作行：14 号图标、间距 9、文字，悬停铺主色 16% 底并用主色字。
             PopupRow::ProjectAction(action) => {
                 let hovered = level.hover == Some(i);
                 if hovered {
@@ -898,7 +897,7 @@ fn draw_level(
                 label(frame, app, app.fonts.ui, (text_x, *rect), &action.label, ink, clip);
                 continue;
             }
-            // Forge `.popover-note{margin:6px 9px;font-size:12px;color:var(--text-muted)}`。
+            // 说明文字：上下 6、左右 9，12 号弱色字。
             PopupRow::ProjectNote(note) => {
                 let line = Rect::new(rect.x, rect.y + 2.0, rect.w, (rect.h - 4.0).max(0.0));
                 label(
@@ -1076,7 +1075,7 @@ fn draw_level(
     grid_tip
 }
 
-/// 画运行配置下拉底部的动作条：一条分隔线加横排的文字按钮（Forge `.run-popover-foot`）。
+/// 画运行配置下拉底部的动作条：一条分隔线加横排的文字按钮。
 ///
 /// 返回各按钮的矩形，供点击判定；动作号沿用 [`PopupMenu::run_footer`]。
 fn draw_run_footer(
@@ -1092,7 +1091,7 @@ fn draw_run_footer(
     let p = &*app.palette;
     let card_clip = card.inset(0.0, 1.0);
     let top = card.bottom() - foot;
-    // `margin-top: 6px` + 1px 分隔线（`.run-popover-foot`）。
+    // 上边距 6px + 1px 分隔线。
     let line_y = top + 6.0;
     frame.rect_clipped(
         Rect::new(
@@ -1111,7 +1110,7 @@ fn draw_run_footer(
     let mut rects = Vec::with_capacity(footer.len());
     let font = app.fonts.ui * RUN_FOOT_EM;
     for (action, text) in footer {
-        // Forge `.text-button` 是 12 号字，比行里的配置名（12.5）略小。
+        // 文字按钮是 12 号字，比行里的配置名（12.5）略小。
         let text_w = frame.measure(Font::ui(font), text);
         let w = RUN_FOOT_PAD_X * 2.0 + RUN_FOOT_ICON + RUN_FOOT_GAP + text_w;
         let rect = Rect::new(x, btn_y, w, RUN_FOOT_BTN);
@@ -1122,8 +1121,7 @@ fn draw_run_footer(
         let ink = if hovered { p.text } else { p.text_muted };
         let cy = rect.y + rect.h / 2.0;
         let icon_center = (rect.x + RUN_FOOT_PAD_X + RUN_FOOT_ICON / 2.0, cy);
-        // Forge 的 `<Wrench size={13}>` / `<RefreshCw size={13}>`（lucide，24 网格 2 号笔宽），
-        // 原先是 Winc 自己的 12 号图标集，尺寸和形状都不是 Forge 的。
+        // 扳手 / 环形箭头使用 13 号 lucide 图标（24 网格、2 号笔宽）。
         match action {
             0 => crate::icons::forge::wrench(frame, icon_center, RUN_FOOT_ICON, ink, card_clip),
             _ => crate::icons::forge::refresh_cw(frame, icon_center, RUN_FOOT_ICON, ink, card_clip),

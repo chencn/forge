@@ -120,7 +120,7 @@ fn listing_the_file_types_keeps_other_programs_entries() {
     }
     assert_eq!(registry.value(CHOICES, "FileTypes"), Some("1"));
 
-    // 去掉：只删 Forge 的那一项，别的程序的留着；空了的项一并去掉。
+    // 去掉：只删本应用的那一项，别的程序的留着；空了的项一并去掉。
     set_types(&mut registry, false);
     assert!(!types_on(&registry));
     assert_eq!(registry.value(json, "other.json"), Some(""));

@@ -1,4 +1,4 @@
-//! 配置、状态和文档共用的文件操作：Forge 的配置目录、原子写入用的临时文件和落盘。
+//! 配置、状态和文档共用的文件操作：应用配置目录、原子写入用的临时文件和落盘。
 
 use std::borrow::Cow;
 use std::path::{Path, PathBuf};
@@ -67,10 +67,10 @@ pub(crate) fn import_missing(into: &Path, sources: [(Option<PathBuf>, &str); 2])
     copied
 }
 
-/// Forge 2.0.0 之前版本留在用户配置目录里的标志性文件；当前配置格式与它们不兼容。
+/// 与当前配置格式不兼容的配置文件名；目录中只有这些文件时视为需要重置。
 const LEGACY_CONFIG_FILES: [&str; 2] = ["settings.json", "history.json"];
 
-/// 删除 Forge 2.0.0 之前版本留下的配置与本机数据，返回是否清除了这些数据。
+/// 删除与当前配置格式不兼容的配置与本机数据，返回是否清除了这些数据。
 ///
 /// 当前版本使用 `config.json` 和 `state.json`，`settings.json` 等文件不能沿用：
 /// 启动时若配置目录里只有这些文件、还没有 `config.json`，就删除配置目录和本机数据目录，
@@ -110,7 +110,7 @@ fn reset_legacy_in(config: &Path, state: Option<&Path>) -> bool {
     removed
 }
 
-/// 返回 Forge 的配置目录：便携版为便携数据目录（见 [`portable_dir`]），否则为用户目录中的配置
+/// 返回应用配置目录：便携版为便携数据目录（见 [`portable_dir`]），否则为用户目录中的配置
 /// 目录，规则与 [`config_path`](crate::config_path) 相同；无法确定用户目录时返回 `None`。
 pub(crate) fn config_dir() -> Option<PathBuf> {
     portable_dir().or_else(user_config_dir)
@@ -152,7 +152,7 @@ pub(crate) fn xdg_dir(var: &str) -> Option<PathBuf> {
         .filter(|dir| dir.is_absolute())
 }
 
-/// 返回用户目录中 Forge 的配置目录，不考虑便携版；无法确定用户目录时返回 `None`。
+/// 返回用户目录中的应用配置目录，不考虑便携版；无法确定用户目录时返回 `None`。
 pub(crate) fn user_config_dir() -> Option<PathBuf> {
     let home = || std::env::var_os("HOME").map(PathBuf::from);
 
@@ -174,7 +174,7 @@ pub(crate) fn user_config_dir() -> Option<PathBuf> {
     }
 }
 
-/// 返回用户目录中各程序存放配置的目录，即 Forge 的配置目录的上一级（如 macOS 上的
+/// 返回用户目录中各程序存放配置的目录，即应用配置目录的上一级（如 macOS 上的
 /// `~/Library/Application Support`）；无法确定用户目录时返回 `None`。
 pub fn user_config_root() -> Option<PathBuf> {
     user_config_dir().and_then(|dir| dir.parent().map(Path::to_path_buf))

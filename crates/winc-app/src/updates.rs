@@ -54,19 +54,17 @@ const DOWNLOAD_TIMEOUT: u64 = 1800;
 /// appcast 格式来自 Sparkle，各更新项用该命名空间下的元素和属性描述。
 const SPARKLE: &str = "http://www.andymatuschak.org/xml-namespaces/sparkle";
 
-/// Forge 原版更新清单（Tauri latest.json），与 Forge 1.x 使用同一地址和同一把公钥。
+/// Windows 更新清单（latest.json）的地址。
 #[cfg(windows)]
 const FORGE_LATEST_URL: &str =
     "https://github.com/chencn/forge/releases/latest/download/latest.json";
-/// Forge 原版 `tauri.conf.json` 中 `plugins.updater.pubkey` 钉死的更新公钥（minisign 公钥文件
-/// 的 base64）。验签只认这一把，和原版 Forge 更新包完全兼容。
+/// 更新验签公钥（minisign 公钥文件文本的 base64）。验签只认这一把。
 #[cfg(windows)]
 const FORGE_PUBLIC_KEY: &str = "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IEE0MDhGMzE3NThBMjAwQTAKUldTZ0FLSllGL01JcFBJclhCWHVkODVXWVpRa05MSjY2bm1RZEhyelppUkVuaU5nVTh2TUVWdlkK";
-/// Forge 原版公钥里的 minisign key id（`A408F31758A200A0`）。
+/// 更新公钥的 minisign key id（`A408F31758A200A0`）。
 #[cfg(windows)]
 const FORGE_KEY_ID: [u8; 8] = [0xA0, 0x00, 0xA2, 0x58, 0x17, 0xF3, 0x08, 0xA4];
-/// GitHub 直连超时后用的镜像前缀；与 Forge 原版默认的更新镜像一致。签名在本地校验，镜像只
-/// 负责搬运字节。
+/// GitHub 直连失败或超时后使用的镜像前缀。签名在本地校验，镜像只负责搬运字节。
 #[cfg(windows)]
 const FORGE_MIRRORS: [&str; 2] = ["https://gh-proxy.com/", "https://gh-proxy.org/"];
 
@@ -77,11 +75,11 @@ pub struct Item {
     pub version: String,
     /// 下载地址。
     pub url: String,
-    /// 文件大小（字节）；Forge 的 latest.json 不提供大小时为 0。
+    /// 文件大小（字节）；latest.json 不提供大小时为 0。
     pub length: u64,
     /// 整个文件的 Ed25519 签名（Winc appcast）。
     pub signature: [u8; 64],
-    /// Forge latest.json 的 Tauri minisign 签名文件内容（base64）；原版 Forge 更新包用它验签。
+    /// latest.json 中的 minisign 签名内容（base64）。
     pub tauri_signature: Option<String>,
 }
 
@@ -98,7 +96,7 @@ struct Hooks {
 pub enum Delivery {
     /// 由应用下载、核对后安装：AppImage 和 Windows 的安装包。
     Install,
-    /// 由 pacman 从 Winc 的软件源更新：Arch 包。
+    /// 由 pacman 从系统软件源更新：Arch 包。
     Pacman,
     /// 由 Scoop 更新：Scoop 装的 Windows 便携版。
     Scoop,
@@ -112,7 +110,7 @@ struct Updater {
     feeds: Vec<String>,
     /// 核对签名用的公钥。
     key: VerifyingKey,
-    /// 由应用自己更新的安装路径：AppImage 文件，或安装包安装的 `winc.exe`；其他安装方式为
+    /// 由应用自己更新的程序路径：AppImage 文件，或安装包安装的程序；其他安装方式为
     /// `None`，只提醒。
     target: Option<PathBuf>,
     /// 找到新版本以后怎样取得它。
@@ -232,8 +230,8 @@ fn from_pacman() -> bool {
         })
 }
 
-/// 程序 `exe` 是否由 Scoop 安装：Scoop 在所装程序的目录里留下安装记录，新版叫
-/// `scoop-install.json`，旧版叫 `install.json` 和 `manifest.json`。
+/// 程序 `exe` 是否由 Scoop 安装：程序目录中有 `scoop-install.json`，或同时有
+/// `install.json` 与 `manifest.json`。
 #[allow(clippy::disallowed_methods, reason = "只访问本机：程序自身所在的目录")]
 fn from_scoop(exe: &Path) -> bool {
     let Some(dir) = exe.parent() else {
@@ -393,7 +391,7 @@ fn public_key(base64: &str) -> Option<VerifyingKey> {
     VerifyingKey::from_bytes(&bytes).ok()
 }
 
-/// 解码 Forge 原版 tauri.conf.json 里的 minisign 公钥（整份公钥文件文本的 base64）：返回
+/// 解码更新配置中的 minisign 公钥（整份公钥文件文本的 base64）：返回
 /// Ed25519 公钥和 8 字节 key id。
 #[cfg(windows)]
 fn forge_public_key() -> Option<(VerifyingKey, [u8; 8])> {
@@ -411,7 +409,7 @@ fn forge_public_key() -> Option<(VerifyingKey, [u8; 8])> {
     Some((key, key_id))
 }
 
-/// 从 Forge 原版 latest.json 取出 Windows x64 NSIS 条目，并给地址套上取回清单时用的镜像前缀。
+/// 从 latest.json 取出 Windows x64 NSIS 条目，并给地址套上取回清单时用的镜像前缀。
 #[cfg(windows)]
 fn forge_item(json: &str, prefix: &str) -> Option<Item> {
     let doc: serde_json::Value = serde_json::from_str(json).ok()?;
@@ -444,7 +442,7 @@ fn forge_item(json: &str, prefix: &str) -> Option<Item> {
     })
 }
 
-/// 并发请求 Forge 原版 latest.json（直连 + 镜像），返回最先取到的有效清单。
+/// 并发请求 latest.json（直连 + 镜像），返回最先取到的有效清单。
 #[cfg(windows)]
 fn forge_latest(endpoint: &str, _key: &VerifyingKey) -> Result<Option<Item>, Failure> {
     let (tx, rx) = mpsc::channel();
@@ -471,7 +469,7 @@ fn forge_latest(endpoint: &str, _key: &VerifyingKey) -> Result<Option<Item>, Fai
     Err(first.unwrap_or(Failure::Invalid))
 }
 
-/// 校验 Forge 原版 Tauri minisign 签名（`signature_b64` 是 latest.json 里的 signature 字段）。
+/// 校验 minisign 签名（`signature_b64` 是 latest.json 里的 signature 字段）。
 ///
 /// 签名文件为 base64 文本：第一行说明，第二行 74 字节签名结构（算法 + key id + 64 字节
 /// Ed25519 签名），第三行 trusted comment，第四行对签名结构 + trusted comment 的全局签名。

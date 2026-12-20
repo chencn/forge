@@ -20,10 +20,10 @@ pub(crate) fn holds_plugin(name: &std::ffi::OsStr) -> bool {
 }
 const TEMP_LOCK: &str = ".winc-lock";
 /// 替换插件期间写在临时目录中的标记，内容是被替换的插件文件夹名。异常退出后清理临时目录时，
-/// 插件文件夹已移入临时目录而新版本尚未移入的，据此放回旧版本。内容为空时保留临时目录。
+/// 插件文件夹已移入临时目录而新内容尚未移入的，据此把原有插件放回。内容为空时保留临时目录。
 const KEEP_MARKER: &str = ".winc-keep";
 
-/// 替换期间临时目录中旧版本插件文件夹的名称。
+/// 替换期间临时目录中原有插件文件夹的名称。
 const PREVIOUS: &str = "previous";
 
 /// 临时目录守卫，离开作用域时自动删除对应的临时克隆目录。
@@ -259,7 +259,7 @@ fn cleanup_stale_temps_locked(root: &Path) {
 
 /// 处理临时目录 `stage` 中异常中断的替换，返回之后能否删除这个临时目录。
 ///
-/// 没有标记时可以删除。标记记下的插件文件夹已不存在、旧版本仍在临时目录中时，先把旧版本放回。
+/// 没有标记时可以删除。标记记下的插件文件夹已不存在、原有插件仍在临时目录中时，先把原有插件放回。
 /// 标记为空、无法读取或放回失败时保留。
 fn settle_interrupted(root: &Path, stage: &Path) -> bool {
     let name = match fs::read_to_string(stage.join(KEEP_MARKER)) {

@@ -88,9 +88,9 @@ pub(crate) enum PopupRow {
     },
     /// 筛选时第一行写出键入的文字，前面是搜索图标；不能选中。
     Query(String),
-    /// 分组标题：Forge 运行配置下拉里那行大写小标签，不能悬停也不能选中。
+    /// 分组标题：运行配置下拉里那行大写小标签，不能悬停也不能选中。
     Section(String),
-    /// Forge 运行配置下拉里的一条配置：类型图标、名字、跑着时的小绿点，行尾是悬停或选中时
+    /// 运行配置下拉里的一条配置：类型图标、名字、跑着时的小绿点，行尾是悬停或选中时
     /// 出现的运行/停止按钮。`tag` 是「选中这条配置」对应的命令号，`index` 是它在运行配置列表
     /// 里的下标（行尾按钮直接按它启动、停止）。
     Run(RunRow),
@@ -105,7 +105,7 @@ pub(crate) enum PopupRow {
     ProjectNote(String),
 }
 
-/// 顶栏项目切换器里一个已打开项目（对应一个 Winc 窗口）。
+/// 顶栏项目切换器里一个已打开项目（对应一个应用窗口）。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct ProjectRow {
     /// 对应窗口的编号。
@@ -138,7 +138,7 @@ pub(crate) enum ProjectAction {
     AddFolder,
     /// 关闭当前窗口的项目（回到开始页）。
     CloseProject,
-    /// 更多项目操作：打开 Winc 原有的项目菜单（附加目录、项目文件、重命名组等）。
+    /// 更多项目操作：打开项目菜单（附加目录、项目文件、重命名组等）。
     More,
 }
 
@@ -165,15 +165,15 @@ pub(crate) enum PopupClose {
 pub(crate) struct RunRow {
     /// 配置名（显示名）。
     pub label: String,
-    /// 配置的命令行；筛选时也按它匹配（与 Forge `RunControls` 的 `matches` 一致）。
+    /// 配置的命令行；筛选时也按它匹配。
     pub command: String,
     /// 类型图标与它的颜色分组。
     pub kind: crate::app::terminal::run::RunIconKind,
-    /// Java 配置对应的主类源文件（Forge `RunConfigIcon` 的 `javaSourcePath`）：有则画 Java 类型图标。
+    /// Java 配置对应的主类源文件：有则画 Java 类型图标。
     pub java_file: Option<std::path::PathBuf>,
     /// 这条配置现在有没有进程在跑。
     pub running: bool,
-    /// 这条是否为当前选中的配置（Forge 给它铺选中底色，不打勾）。
+    /// 这条是否为当前选中的配置，选中时铺底色、不打勾。
     pub selected: bool,
     /// 可以选中与运行；本机缺工具的条目只列出。
     pub enabled: bool,
@@ -271,14 +271,14 @@ pub(crate) struct PopupMenu {
     /// 只在第一级各行全是命令（没有子菜单、目录项）时筛选：按名称不区分大小写地匹配，名称以
     /// 键入的文字开头的排在前面，其余保持原来的顺序。
     pub query: String,
-    /// 顶部常驻一个筛选输入框（Forge 的运行配置 Popover），而不是等键入后才显示当前筛选行。
+    /// 顶部常驻一个筛选输入框（用于运行配置下拉），而不是等键入后才显示当前筛选行。
     pub search_box: bool,
     /// 第一级菜单的最大高度（逻辑像素）：超过时在菜单里滚动。没有要求时为 `None`。
     pub max_height: Option<f32>,
-    /// 运行配置下拉底部的动作条：`(动作号, 文字)`，横排一行、常驻不滚动（Forge
-    /// `.run-popover-foot`）。动作号 0 是「编辑程序配置」，1 是「重新识别」。
+    /// 运行配置下拉底部的动作条：`(动作号, 文字)`，横排一行、常驻不滚动。
+    /// 动作号 0 是「编辑程序配置」，1 是「重新识别」。
     pub run_footer: Vec<(u8, String)>,
-    /// 用 Forge `.popover` 的内边距（6+1）和行左右留白：顶栏项目切换器使用；行矩形已扣掉卡片内边距。
+    /// 弹层使用 6+1 的内边距和行左右留白：顶栏项目切换器使用；行矩形已扣掉卡片内边距。
     pub popover: bool,
     /// 是否为顶栏项目切换器（不自绘菜单项，也不启用键入筛选；打开期间随已打开项目变化刷新）。
     pub project_picker: bool,

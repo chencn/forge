@@ -1,4 +1,4 @@
-//! 表格预览的列筛选与排序弹窗绘制：沿用 Winc 弹出菜单的轻量无框行风格。
+//! 表格预览的列筛选与排序弹窗绘制：使用弹出菜单的轻量无框行风格。
 
 use cpui_render::{Color, Font, Frame, Rect, Stroke};
 use winc_i18n::t;

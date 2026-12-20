@@ -63,7 +63,7 @@ fn draw_commit_view(app: &mut App, frame: &mut Frame<'_>) {
     }
 }
 
-/// 绘制文件视图的头部（仿 Forge 的 ProjectHeader）：左边是「项目」标题和下拉箭头，右端是
+/// 绘制文件视图的头部：左边是「项目」标题和下拉箭头，右端是
 /// 文件树工具栏（新建文件、新建目录、刷新、折叠全部、定位、更多）。
 fn draw_project_header(app: &mut App, frame: &mut Frame<'_>) {
     let p = &*app.palette;
@@ -71,8 +71,8 @@ fn draw_project_header(app: &mut App, frame: &mut Frame<'_>) {
     let clip = header.intersect(app.layout.sidebar);
     let opened = app.editor.workspace.is_some();
 
-    // 标题「项目」+ 下拉箭头：Forge ProjectHeader 的 titleArea（高 24、内边距 0 4、
-    // 文字 12 粗体、与 12px 箭头间距 4）。
+    // 标题「项目」+ 下拉箭头：标题区高 24、内边距 0 4、
+    // 文字 12 粗体、与 12px 箭头间距 4。
     let title = t!("workspace-sidebar-project");
     let title_size = 12.0_f32.min(app.fonts.ui);
     let title_font = Font::ui(title_size).bold();
@@ -232,13 +232,12 @@ pub(super) fn draw_context_bar(app: &mut App, frame: &mut Frame<'_>, bar: &Conte
         x = ui_text(frame, app, x + UNSAVED_GAP, header, tag, p.text_muted, clip);
     }
     let arrow = (x + 9.0, icon_center_y(app, header, app.fonts.ui));
-    // 与 Forge ProjectHeader 的标题下拉箭头一致：lucide ChevronDown（12 号）。
+    // 标题下拉箭头使用 12 号 lucide `ChevronDown`。
     icons::forge::chevron_down(frame, arrow, 12.0, p.text_muted, clip);
     app.hits.project = hit.intersect(clip);
 }
 
-/// 绘制项目名前面的徽章：与 Forge 顶栏 `ProjectAvatar` 完全同一套算法（路径 FNV-1a 选档的双色
-/// 渐变 + 两字首字母 + 等宽 600 字重白字），不能退回按名字取前两个字符、纯色底的旧徽章。
+/// 绘制项目名前面的徽章：路径 FNV-1a 选档的双色渐变 + 两字首字母 + 等宽 600 字重白字。
 ///
 /// 打开的是附属工作树时，徽章用主工作树的路径/颜色（同一个仓库的工作树颜色相同），右下角加一个工作树
 /// 记号。
@@ -587,7 +586,7 @@ fn draw_tree_indent_guides(
 
 /// 绘制文件树的一行：选中或悬停的底色、缩进参考线、箭头、图标和名称。
 ///
-/// `expanded` 取条目自身的展开状态（Forge 的树箭头直接画 `ChevronDown` / `ChevronRight`，不随动画旋转）。返回从行左边缘到名称末尾的宽度（逻辑像素，
+/// `expanded` 取条目自身的展开状态（树箭头直接画 `ChevronDown` / `ChevronRight`，不随动画旋转）。返回从行左边缘到名称末尾的宽度（逻辑像素，
 /// 不含横向滚动偏移），横向滚动范围据此计算。
 fn draw_tree_entry(
     app: &App,

@@ -81,7 +81,7 @@ pub struct ServerKey {
     pub(crate) program: PathBuf,
     /// 启动参数。
     pub(crate) args: Vec<OsString>,
-    /// Winc 自己加的初始化选项（如 Vue 插件）的 JSON 原文；没有时为 `None`。选项不同的同一命令
+    /// 应用自己加的初始化选项（如 Vue 插件）的 JSON 原文；没有时为 `None`。选项不同的同一命令
     /// 是不同的进程。
     pub(crate) options: Option<String>,
     /// 用户设置（`lsp.servers`）中的初始化选项的 JSON 原文，与 `options` 合并后交给服务器（见

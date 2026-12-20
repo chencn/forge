@@ -82,7 +82,7 @@ fn a_project_file_opens_its_folders_and_records_changes() {
 }
 
 /// 其他编辑器的项目文件只读：按其中的目录打开，以文件名为这一组的名字，增减目录不改写原文件；
-/// 可以另存为 Forge 的项目文件。
+/// 可以另存为应用的项目文件。
 #[test]
 fn foreign_project_files_open_read_only() {
     let main = canonical(sample_folder("project-vscode-main"));

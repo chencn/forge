@@ -529,7 +529,7 @@ pub struct Document {
     pub hex: Option<Box<crate::hex::HexView>>,
     /// 编辑区显示终端而不是文本；会话由界面层管理，没有对应的文件。
     pub terminal: bool,
-    /// 终端标签里显示整个运行工具窗口（Forge 的「运行」页签）而不是单个 shell 会话；
+    /// 终端标签里显示整个运行工具窗口（「运行」页签）而不是单个 shell 会话；
     /// 仍由界面层的终端栏管理，标签图标和标题与普通终端不同。
     pub run_pane: bool,
     /// 切换到预览之前的 `readonly`：SVG 的预览期间强制只读，切回源代码时恢复该值。
@@ -879,7 +879,7 @@ impl Document {
         document
     }
 
-    /// 创建运行工具窗口的页签（Forge 的 `pane|run`），标题为 `title`；没有文本和文件，
+    /// 创建运行工具窗口的页签，标题为 `title`；没有文本和文件，
     /// 各运行会话由界面层的终端栏管理。
     pub fn run_pane_tab(id: DocumentId, title: &str) -> Self {
         let mut document = Self::terminal(id, title);

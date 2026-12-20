@@ -122,7 +122,7 @@ pub(super) struct Context {
     shared: Vec<String>,
     /// 各单元格样式（按样式序号）的数字格式。
     formats: Vec<NumberFormat>,
-    /// 日期是否从 1904 年起算（旧版 macOS 上的表格软件写出的工作簿用这种起算方式）。
+    /// 日期是否从 1904 年起算（部分 macOS 上的表格软件写出的工作簿用这种起算方式）。
     date1904: bool,
 }
 

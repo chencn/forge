@@ -99,7 +99,7 @@ pub struct Config {
     pub ui_background_fit: Option<BackgroundFit>,
     /// 是否用系统的标题栏（配置中的 `"titleBarStyle": "native"`）。
     ///
-    /// 写成 `"custom"` 或没写时，窗口按钮在 winc 的顶栏中绘制。只影响 macOS 以外的平台。
+    /// 写成 `"custom"` 或没写时，窗口按钮在应用顶栏中绘制。只影响 macOS 以外的平台。
     pub ui_native_title_bar: Option<bool>,
     /// 是否播放界面的过渡动画（面板、弹出层、列表的变化）。
     ///
@@ -408,7 +408,7 @@ pub struct Config {
     pub terminal_restore_session: Option<bool>,
     /// 重新打开目录时，终端是否先显示上次最近的输出，默认为是。输出保存在状态文件旁。
     pub terminal_restore_output: Option<bool>,
-    /// 用户自己没设提示符时，终端里换成 winc 的提示符（目录、Git 分支、上一条命令的成败），ls 带
+    /// 用户自己没设提示符时，终端里换成应用提示符（目录、Git 分支、上一条命令的成败），ls 带
     /// 颜色，zsh 的补全用菜单；默认为是。
     pub terminal_prompt: Option<bool>,
     /// 内置终端中的 `git` 是否在本应用中编辑提交信息等文件（设置 `GIT_EDITOR`），默认为否。

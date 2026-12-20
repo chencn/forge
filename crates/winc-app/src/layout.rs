@@ -170,7 +170,7 @@ impl Layout {
             full_w - m - ISLAND_GAP / 2.0,
             (body_h - 2.0 * m).max(0.0),
         );
-        // 侧栏卡片的头部直接从卡片顶端开始（Forge 的侧栏没有顶栏那一层预留）。
+        // 侧栏卡片的头部直接从卡片顶端开始。
         let sidebar_header = Rect::new(sidebar.x, sidebar.y, sidebar.w, SIDEBAR_HEADER);
         let tree = Rect::new(
             sidebar.x,
@@ -189,7 +189,7 @@ impl Layout {
         let top_bar = Rect::new(main_x, m, main_w, TOP_BAR);
         let rail = Rect::new(0.0, 0.0, RAIL_W, body_h);
 
-        // 侧栏开关放在工具栏左侧、侧栏列的右端（与 Forge 标题栏一致）；侧栏收起时移到应用标记
+        // 侧栏开关放在工具栏左侧、侧栏列的右端；侧栏收起时移到应用标记
         // 所在的格子里。位置直接按窗口坐标给出，不再随 `shift_down` 下移。
         let sidebar_button = Rect::new(
             if shown >= 0.5 {

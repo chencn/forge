@@ -1,6 +1,5 @@
-//! 项目树条目图标：逐条移植 Forge 的 `EntryIcon.tsx`（文件 / 目录 / Java 类型 / pom.xml /
-//! Spring 配置）。图标的 SVG 数据来自 Forge 的 `fileIconData.ts`、`folderKind.ts`、
-//! `javaKindIcons.ts`（见 `forge_file_data.rs`），运行时用 `winc_preview::svg` 光栅化后贴到界面上。
+//! 项目树条目图标（文件 / 目录 / Java 类型 / pom.xml / Spring 配置）。
+//! 图标的 SVG 数据见 `forge_file_data.rs`，运行时用 `winc_preview::svg` 光栅化后贴到界面上。
 
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -50,7 +49,7 @@ fn tables() -> &'static Tables {
     })
 }
 
-/// Forge `IGNORED_FILE_NAMES`：统一用灰圆加斜杠的 ignored 图标。
+/// 忽略文件统一使用灰圆加斜杠的 ignored 图标。
 const IGNORED_FILE: &str = "expui/fileTypes/ignored.svg";
 const IGNORED_FILE_NAMES: &[&str] = &[
     ".dockerignore",
@@ -70,7 +69,7 @@ const IGNORED_FILE_NAMES: &[&str] = &[
     ".bzrignore",
     ".containerignore",
 ];
-/// 取图标相对路径对应的 SVG 原文（深色缺省回退浅色，见 Forge `iconSvg`）。
+/// 取图标相对路径对应的 SVG 原文（深色缺省回退浅色）。
 fn icon_svg(path: &str, dark: bool) -> Option<&'static str> {
     let t = tables();
     if !dark {
@@ -87,7 +86,7 @@ fn icon_svg(path: &str, dark: bool) -> Option<&'static str> {
     t.light.get(path).copied()
 }
 
-/// 解析文件（非目录）的图标相对路径，顺序同 Forge `resolveIconPathInner`。
+/// 解析文件（非目录）的图标相对路径。
 fn resolve_file_icon_path(base_name: &str) -> &'static str {
     let t = tables();
     let lower = base_name.to_lowercase();
@@ -116,7 +115,7 @@ fn resolve_file_icon_path(base_name: &str) -> &'static str {
     t.extension.get(key).copied().unwrap_or(data::DEFAULT_FILE)
 }
 
-/// 目录角色（Forge `resolveFolderKind` 的纯路径版本）。
+/// 按目录名和路径判断目录角色。
 fn folder_kind(name: &str, path: Option<&Path>) -> &'static str {
     let lower = name.to_lowercase();
     if lower == ".github" {
@@ -159,7 +158,7 @@ fn folder_kind(name: &str, path: Option<&Path>) -> &'static str {
     "plain"
 }
 
-/// 解析 .java 文件的顶层声明种类，照抄 Forge `javaKindIcons.ts` / `javaFileKind.ts`。
+/// 解析 .java 文件的顶层声明种类。
 mod java_kind {
     use std::cell::RefCell;
     use std::collections::HashMap;
@@ -168,7 +167,7 @@ mod java_kind {
 
     const MAX_BYTES: u64 = 256 * 1024;
 
-    /// 构建产物里的 .java 不读，和 Forge `isJavaIconPath` 一致。
+    /// 构建产物里的 .java 不读。
     fn eligible_path(path: &Path) -> bool {
         let norm = path.to_string_lossy().replace('\\', "/");
         let local = norm.starts_with('/')
@@ -518,9 +517,9 @@ fn rasterize(key: String, svg: &str, px: u32) -> Option<Rc<Pixels>> {
 
 /// 解析条目应画的图标并直接画到 `rect`（16×16 逻辑像素）。
 ///
-/// 对应 Forge `EntryIcon.tsx` 的全部分支：Java 类型图标 → `pom.xml` 的 Maven 字形 →
-/// Maven 工程里的 Spring 配置叶子 → 目录（folderKind / 专属文件夹图标）→ 普通文件图标。
-/// 数据缺失时返回 `false`，调用方继续用原来的单色图标兜底。
+/// 依次判断 Java 类型图标、`pom.xml` 的 Maven 字形、Maven 工程里的 Spring 配置叶子、
+/// 目录（folderKind / 专属文件夹图标）、普通文件图标。
+/// 数据缺失时返回 `false`，调用方继续用单色图标兜底。
 #[allow(clippy::too_many_arguments)]
 pub fn draw_entry_icon(
     frame: &mut Frame<'_>,
@@ -618,7 +617,7 @@ pub fn draw_entry_icon(
     false
 }
 
-/// 按 `.java` 源文件画 Java 类型图标（Forge `RunConfigIcon` 的 `javaSourcePath` 分支）。
+/// 按 `.java` 源文件画 Java 类型图标。
 ///
 /// 与文件树里的 Java 源文件图标同一份数据（class / interface / enum / annotation / record / exception）。
 pub fn draw_java_file_icon(

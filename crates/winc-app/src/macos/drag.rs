@@ -1,4 +1,4 @@
-//! 把文件拖出窗口，交给系统的拖放：放进其他程序时复制，拖回 Winc 自己的窗口时不放下。
+//! 把文件拖出窗口，交给系统的拖放：放进其他程序时复制，拖回应用自己的窗口时不放下。
 //!
 //! 窗口的内容视图兼作拖动来源：为其类添加 `NSDraggingSource` 的两个方法。
 
@@ -21,7 +21,7 @@ const ICON: f64 = 32.0;
 /// 拖出的文件是否尚未放下。
 static DRAGGING: AtomicBool = AtomicBool::new(false);
 
-/// 拖出的文件是否尚未放下：此时经过 Winc 的窗口不标出落点。
+/// 拖出的文件是否尚未放下：此时经过应用窗口不标出落点。
 pub fn dragging_out() -> bool {
     DRAGGING.load(Ordering::Relaxed)
 }

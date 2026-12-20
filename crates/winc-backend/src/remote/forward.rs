@@ -410,7 +410,7 @@ fn listening(target: &Target, host: &str, port: u16) -> io::Result<String> {
     let found = String::from_utf8_lossy(&output.stdout).trim().to_owned();
     match output.code {
         Some(NOT_LISTENING) => Err(io::ErrorKind::ConnectionRefused.into()),
-        // 旧版本的服务进程把不认得的参数当作普通的启动，什么也不输出。
+        // 较早的服务进程把不认得的参数当作普通的启动，什么也不输出。
         Some(0) if !found.is_empty() => Ok(found),
         _ => Ok(candidates[0].to_owned()),
     }

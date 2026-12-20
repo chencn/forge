@@ -25,7 +25,7 @@ use super::{Item, cannot_write, download, verify};
 
 /// appcast 中本平台更新包的系统名称。
 pub const OS: &str = "windows";
-/// Windows 的更新清单；两种架构各有一份，`x86_64` 沿用原来的名字，每种安装包各有一项。
+/// Windows 的更新清单；两种架构各有一份，`x86_64` 使用 `appcast-windows.xml`，每种安装包各有一项。
 pub const FEED_FILE: &str = if cfg!(all(target_os = "windows", target_arch = "aarch64")) {
     "appcast-windows-arm64.xml"
 } else {
@@ -85,7 +85,7 @@ pub(super) fn current_kind() -> Option<Kind> {
 
 /// 正在运行的已安装程序；便携版和 MSI 安装返回 `None`。
 ///
-/// Forge 原版 latest.json 只提供 NSIS 安装包（windows-x86_64-nsis），MSI 安装不能拿它静默升级，
+/// latest.json 只提供 NSIS 安装包（windows-x86_64-nsis），MSI 安装不能拿它静默升级，
 /// 按只提醒处理。
 pub fn locate() -> Option<PathBuf> {
     std::env::current_exe()
@@ -104,7 +104,7 @@ pub fn prepare(
     progress: &dyn Fn(u8),
 ) -> Result<PathBuf, String> {
     let kind = kind_at(exe).ok_or_else(|| t!("settings-updates-error-location").to_owned())?;
-    // 更新包只放在 Forge 自己的临时目录。
+    // 更新包只放在应用自己的临时目录。
     let dir = std::env::temp_dir().join("forge-update");
     prepare_in(&dir, item, key, kind, progress)
 }

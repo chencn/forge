@@ -603,8 +603,8 @@ impl App {
         self.place_minimap();
     }
 
-    /// 当前标签是终端或日志时，编辑器自己的工具窗口标题栏已经有「移至面板」按钮（与 Forge 的
-    /// `paneFrame` 一致），标签栏右端不再重复放一个按钮。
+    /// 当前标签是终端或日志时，编辑器自己的工具窗口标题栏已经有「移至面板」按钮，
+    /// 标签栏右端不再重复放一个按钮。
     fn place_terminal_return(&mut self) {
         self.layout.terminal_return = Rect::default();
     }
@@ -827,7 +827,7 @@ impl App {
             for rect in [&mut l.editor, &mut l.gutter, &mut l.text] {
                 rect.h = (rect.h - shrink).max(0.0);
             }
-            // Forge 的底部面板（.bottom-panel）在活动栏右侧整行铺开，横跨侧栏和编辑区：
+            // 底部面板在活动栏右侧整行铺开，横跨侧栏和编辑区：
             // 侧栏/文件树、右侧 Maven 面板也随之上移，和编辑区底边一起在终端上方收口。
             for rect in [&mut l.sidebar, &mut l.tree, &mut l.splitter, &mut l.maven] {
                 rect.h = (rect.h - shrink).max(0.0);

@@ -34,12 +34,12 @@ const TAB_H: f32 = 22.0;
 pub(super) const TAB_PAD_X: f32 = 10.0;
 /// 状态点的直径（逻辑像素），与编辑区标签的未保存圆点相同。
 const TAB_DOT: f32 = 6.0;
-/// 终端标签文字离左沿的距离（逻辑像素）：对齐 Forge 标签的 8px 左内边距；有状态点时再让出圆点。
+/// 终端标签文字离左沿的距离（逻辑像素）：左内边距 8px；有状态点时再让出圆点。
 pub(super) const TAB_TEXT_X: f32 = 8.0;
 /// 状态点占的水平位置（直径 6 + 左侧 10 + 与文字间隔 4）。
 pub(super) fn tab_text_x(tab: &TermTab) -> f32 {
     if tab.run.is_some() {
-        // Forge `.run-session-tab`：左 8 + 13 图标 + 6 间隔；运行/失败时再多一颗 7px 状态点和 6 间隔。
+        // 运行会话页签：左 8 + 13 图标 + 6 间隔；运行/失败时再多一颗 7px 状态点和 6 间隔。
         if run_tab_has_dot(tab) {
             40.0
         } else {
@@ -91,7 +91,7 @@ pub(super) fn draw_terminal(app: &mut App, frame: &mut Frame<'_>) {
     draw_aux_drop(app, frame);
 }
 
-/// 运行工具窗口还没有任何运行输出时的空状态（与 Forge RunPane 一致：左上角标题「运行」，
+/// 运行工具窗口还没有任何运行输出时的空状态：左上角标题「运行」，
 /// 下面一行提示「选一个配置，点运行」）。普通终端标签保留在后台，切回终端时再画出来。
 fn draw_run_pane_empty(app: &mut App, frame: &mut Frame<'_>) {
     app.hits.terminal.clear();
@@ -134,7 +134,7 @@ fn draw_run_pane_empty(app: &mut App, frame: &mut Frame<'_>) {
         area,
     );
     hits.push((hide, HeaderHit::Hide));
-    // 空状态同样保留 Forge 运行窗口第二行动作条（按钮全部禁用）。
+    // 空状态同样保留运行窗口第二行动作条（按钮全部禁用）。
     let header_rect = Rect::new(area.x, area.y, area.w, 32.0);
     draw_run_toolbar(app, frame, area, header_rect, &mut hits);
     draw_run_hint(app, frame, area, area);
@@ -848,8 +848,8 @@ fn draw_sticky(
     }
 }
 
-/// 终端工具栏：横向普通终端按 Forge 的布局（标题、标签、新建/选 shell/拆分/查找、右侧移到页签和收起）；
-/// 辅助标签、竖向列表和分栏的其他栏沿用 Winc 原来的标题栏。
+/// 终端工具栏：横向普通终端显示标题、标签、新建/选 shell/拆分/查找，右侧是移到页签和收起；
+/// 辅助标签、竖向列表和分栏的其他栏使用终端标题栏。
 fn draw_header(app: &mut App, frame: &mut Frame<'_>, card: Rect) {
     let aux = app.aux_tab_shown_in_group(app.terminal.group_at);
     let vertical = !aux && app.terminal_tab_list().is_some();
@@ -861,7 +861,7 @@ fn draw_header(app: &mut App, frame: &mut Frame<'_>, card: Rect) {
     }
 }
 
-/// 按 Forge 的 `.tool-window-head` 绘制终端标题栏：左边「终端」标题和标签，`+` `⌄` 拆分 查找，
+/// 按工具窗标题栏样式绘制终端标题栏：左边「终端」标题和标签，`+` `⌄` 拆分 查找，
 /// 右边只有「作为页签显示」（移到编辑器）和收起。
 ///
 /// `in_editor` 为真时画在编辑器页签里：标题栏与底部终端面板共用，右侧第一个按钮改为
@@ -881,7 +881,7 @@ fn draw_forge_header(
     let y = card.y + (header.h - TAB_H) / 2.0;
     let overlaps_header = |rect: Rect| rect.y < header.bottom() && rect.bottom() > header.y;
 
-    // 左边留 12，和 Forge 的标题栏内边距一致；顶栏的侧栏开关压过来时让开。
+    // 左边留 12，顶栏的侧栏开关压过来时让开。
     let mut left = card.x + 12.0;
     let toggle = app.layout.sidebar_button;
     if overlaps_header(toggle) && toggle.right() > card.x {
@@ -932,7 +932,7 @@ fn draw_forge_header(
     let act_y = card.y + (header.h - act) / 2.0;
     let show_new = !run_window;
     let shell_menu = show_new && app.terminal_shell_list().len() > 1;
-    // Forge 运行窗口的标题行只有标题、运行会话页签和右侧的展开/收起按钮，
+    // 运行窗口的标题行只有标题、运行会话页签和右侧的展开/收起按钮，
     // 拆分/查找/更多等操作放在下面第二行动作条里。
     let count = if run_window {
         0.0
@@ -957,7 +957,7 @@ fn draw_forge_header(
     let disabled_ink = secondary.alpha(secondary.a * 0.4);
 
     if show_new {
-        // 新建标签 `+`（Forge `TerminalTabs` 的 lucide `Plus` 14）。
+        // 新建标签 `+`（lucide `Plus` 14）。
         let new = Rect::new(bx, act_y, act, act);
         let new_hover = app.pointer.hover == Hover::TerminalHeader(HeaderHit::New);
         if new_hover {
@@ -995,7 +995,7 @@ fn draw_forge_header(
     }
 
     if !run_window {
-        // 拆分终端（Forge `Columns2` 13）。
+        // 拆分终端（lucide `Columns2` 13）。
         let split = Rect::new(bx, act_y, act, act);
         let split_hover = has_tab && app.pointer.hover == Hover::TerminalHeader(HeaderHit::Split);
         if has_tab && split_hover {
@@ -1037,8 +1037,8 @@ fn draw_forge_header(
         }
     }
 
-    // 右侧第一个按钮：底部面板里是「作为页签显示」（Forge `Maximize2` 15），编辑器页签里是
-    // 「移至面板」（Forge `PanelBottom` 15）；收起是 `Minus` 15。
+    // 右侧第一个按钮：底部面板里是「作为页签显示」（lucide `Maximize2` 15），编辑器页签里是
+    // 「移至面板」（lucide `PanelBottom` 15）；收起是 `Minus` 15。
     if in_editor {
         let panel_hit = HeaderHit::Panel;
         let on = app.pointer.hover == Hover::TerminalHeader(panel_hit);
@@ -1096,7 +1096,7 @@ fn draw_forge_header(
     app.hits.terminal = hits;
 }
 
-/// Forge 运行窗口第二行的动作条：重跑、停止、分隔线、滚动到底、查找、更多。
+/// 运行窗口第二行的动作条：重跑、停止、分隔线、滚动到底、查找、更多。
 fn draw_run_toolbar(
     app: &App,
     frame: &mut Frame<'_>,
@@ -1121,7 +1121,7 @@ fn draw_run_toolbar(
     let active_run = app.terminal.tab().is_some_and(|tab| tab.run.is_some());
     let running = app.run_config_running();
     let hovered = |hit: HeaderHit| app.pointer.hover == Hover::TerminalHeader(hit);
-    // Forge `.run-pane-toolbar`：
+    // 运行窗口动作条尺寸：
     // - 普通按钮（滚动到底/查找/更多）是 `.icon-button`：基础 `--text-secondary`，悬停 `--bg-hover`
     //   加 `--text-primary`，禁用整颗 40% 不透明。
     // - 重跑是双色 expui 图标：外圈 `--text-tertiary`、箭头 `--run-icon`；禁用时箭头变 `--text-muted`
@@ -1184,7 +1184,7 @@ fn draw_run_toolbar(
         }
     };
 
-    // 滚动到底部（Forge `ScrollToEndIcon` 14）。
+    // 滚动到底部图标（14 号）。
     let scroll = Rect::new(x, y, act, act);
     let scroll_color = plain(HeaderHit::RunScrollEnd, active_run);
     draw_button(frame, scroll, HeaderHit::RunScrollEnd, active_run, &|frame, rect| {
@@ -1208,7 +1208,7 @@ fn draw_run_toolbar(
     });
 }
 
-/// Winc 原来的终端标题栏：横向模式左侧为标签，竖向模式左侧为运行配置；面板操作固定在右侧。
+/// 终端标题栏：横向模式左侧为标签，竖向模式左侧为运行配置；面板操作固定在右侧。
 fn draw_legacy_header(app: &mut App, frame: &mut Frame<'_>, card: Rect) {
     app.note_stop_button();
     let palette = std::sync::Arc::clone(&app.palette);
@@ -1621,7 +1621,7 @@ fn draw_terminal_tab(
             color,
         );
     }
-    // 标签左侧图标：运行会话用 Forge 的配置类型图标，普通终端用原来的状态圆点。
+    // 标签左侧图标：运行会话用配置类型图标，普通终端用状态圆点。
     if let Some(entry) = &tab.run {
         super::draw_run_config_icon(
             app,
@@ -1712,7 +1712,7 @@ fn tab_mix(fg: Color, bg: Color, t: f32) -> Color {
     }
 }
 
-/// Forge 风格的终端标签底：激活时是强调色 14% 的浅蓝底 + 40% 的淡蓝边框，悬停时浅灰底。
+/// 终端标签底：激活时是强调色 14% 的浅蓝底 + 40% 的淡蓝边框，悬停时浅灰底。
 fn draw_terminal_tab_fill(
     frame: &mut Frame<'_>,
     p: &Palette,

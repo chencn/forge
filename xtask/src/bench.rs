@@ -230,7 +230,7 @@ fn epoch_ms() -> f64 {
         .map_or(0.0, |d| d.as_secs_f64() * 1000.0)
 }
 
-/// 返回从 winc 的输出里取到的 `WINC <key>=<value>` 中的数值。
+/// 返回从应用的输出里取到的 `WINC <key>=<value>` 中的数值。
 fn field(output: &str, key: &str) -> Option<f64> {
     output
         .split_whitespace()
@@ -292,7 +292,7 @@ fn scroll_once(exe: &Path, file: &Path, mode: &str) -> Result<(f64, f64), String
     Ok((p50, p95))
 }
 
-/// 以滚轮测量模式打开 `file`，返回 winc 的输出（含 `WINC wheel_frames=…` 一行）。
+/// 以滚轮测量模式打开 `file`，返回应用的输出（含 `WINC wheel_frames=…` 一行）。
 ///
 /// # Errors
 ///

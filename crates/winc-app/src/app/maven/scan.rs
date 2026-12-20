@@ -1,4 +1,4 @@
-//! Maven 工程探测（移植自 Forge 的 `maven.rs`）。
+//! Maven 工程探测。
 //!
 //! 只读取工具窗口要画的树：反应堆、模块、坐标、直接依赖、pom 里声明的 profile 和已存在的
 //! 源码根；不启动 Maven 进程。所有读写都经过 `winc_backend::fs`，远端目录也能扫。
@@ -100,7 +100,7 @@ fn wrapper_invoke(reactor: &Path) -> (String, bool) {
     for name in ["mvnw.cmd", "mvnw"] {
         if fs::is_file(reactor.join(name)) {
             let invoke = if cfg!(windows) {
-                // Winc 的运行配置交给 PowerShell 执行，当前目录下的脚本必须带 `.\` 前缀。
+                // 运行配置交给 PowerShell 执行，当前目录下的脚本必须带 `.\` 前缀。
                 format!(".\\{name}")
             } else {
                 format!("./{name}")

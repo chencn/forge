@@ -83,9 +83,9 @@ pub(crate) const MIN_WIDTH: f32 = 280.0;
 pub(crate) const EDITOR_MIN_WIDTH: f32 = 360.0;
 /// 面板在下面时标签栏的高度（逻辑像素）：`TAB_HEIGHT` 上下各留 5。
 pub(crate) const HEADER: f32 = 32.0;
-/// 运行工具窗口第二行动作条的高度（Forge `.run-pane-toolbar { height: 30px }`）。
+/// 运行工具窗口第二行动作条的高度。
 pub(crate) const RUN_TOOLBAR_H: f32 = 30.0;
-/// 终端标签的高度（逻辑像素），对齐 Forge 的 22px。
+/// 终端标签的高度（逻辑像素）22px。
 pub(crate) const TAB_HEIGHT: f32 = 22.0;
 /// 网格右边和下方的留白（逻辑像素）。
 pub(crate) const PAD: f32 = 8.0;

@@ -93,12 +93,12 @@ const PROJECT_GRADIENT_LIGHT: [u32; 9] = [
 const PROJECT_GRADIENT_DARK: [u32; 9] = [
     0x664832, 0x5E4724, 0x45522F, 0x335661, 0x394773, 0x613861, 0x503D70, 0x325959, 0x365439,
 ];
-/// 晕染从工程徽章中心向右淡回底色的距离（Forge CSS `--project-gradient-x + 600px`）。
+/// 晕染从工程徽章中心向右淡回底色的距离。
 const PROJECT_GRADIENT_REACH_X: f32 = 600.0;
-/// 晕染从顶边向下淡回底色的距离（Forge CSS `300px`）。
+/// 晕染从顶边向下淡回底色的距离。
 const PROJECT_GRADIENT_REACH_Y: f32 = 300.0;
 
-/// 按 Forge 的 FNV-1a 64 规则把工程路径映射到 0..9。
+/// 用 FNV-1a 64 把工程路径映射到 0..9。
 pub(in crate::view) fn project_gradient_index(path: &str) -> usize {
     let normalized = path.replace('\\', "/");
     let normalized = normalized.trim_end_matches('/').to_lowercase();
@@ -120,7 +120,7 @@ fn blend_color(fg: Color, bg: Color, t: f32) -> Color {
     }
 }
 
-/// 工程晕染的高点 x：顶栏工程徽章中心（与 Forge `--project-gradient-x` 一致）。
+/// 工程晕染的高点 x：顶栏工程徽章中心。
 fn project_gradient_x() -> f32 {
     // 活动栏 38 + 工具栏左留白 10 + 芯片左内边距 10 + 徽章半宽 10。
     RAIL_W + 10.0 + 10.0 + 10.0
@@ -128,7 +128,7 @@ fn project_gradient_x() -> f32 {
 
 /// 当前是否应显示项目晕染，以及峰值的混色。
 ///
-/// 对齐 Forge：只有工程已打开、侧栏展开（顶栏工程徽章可见）时才有晕染；有壁纸时保留壁纸。
+/// 只有工程已打开、侧栏展开（顶栏工程徽章可见）时才有晕染；有壁纸时保留壁纸。
 fn project_gradient_peak(app: &App) -> Option<Color> {
     if !app.sidebar_open() || app.has_wallpaper() {
         return None;
@@ -147,7 +147,7 @@ fn project_gradient_peak(app: &App) -> Option<Color> {
 
 /// 把项目晕染铺到窗口左上角，再把基础卡片（侧栏、顶栏、编辑区）盖回上面。
 ///
-/// 等效 Forge 的固定背景图：横向从窗口左边底色升到工程徽章处的峰值，再向右 600px 淡回底色；
+/// 固定背景：横向从窗口左边底色升到工程徽章处的峰值，再向右 600px 淡回底色；
 /// 纵向从顶边 0 到 300px 渐隐回窗口底色。白卡片不吃这层，只有顶栏、活动栏和卡片四周的缝露出来。
 fn draw_project_gradient(app: &App, frame: &mut Frame<'_>, bases: &[(Rect, Color)]) {
     let Some(peak) = project_gradient_peak(app) else {
@@ -204,19 +204,18 @@ fn draw_project_gradient(app: &App, frame: &mut Frame<'_>, bases: &[(Rect, Color
 }
 
 /// 晕染在任意点的实际底色；用于给卡片圆角外侧补色，使圆角与渐变背景衔接。
-/// 运行配置类型图标颜色（逐条对齐 Forge `styles.css` 的 `.run-kind.is-*`）。
+/// 运行配置类型图标颜色。
 ///
-/// Forge 那边取的是 IDEA 主题 token：`--danger`（npm / Elixir / Ruby / Scala）、
-/// `--warning`（Rust / Swift / Zig）、`--success`（Spring / Julia）、`--link`（Gradle /
+/// 使用几组语义色：红（npm / Elixir / Ruby / Scala）、
+/// 黄（Rust / Swift / Zig）、绿（Spring / Julia）、蓝（Gradle /
 /// Python / Lua）、青（Go / Wails / Dart / Deno）、紫（.NET / Clojure / PHP）、
-/// `--text-tertiary`（Java / Haskell）、`--text-secondary`（C++ / Haskell 之外的灰度）、
-/// `--text-muted`（命令行），Maven 单独用 `--maven-primary` 那档蓝。
+/// 灰（Java / Haskell）、次灰（C++）、弱灰（命令行），Maven 单独用品牌蓝。
 pub(crate) fn run_icon_color(app: &App, kind: crate::app::terminal::run::RunIconKind) -> cpui_render::Color {
     use crate::app::terminal::run::RunIconKind;
     use cpui_render::Color;
     let p = &app.palette;
     match kind {
-        // --danger / --warning：取 Forge 的 ideaTokens 值，两套主题各一档。
+        // 红色系，两套主题各一档。
         RunIconKind::Npm | RunIconKind::Elixir | RunIconKind::Ruby | RunIconKind::Scala => {
             Color::hex(if p.dark { 0xF57E84 } else { 0xC54E58 })
         }
@@ -246,7 +245,7 @@ pub(crate) fn run_icon_color(app: &App, kind: crate::app::terminal::run::RunIcon
     }
 }
 
-/// 绘制 Forge 风格的运行配置类型图标（24 种类型：Spring 叶、npm 包、Java 咖啡、Maven M 等）。
+/// 绘制运行配置类型图标（24 种类型：Spring 叶、npm 包、Java 咖啡、Maven M 等）。
 pub(crate) fn draw_run_icon(
     app: &App,
     frame: &mut Frame<'_>,
@@ -259,32 +258,32 @@ pub(crate) fn draw_run_icon(
     icons::forge::run_kind(frame, center, size, kind, color, clip);
 }
 
-/// Forge `styles.css` 里 `.icon-button` 的基础文字色 `--text-secondary`（ideaTokens 两套主题值）。
+/// 图标按钮的基础文字色，两套主题各一档。
 pub(crate) fn forge_secondary(p: &Palette) -> Color {
     Color::hex(if p.dark { 0x9FA2A8 } else { 0x5F6269 })
 }
 
-/// Forge `--text-tertiary`（重跑图标的灰色外圈，深浅同一档）。
+/// 重跑图标的灰色外圈，深浅同一档。
 pub(crate) fn forge_tertiary(_p: &Palette) -> Color {
     Color::hex(0x73767C)
 }
 
-/// Forge `--text-muted`（重跑/停止按钮禁用时的底色，ideaTokens 两套主题值）。
+/// 重跑/停止按钮禁用时的底色，两套主题各一档。
 pub(crate) fn forge_muted(p: &Palette) -> Color {
     Color::hex(if p.dark { 0x8C8F95 } else { 0x6C707E })
 }
 
-/// Forge `--run-icon` / `--run-solid` 的绿色（浅色 #369650，深色 #338555）。
+/// 运行按钮的绿色（浅色 #369650，深色 #338555）。
 pub(crate) fn forge_run_color(p: &Palette) -> Color {
     Color::hex(if p.dark { 0x338555 } else { 0x369650 })
 }
 
-/// Forge `--stop-solid` 的红色（浅色 #e55765，深色 #c54e58）。
+/// 停止按钮的红色（浅色 #e55765，深色 #c54e58）。
 pub(crate) fn forge_stop_color(p: &Palette) -> Color {
     Color::hex(if p.dark { 0xC54E58 } else { 0xE55765 })
 }
 
-/// Forge 运行会话状态点（`--run-badge-running` / `--run-badge-error`）的颜色。
+/// 运行会话状态点的颜色。
 pub(crate) fn forge_run_dot(p: &Palette, failed: bool) -> Color {
     if failed {
         Color::hex(if p.dark { 0xDB5C5C } else { 0xE55765 })
@@ -293,8 +292,8 @@ pub(crate) fn forge_run_dot(p: &Palette, failed: bool) -> Color {
     }
 }
 
-/// 绘制运行配置图标：Forge `RunConfigIcon` 对 Java 配置优先用主类源文件（`.java`）的 Java
-/// 类型图标，其它类型仍按 `RunKindIcon` 绘制。
+/// 绘制运行配置图标：Java 配置优先用主类源文件（`.java`）的 Java 类型图标，
+/// 其它类型按运行类型绘制。
 pub(crate) fn draw_run_config_icon(
     app: &App,
     frame: &mut Frame<'_>,

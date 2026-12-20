@@ -199,9 +199,39 @@ jobs:
       signing: ${{ inputs.windows_signing || 'auto' }}
     secrets: inherit
 
+  macos-arm64:
+    name: macOS arm64
+    needs: [prepare, remote-servers, windows-servers]
+    permissions:
+      contents: read
+    uses: ./.github/workflows/release-macos.yml
+    with:
+      source-sha: ${{ needs.prepare.outputs.source-sha }}
+      arch: arm64
+      runner: >-
+        ${{ (inputs.macos_runner == 'avrea'
+        || (inputs.macos_runner != 'github' && vars.RELEASE_MACOS_RUNNER == 'avrea'))
+        && 'avrea-macos-26-8-vcpu' || 'macos-26' }}
+    secrets: inherit
+
+  macos-x64:
+    name: macOS x64
+    needs: [prepare, remote-servers, windows-servers]
+    permissions:
+      contents: read
+    uses: ./.github/workflows/release-macos.yml
+    with:
+      source-sha: ${{ needs.prepare.outputs.source-sha }}
+      arch: x64
+      runner: >-
+        ${{ (inputs.macos_runner == 'avrea'
+        || (inputs.macos_runner != 'github' && vars.RELEASE_MACOS_RUNNER == 'avrea'))
+        && 'avrea-macos-26-8-vcpu' || 'macos-26' }}
+    secrets: inherit
+
   publish:
     name: Assemble draft release
-    needs: [prepare, server-assets, windows-x64]
+    needs: [prepare, server-assets, windows-x64, macos-arm64, macos-x64]
     if: needs.prepare.outputs.release-tag != ''
     runs-on: ubuntu-24.04
     permissions:
@@ -225,12 +255,18 @@ jobs:
           pattern: release-assets-*
           path: release-assets
           merge-multiple: true
-      # One writer creates the draft, SHA256SUMS and published release only after all six targets
-      # pass verification. Deploying the release to winc.si remains a human step.
+      - name: Download macOS update metadata
+        uses: actions/download-artifact@v8
+        with:
+          pattern: release-metadata-*
+          path: release-metadata
+          merge-multiple: true
+      # One writer creates the draft, SHA256SUMS and published release only after all targets
+      # pass verification.
       - name: Upload release assets
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           GH_REPO: ${{ github.repository }}
           RELEASE_TAG: ${{ needs.prepare.outputs.release-tag }}
           SOURCE_SHA: ${{ needs.prepare.outputs.source-sha }}
-        run: node release/common/publish.mjs --tag "$RELEASE_TAG" --sha "$SOURCE_SHA" --dir release-assets
+        run: node release/common/publish.mjs --tag "$RELEASE_TAG" --sha "$SOURCE_SHA" --dir release-assets --metadata-dir release-metadata

@@ -36,7 +36,7 @@ const HELLO_WAIT: &str = "winc-open 5\n";
 /// 安装器要求退出的消息（第 6 版）的第一行，下一行是令牌（没有时为空行）。
 const HELLO_QUIT: &str = "winc-open 6\n";
 
-/// 把内容交给另一个 winc 的结果。
+/// 把内容交给另一个应用实例的结果。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Handoff {
     /// 对方已收下。
@@ -120,7 +120,7 @@ impl LaunchTokens {
         LaunchTokens::default()
     }
 
-    /// 交给正在运行的 winc 的令牌，优先取 Wayland 的。
+    /// 交给正在运行的应用实例的令牌，优先取 Wayland 的。
     pub fn forwarded(&self) -> Option<&str> {
         self.wayland.as_deref().or(self.x11.as_deref())
     }

@@ -1,4 +1,4 @@
-//! 左侧活动栏（Forge 风格）：竖排图标按钮，切换文件、提交、终端、运行和 Git 日志。
+//! 左侧活动栏：竖排图标按钮，切换文件、提交、终端、运行和 Git 日志。
 
 use super::*;
 use winc_i18n::t;
@@ -58,7 +58,7 @@ impl App {
                     && !self.run.pane_open)
                     || self.editor_terminal_tab().is_some()
             }
-            // 与 Forge places 一致：底栏停靠或移进编辑区成为页签都算激活，点击页签时切到它。
+            // 底栏停靠或移进编辑区成为页签都算激活，点击页签时切到它。
             RailButton::Run => self.run_pane_shown() || self.run_pane_tab_document().is_some(),
             RailButton::GitLog => self.git_panel_shown() || self.editor_log_tab().is_some(),
         }
@@ -128,7 +128,7 @@ impl App {
                 }
             }
             RailButton::Terminal => {
-                // 终端已移进编辑区页签：点击活动栏只切回该页签（对齐 Forge tabbed 分支）。
+                // 终端已移进编辑区页签：点击活动栏只切回该页签。
                 if self.focus_editor_terminal_tab() {
                     return;
                 }
@@ -151,7 +151,7 @@ impl App {
             }
             RailButton::GitLog => {
                 // 面板里的日志已经显示着时再点活动栏按钮就收起面板（和终端/运行按钮一致）；
-                // 日志在编辑区页签里时切到该页签，不关闭日志（对齐 Forge tabbed 分支）。
+                // 日志在编辑区页签里时切到该页签，不关闭日志。
                 if self.git.panel.docked && self.git.panel.open && !self.git.panel.docs.is_empty() {
                     self.hide_git_panel();
                 } else if !self.focus_editor_log_tab() {

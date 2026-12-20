@@ -1,4 +1,4 @@
-//! Maven 右侧工具窗口（对照 Forge `MavenPane.tsx` 与 `styles.css` 的 Maven 样式）。
+//! Maven 右侧工具窗口。
 //!
 //! 标题栏、工具栏、自定义目标表单、Profiles、反应堆/模块树、Source Roots、
 //! Lifecycle、Dependencies。所有可点击区域写入 `app.hits.maven`，点击后变成
@@ -14,11 +14,11 @@ use crate::theme::RADIUS_ISLAND;
 
 use super::{center, label, mono_label};
 
-/// Forge `.maven-row { min-height: 28px; }`。
+/// Maven 树一行的高度。
 const ROW_H: f32 = 28.0;
-/// Forge `.maven-tree { gap: 2px; }` 只在顶层分组之间留 2px。
+/// 只在顶层分组之间留 2px。
 const TREE_GAP: f32 = 2.0;
-/// Forge `.maven-children { margin-left: 16px; border-left: 1px; padding-left: 4px; }`，共 21。
+/// 子层级缩进：左边距 16px + 1px 引导线 + 内边距 4px，共 21。
 const CHILD_INDENT: f32 = 21.0;
 
 /// 绘制 Maven 工具窗口；面板未打开或没有扫描结果/错误时不画。
@@ -264,13 +264,13 @@ fn draw_toolbar(
     y: &mut f32,
     _project: &MavenProject,
 ) {
-    // Forge `.maven-toolbar`：高 32、左右内边距 8、图标间距 4、底部分隔线。
+    // 工具栏：高 32、左右内边距 8、图标间距 4、底部分隔线。
     let row = Rect::new(area.x, *y, area.w, 32.0);
     let mut x = area.x + 8.0;
     let icon_y = row.y + 4.0;
     let running = app.maven_running();
 
-    // 运行 / 停止：Forge 是描边的 Play（成功绿）与 Square（警告色），不是实心三角。
+    // 运行 / 停止使用描边的 Play（成功绿）与 Square（警告色）。
     let play = Rect::new(x, icon_y, 24.0, 24.0);
     if hovered(app, play) {
         frame.rect_clipped(play, 6.0, maven_accent(app), area);
@@ -290,8 +290,8 @@ fn draw_toolbar(
     if goal_hover {
         frame.rect_clipped(goal, 6.0, maven_accent(app), area);
     }
-    // Forge `.maven-pane .icon-button.is-inline`：常态 maven-subtle，仅 hover 变 maven-fg，
-    // 表单展开不是 `.is-on`；禁用时整枚图标降到 50% 不透明度。
+    // 图标按钮常态使用弱色，悬停时改用前景色；表单展开不是选中状态；
+    // 禁用时整枚图标降到 50% 不透明度。
     let goal_base = if goal_hover { maven_fg(app) } else { maven_subtle(app) };
     let goal_color = if goal_enabled {
         goal_base
@@ -335,7 +335,7 @@ fn draw_toolbar(
 }
 
 fn draw_goal_form(app: &mut App, frame: &mut Frame<'_>, area: Rect, y: &mut f32) {
-    // Forge `.maven-goal-form`：padding 6px 8px，输入框 28，文字按钮 24。
+    // 表单：上下内边距 6、左右 8，输入框高 28，文字按钮高 24。
     let row = Rect::new(area.x, *y, area.w, 40.0);
     let run_text = t!("maven-run");
     let run_font = Font::ui(app.fonts.ui);
@@ -384,7 +384,7 @@ fn draw_goal_form(app: &mut App, frame: &mut Frame<'_>, area: Rect, y: &mut f32)
 }
 
 fn draw_banner(app: &mut App, frame: &mut Frame<'_>, area: Rect, y: f32, text: &str, error: bool) -> f32 {
-    // Forge `.maven-banner`：min-height 36，padding 6px 12px，底部分隔线。
+    // 提示条：最小高度 36，内边距上下 6、左右 12，底部分隔线。
     let row = Rect::new(area.x, y, area.w, 36.0);
     let bg = if app.palette.dark {
         if error { Color::hex(0x2E2022) } else { Color::hex(0x322B1D) }
@@ -403,7 +403,7 @@ fn draw_banner(app: &mut App, frame: &mut Frame<'_>, area: Rect, y: f32, text: &
 }
 
 fn draw_input_box(app: &App, frame: &mut Frame<'_>, rect: Rect, clip: Rect, focused: bool) {
-    // Forge `.maven-pane .text-input`：边框 control-border，圆角 4；聚焦时边框略深。
+    // 输入框：边框使用控件边框色，圆角 4；聚焦时边框略深。
     let border = if focused {
         if app.palette.dark {
             Color::hex(0x5E6167)
@@ -433,7 +433,7 @@ fn draw_tree(
     let row_x = clip.x + 8.0;
     let row_w = (clip.w - 16.0).max(0.0);
 
-    // Profiles 分组：只有存在 profile 时才显示（与 Forge 一致）。
+    // Profiles 分组：只有存在 profile 时才显示。
     let profile_ids = app.maven.profile_ids();
     if !profile_ids.is_empty() {
         let expanded_profiles = app.maven.is_expanded("profiles");
@@ -514,12 +514,12 @@ fn draw_tree(
         *cursor += TREE_GAP;
     }
 
-    // 反应堆根：Forge 的 `project` 分支本身就是根模块行，不再额外画一行标题。
+    // 反应堆根本身就是根模块行，不再额外画一行标题。
     draw_module(app, frame, area, clip, cursor, root, row_x, row_w, 0.0, None, true);
 }
 
 fn draw_guide(frame: &mut Frame<'_>, clip: Rect, x: f32, top: f32, bottom: f32, app: &App) {
-    // Forge `.maven-children` 左侧的 1px 引导线（`color-mix(maven-border 60%, transparent)`）。
+    // 子层级左侧的 1px 引导线，使用边框色与背景色按 60% 混合。
     let top = top.max(clip.y);
     let bottom = bottom.min(clip.bottom());
     if bottom > top {
@@ -547,9 +547,9 @@ fn draw_branch_row(
     title: &str,
 ) {
     let row = Rect::new(row.x + indent, row.y, (row.w - indent).max(0.0), row.h);
-    // Row 的竖线/图标都相对实际行矩形；Forge 的 Branch 行本身没有 hover 底色。
+    // 竖线和图标都相对实际行矩形；分支行本身没有悬停底色。
     let chevron = Rect::new(row.x, row.y, 24.0, row.h);
-    // Forge `MavenPane.tsx` 的分支展开箭头是 lucide `ChevronDown` / `ChevronRight` size 12。
+    // 分支展开箭头使用 12 号 lucide `ChevronDown` / `ChevronRight`。
     if expanded {
         icons::forge::chevron_down(frame, center(chevron), 12.0, maven_chevron(app), clip);
     } else {
@@ -613,8 +613,7 @@ fn draw_module(
         }
         let icon_rect = Rect::new(chevron.right(), row.y, 24.0, ROW_H);
         if is_root {
-            // Forge `MavenPane.tsx` 的 reactor 行是 `<MavenIcon size={14}/>`，外面套 `.maven-icon`
-            // （`--maven-primary` 蓝）。
+            // 反应堆行的图标使用 14 号 Maven 品牌字形，颜色为主色蓝。
             icons::forge::maven_size(frame, center(icon_rect), 14.0, maven_primary(app), clip);
         } else {
             icons::forge::package(frame, center(icon_rect), 14.0, maven_primary(app), clip);
@@ -648,7 +647,7 @@ fn draw_module(
     let branch_indent = indent + CHILD_INDENT;
     let sub_indent = branch_indent + CHILD_INDENT;
 
-    // Source Roots 分支（没有源码根时不显示，与 Forge 一致）。
+    // Source Roots 分支：没有源码根时不显示。
     if !module.source_roots.is_empty() {
         let sources_id = format!("module:{}:sources", module.relative_path);
         draw_branch(

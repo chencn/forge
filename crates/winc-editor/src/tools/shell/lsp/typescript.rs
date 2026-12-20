@@ -105,7 +105,7 @@ fn is_native(tsc: &Path) -> bool {
 /// 查找根目录为 `root` 的项目可用的 TypeScript 7 原生服务器程序。
 ///
 /// 先取项目安装的 TypeScript（与 typescript-language-server 查找的是同一个）旁的
-/// `node_modules/.bin/tsc`，再在 `PATH` 中查找。只接受确认属于 TypeScript 7 的程序：旧版本的
+/// `node_modules/.bin/tsc`，再在 `PATH` 中查找。只接受确认属于 TypeScript 7 的程序：不满足该版本的
 /// `tsc` 不能作为服务器运行。会访问磁盘，应在后台线程调用。
 pub(super) fn native_program(shell: &Shell, root: &Path) -> Option<PathBuf> {
     let project = project_lib(root)

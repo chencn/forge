@@ -1,4 +1,4 @@
-//! 从项目文件识别常用运行配置（对齐 Forge `src-tauri/src/run/detect.rs` 的识别规则）。
+//! 从项目文件识别常用运行配置。
 //!
 //! 只读取项目文件，不执行任何程序；项目可以在本机，也可以在远端主机上（经 `winc_backend::fs`）。
 //! 结果只作为建议，运行前仍由用户确认。来自仓库文件的名字都先过白名单再拼进命令行。
@@ -111,7 +111,7 @@ pub(super) fn is_marker(root: &Path, path: &Path) -> bool {
     named || extension.is_some_and(|extension| MARKER_EXTENSIONS.contains(&extension))
 }
 
-/// 运行类型的内部枚举（与 Forge 一致，用于排序后丢弃）。
+/// 运行类型的内部枚举，用于排序后丢弃。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Kind {
     Spring,
@@ -206,7 +206,7 @@ fn capture(text: &str, pattern: &str) -> Option<String> {
 
 /// `parent` 那个对象一开头的 `{`。
 ///
-/// 与 Forge `object_open` 同一套规则：模式固定、键名从捕获里比对，不把父名拼进 pattern。
+/// 模式固定、键名从捕获里比对，不把父名拼进 pattern。
 fn object_open(text: &str, parent: &str) -> Option<usize> {
     let pattern = regex(r#""([^"]*)"\s*:\s*\{"#)?;
     for cap in pattern.captures_iter(text) {
@@ -221,7 +221,7 @@ fn object_open(text: &str, parent: &str) -> Option<usize> {
 ///
 /// JSON 解析完次序就没了（[`crate::json::Json`] 的对象是 `BTreeMap`，迭代出来是字典序），
 /// 所以文本再走一遍：串里的花括号与转义都要跳过，不然一个脚本正文里带了 `{` 就把后面整份
-/// 文件的层数带歪。扫描规则与 Forge `object_key_lines` 一致。
+/// 文件的层数带歪。
 fn object_keys_in_order(text: &str, parent: &str) -> Vec<String> {
     let Some(open) = object_open(text, parent) else {
         return Vec::new();
@@ -806,7 +806,7 @@ impl Detector {
             return;
         };
         // 脚本键按它在 `package.json` 里书写的次序排：`Json` 的对象底下是 `BTreeMap`，直接迭代
-        // `scripts` 出来的是字典序，和文件里写的对不上（与 Forge `npm()` 的处理一致）。
+        // `scripts` 出来的是字典序，和文件里写的对不上。
         let mut keys: Vec<String> = Vec::new();
         for name in object_keys_in_order(&text, "scripts") {
             // 成员资格以解析出来的 `scripts` 为准；重复的键（JSON 允许）只留头一次。

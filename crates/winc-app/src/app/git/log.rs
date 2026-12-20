@@ -1456,7 +1456,7 @@ impl App {
         let Some(root) = self.log_root(log) else {
             return;
         };
-        // 比较两个版本时左侧为旧版本、右侧为新版本；否则左侧为第一个父提交（根提交没有父提交）。
+        // 比较两个提交时左侧为较早一侧、右侧为较晚一侧；否则左侧为第一个父提交（根提交没有父提交）。
         let Some(source) = self.log_document(log).and_then(|d| {
             let view = d.log.as_deref()?;
             if let Some(compare) = &view.compare {

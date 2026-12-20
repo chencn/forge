@@ -58,6 +58,8 @@ jobs:
       - name: Configure build
         env:
           WINC_UPDATE_PRIVATE_KEY: ${{ secrets.WINC_UPDATE_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_PASSWORD }}
         run: |
           node release/common/config.mjs --output "$RUNNER_TEMP/build-config.json"
       # The packages do not carry the remote servers. The build records their sizes and SHA-256
@@ -107,17 +109,38 @@ jobs:
       - name: Sign the update feed
         env:
           WINC_UPDATE_PRIVATE_KEY: ${{ secrets.WINC_UPDATE_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_PASSWORD }}
         run: bash release/macos/package.sh appcast "$TARGET"
+      - name: Create versioned app archive
+        run: bash release/macos/package.sh tauri "$TARGET"
       - name: Verify DMG
         run: bash release/macos/package.sh verify "$TARGET"
       - name: Stage release assets
         run: |
           node release/common/collect-assets.mjs --platform "macos-$ARCH" \
             --bundle "target/$TARGET/release/bundle" --out "$RUNNER_TEMP/release-assets"
+      - name: Generate macOS update manifest entries
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_PASSWORD }}
+        run: |
+          version="$(node release/common/version.mjs)"
+          node release/common/latest-entry.mjs \
+            --arch "$ARCH" \
+            --file "target/$TARGET/release/bundle/updates/Forge-${version}-macos-${ARCH}.app.tar.gz" \
+            --output "$RUNNER_TEMP/release-metadata/latest-darwin-${ARCH}.json"
       - uses: actions/upload-artifact@v7
         with:
           name: release-assets-macos-${{ inputs.arch }}
           path: ${{ runner.temp }}/release-assets
+          compression-level: 0
+          if-no-files-found: error
+          overwrite: true
+      - uses: actions/upload-artifact@v7
+        with:
+          name: release-metadata-macos-${{ inputs.arch }}
+          path: ${{ runner.temp }}/release-metadata
           compression-level: 0
           if-no-files-found: error
           overwrite: true

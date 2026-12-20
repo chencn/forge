@@ -388,7 +388,7 @@ fn draw_tabs(app: &mut App, frame: &mut Frame<'_>) {
                 icons::git(frame, c, 1.0, p.accent, clip);
                 icon.0 + icons::FILE_WIDTH + 7.0
             } else if ghost.run_pane {
-                // Forge `PANE_ICON.run`：lucide `Play` 13
+                // 运行页签图标：lucide `Play` 13
                 icons::forge::play_outline(
                     frame,
                     (icon.0 + icons::FILE_WIDTH / 2.0, icon.1),
@@ -706,7 +706,7 @@ fn draw_tab(
         icons::git(frame, c, 1.0, p.accent, view);
         icon.0 + icons::FILE_WIDTH + 7.0
     } else if doc.run_pane {
-        // Forge `PANE_ICON.run`：lucide `Play` 13，颜色同 `.entry-icon`
+        // 运行页签图标：lucide `Play` 13，颜色同普通条目图标
         icons::forge::play_outline(
             frame,
             (icon.0 + icons::FILE_WIDTH / 2.0, icon.1),

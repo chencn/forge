@@ -1,9 +1,9 @@
-// Forge 的更新地址和更新模式：在 GitHub Release 里发布 Tauri 格式的
-// latest.json，安装包用 minisign（Ed25519 + Blake2b-512 预哈希）签名，公钥在 tauri.conf.json。
-// 里钉死的那把（见 crates/winc-app/src/updates.rs 的 FORGE_PUBLIC_KEY）。
+// 更新地址和更新模式：在 GitHub Release 里发布 latest.json，
+// 安装包用 minisign（Ed25519 + Blake2b-512 预哈希）签名，公钥固定在更新配置里
+// （见 crates/winc-app/src/updates.rs 的 FORGE_PUBLIC_KEY）。
 //
-// 私钥读自 TAURI_SIGNING_PRIVATE_KEY（forge.key 文件的全部内容，或指向它的路径），有密码时读
-// TAURI_SIGNING_PRIVATE_KEY_PASSWORD。用法：
+// 私钥从签名私钥环境变量读取（forge.key 文件的全部内容或指向它的路径），
+// 有密码时从签名密码环境变量读取。用法：
 //   node release/common/forge-latest.mjs --installer <Forge_x.y.z_x64-setup.exe> --output <latest.json>
 // 可选 --version、--tag、--repository、--asset-name；默认取 VERSION 文件、v<version>、chencn/forge。
 import { createHash, createPrivateKey, createPublicKey, sign, scryptSync, verify } from "node:crypto";
@@ -22,9 +22,9 @@ const SALT_BYTES = 32;
 const SCRYPT_OPS_OFFSET = 38;
 const SCRYPT_MEM_OFFSET = 46;
 
-// Forge 原版 tauri.conf.json 里钉死的更新公钥（与 crates/winc-app/src/updates.rs 的
+// 更新配置里固定的更新公钥（与 crates/winc-app/src/updates.rs 的
 // FORGE_PUBLIC_KEY / FORGE_KEY_ID 完全一致）。签名前必须核对，防止生产环境误用别的私钥
-// （例如 Winc 的私钥或测试密钥）签出没人能通过验签的 latest.json。
+// 签出没人能通过验签的 latest.json。
 const FORGE_KEY_ID = Buffer.from("a000a25817f308a4", "hex");
 const FORGE_PUBLIC_KEY_RAW = Buffer.from(
   "f22b5c15ee77ce5661942434b27aea7990747af36624449e236053cbcc115bd8",
@@ -57,7 +57,7 @@ function rawScryptParams(memlimit, opslimit) {
   return { N: 2 ** nLog2, r, p };
 }
 
-/// 解析 Tauri 私钥（base64 的 minisign secret key box），返回 Ed25519 私钥和 8 字节 key id。
+/// 解析更新私钥（base64 的 minisign secret key box），返回 Ed25519 私钥和 8 字节 key id。
 export function loadSecretKey(env = process.env) {
   const raw = (env.TAURI_SIGNING_PRIVATE_KEY ?? "").trim();
   if (!raw) throw new Error("TAURI_SIGNING_PRIVATE_KEY is not set");
@@ -153,7 +153,7 @@ export function loadSecretKey(env = process.env) {
   return { keynum: resolvedKeynum, privateKey };
 }
 
-/// 按 Tauri CLI 的格式签文件，返回 latest.json 的 signature 字段：整份 minisign 签名文本的 base64。
+/// 按更新清单要求的格式签文件，返回 latest.json 的 signature 字段：整份 minisign 签名文本的 base64。
 export function signUpdateFile(bytes, fileLabel, version, { keynum, privateKey }) {
   const prehash = createHash("blake2b512").update(bytes).digest();
   const signature = sign(null, prehash, privateKey);

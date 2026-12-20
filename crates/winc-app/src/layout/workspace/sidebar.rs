@@ -50,7 +50,7 @@ pub const TREE_NAME_MIN: f32 = 48.0;
 /// 放不下时从右向左收起：留下的按钮仍然显示，收起的按钮移入「⋯」菜单。返回留下的按钮（从左到右）
 /// 和「⋯」按钮的位置，全部放得下时后者为 `None`。`name_right` 是项目名和箭头的右边界，
 /// 工具栏不会越过该边界。
-/// 文件树工具栏按钮的边长与间距（Forge `.actionButton` 20×20，间距 2，右内边距 6）。
+/// 文件树工具栏按钮的边长与间距：20×20，间距 2，右内边距 6。
 const TREE_TOOL: f32 = 20.0;
 const TREE_TOOL_GAP: f32 = 2.0;
 const TREE_TOOL_RIGHT: f32 = 6.0;
@@ -114,7 +114,7 @@ pub fn folding_tools(
     (tools, more)
 }
 
-/// 文件树工具栏的一格按钮，与 Forge `.actionButton` 同尺寸，在头部内垂直居中。
+/// 文件树工具栏的一格按钮：20×20，在头部内垂直居中。
 fn tree_tool_button(bar: Rect, right: f32, i: usize, count: usize) -> Rect {
     let step = TREE_TOOL + TREE_TOOL_GAP;
     let x = right - (count - i) as f32 * step + TREE_TOOL_GAP;

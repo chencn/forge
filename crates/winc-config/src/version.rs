@@ -1,11 +1,11 @@
-//! 更新版本的比较：按 `SemVer` 的预发布优先级规则排序，并兼容原有的纯数字分段版本。
+//! 版本号比较：按 `SemVer` 的预发布优先级规则排序，并支持纯数字分段版本。
 
 use std::cmp::Ordering;
 
 /// 比较两个版本号字符串，返回 `a` 相对 `b` 的先后。
 ///
 /// 按 `SemVer` 的规则：先比较核心版本，正式版大于同一核心版本的预发布，忽略构建元数据；
-/// 两段和四段的旧版数字版本仍按数字比较，缺少的核心字段补零。
+/// 两段和四段数字版本按数字比较，缺少的核心字段补零。
 pub fn compare_versions(a: &str, b: &str) -> Ordering {
     fn parse(value: &str) -> (Vec<u64>, Option<&str>) {
         let value = value.split('+').next().unwrap_or(value);

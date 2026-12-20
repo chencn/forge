@@ -1,8 +1,8 @@
 //! Maven 右侧工具窗口：状态、扫描调度、点击动作，以及与运行配置/终端会话的衔接。
 //!
-//! 功能对齐 Forge 的 `MavenTool` + `MavenPane`：工具栏（运行/停止、执行自定义目标、
-//! 折叠全部、跳过测试）、Profiles 勾选与新增、反应堆/模块树、Source Roots、生命周期
-//! phase、直接依赖、双击打开 POM。入口图标位于底部状态栏「最近提示」右侧。
+//! 包含工具栏（运行/停止、执行自定义目标、折叠全部、跳过测试）、Profiles 勾选与新增、
+//! 反应堆/模块树、Source Roots、生命周期 phase、直接依赖、双击打开 POM。
+//! 入口图标位于底部状态栏「最近提示」右侧。
 
 mod scan;
 
@@ -21,12 +21,12 @@ use crate::field::TextField;
 
 pub use scan::{MavenModule, MavenProject, scan};
 
-/// 右侧工具窗口默认宽度（Forge `rightSidebarWidth` 初始 320）。
+/// 右侧工具窗口默认宽度。
 pub const MAVEN_DEFAULT_WIDTH: f32 = 320.0;
-/// 右侧工具窗口最小宽度（Forge `Math.max(180, ...)`）。
+/// 右侧工具窗口最小宽度。
 pub const MAVEN_MIN_WIDTH: f32 = 180.0;
 
-/// 生命周期 phase 列表（与 Forge `PHASES` 一致）。
+/// 生命周期 phase 列表。
 pub const PHASES: [&str; 9] = [
     "clean", "validate", "compile", "test", "package", "verify", "install", "site", "deploy",
 ];
@@ -62,7 +62,7 @@ pub enum MavenTarget {
     ProfileInput,
     /// 添加 profile 的加号按钮。
     ProfileAdd,
-    /// 模块行：None 表示反应堆根（与 Forge 的 `null` 一致）。
+    /// 模块行：None 表示反应堆根。
     ModuleRow(Option<String>),
     /// 生命周期 phase 行。
     PhaseRow(Option<String>, String),
@@ -88,9 +88,9 @@ pub struct MavenState {
     pub profile_field: TextField,
     /// 「更多」按钮的位置，菜单从它下沿弹出。
     pub tools_button: Rect,
-    /// 标题栏最大化（Forge has-expanded-right-panel）：工具窗占满编辑列。
+    /// 标题栏最大化：工具窗占满编辑列。
     pub maximized: bool,
-    /// 右侧工具窗口宽度（逻辑像素），Forge `rightSidebarWidth`，默认 320；拖左侧分隔条调整。
+    /// 右侧工具窗口宽度（逻辑像素），默认 320；拖左侧分隔条调整。
     pub width: f32,
     /// 这个面板启动过的 Maven 运行配置名：只停止这些会话，不碰用户的普通运行。
     pub launched: Vec<String>,
@@ -127,7 +127,7 @@ impl Default for MavenState {
 }
 
 impl MavenState {
-    /// 状态栏是否显示 Maven 入口（与 Forge `mavenIconVisible` 一致）。
+    /// 状态栏是否显示 Maven 入口。
     pub fn visible(&self) -> bool {
         self.project.is_some() || self.error.is_some()
     }
@@ -186,7 +186,7 @@ impl App {
         // 保持编辑区的最小宽度，窗口变窄时工具窗口随之收窄，而不是整块消失。
         let most = (l.editor.w - gap - 280.0).max(MAVEN_MIN_WIDTH);
         let width = self.maven.width.clamp(MAVEN_MIN_WIDTH, most);
-        // Forge `has-expanded-right-panel`：工具窗占满整个编辑列（标签栏一起让出），
+        // 最大化时工具窗占满整个编辑列（标签栏一起让出），
         // 左侧栏、顶部工具条和下方停靠的终端保持原位。
         if self.maven.maximized {
             let x = l.top_bar.x;
@@ -341,7 +341,7 @@ impl App {
         self.request_redraw();
     }
 
-    /// 标题栏最大/还原：与 Forge 展开右侧工具窗一致，编辑区整列让给工具窗。
+    /// 标题栏最大/还原：最大化时编辑区整列让给工具窗。
     pub(in crate::app) fn toggle_maven_maximized(&mut self) {
         if !self.maven.open || !self.maven.visible() {
             return;
@@ -476,7 +476,7 @@ impl App {
         if goals.is_empty() || self.maven_running() {
             return;
         }
-        // 与 Forge `runCustom` 一致：提交后表单先收起，目标不合法时用顶部提示条报错。
+        // 提交后表单先收起，目标不合法时用顶部提示条报错。
         self.maven.goal_open = false;
         if goals.iter().any(|goal| !valid_goal(goal)) {
             self.maven.notice = Some("MAVEN_INVALID_GOAL".to_string());

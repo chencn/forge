@@ -602,7 +602,7 @@ impl State {
             .and_then(Json::as_str)
             .filter(|s| !s.is_empty())
             .map(PathBuf::from);
-        // 旧版曾默认排成树，只记录选了平铺（`commitFlat`）；默认平铺后该项不再读入。
+        // 是否按树显示提交；`commitTree` 未写时按平铺处理。
         state.commit_tree = root
             .get("commitTree")
             .and_then(Json::as_bool)
@@ -702,8 +702,8 @@ impl State {
             state.sessions.push(old);
         }
 
-        // 旧状态里的终端/运行面板高度是旧版默认值或更早调小的值：按新默认高度一次性升级，
-        // 之后写入的版本字段避免再次覆盖用户手动拖动的高度。
+        // 低于当前默认值的终端/运行面板高度一次性调整为默认高度，并用版本字段记录已经调整，
+        // 之后不再覆盖用户手动拖动的高度。
         if root
             .get("bottomPanelHeightVersion")
             .and_then(Json::as_number)

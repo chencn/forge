@@ -72,7 +72,7 @@ npm run tauri:build    # 打包，安装包在 src-tauri/target/release/bundle/
 
 ## 发版与更新
 
-**发版：打 tag 即发。** 推一个 `v1.2.3` 形式的 tag，GitHub Actions（`.github/workflows/release.yml`）会在三个平台上构建并把安装包发布成 GitHub Release。版本号以 tag 为唯一事实来源，构建时 CI 直接用 tag 覆盖 `package.json`、`src-tauri/tauri.conf.json`、`src-tauri/Cargo.toml` 里的版本，发版前不需要改任何文件。tag 带减号（如 `v1.2.3-beta.1`）会标成预发布。
+**发版：打 tag 即发。** 推一个 `v1.2.3` 形式的 tag，GitHub Actions（`.github/workflows/release.yml`）会在三个平台上构建并把安装包发布成 GitHub Release。版本号以 tag 为唯一事实来源，构建时 CI 直接用 tag 覆盖 `package.json`、更新配置和 Rust 工程清单里的版本，发版前不需要改任何文件。tag 带减号（如 `v1.2.3-beta.1`）会标成预发布。
 
 | 平台 | Release 里的产物 |
 | --- | --- |
@@ -88,9 +88,9 @@ npm run tauri:build    # 打包，安装包在 src-tauri/target/release/bundle/
 - 关掉自动下载就只走手动检查，但**已经下载过还没装的更新，下次启动时会自动安装**。
 - Windows 统一自动下载 `-setup.exe` 安装包。拉起安装器时应用退出，装完由安装器重启；macOS / Linux 原地替换应用文件，装完重启应用生效。
 
-应用默认只向 GitHub Releases 请求一个地址（端点与验签公钥都钉死在 `src-tauri/tauri.conf.json` 的 `plugins.updater`）；设置中亦提供可选的更新镜像加速前缀（默认 `https://gh-proxy.com/`，默认关闭），即便走代理下载依然由客户端本地钉死的公钥执行 minisign 签名校验。
+应用默认只向 GitHub Releases 请求一个地址（端点与验签公钥都固定在更新配置的 `plugins.updater`）；设置中亦提供可选的更新镜像加速前缀（默认 `https://gh-proxy.com/`，默认关闭），即便走代理下载依然由客户端本地固定的公钥执行 minisign 签名校验。
 
-**首次配置（只做一次）。** 更新签名密钥已生成：公钥已写进 `tauri.conf.json`，私钥在 `%TEMP%\forge-updater\forge.key`（不进仓库，丢了旧版应用将无法验证任何新包，务必备份）。到 GitHub 仓库 Settings → Secrets and variables → Actions 配两条 Secret：`TAURI_SIGNING_PRIVATE_KEY` 填 `forge.key` 文件的全部内容；`TAURI_SIGNING_PRIVATE_PASSWORD` 留空（私钥未设密码）。
+**首次配置（只做一次）。** 更新签名密钥已生成：公钥已写进更新配置，私钥在 `%TEMP%\forge-updater\forge.key`（不进仓库，丢失私钥后任何新包都无法通过验签，务必备份）。到 GitHub 仓库 Settings → Secrets and variables → Actions 配两条 Secret：更新签名私钥填 `forge.key` 文件的全部内容；更新签名密码留空（私钥未设密码）。
 
 **macOS 未签名，首次打开要绕一下 Gatekeeper。** 没有 Apple 开发者证书，dmg 不做签名与公证；浏览器下载的 dmg 自带 quarantine 属性，直接双击会被系统拦下。三种绕法任选其一：右键点 Forge 选「打开」；或系统设置 → 隐私与安全性 → 点「仍要打开」；或终端执行 `xattr -cr /Applications/Forge.app`。这只是首次安装的事：应用内更新替换的文件不带 quarantine 属性，之后更新完启动不会再被拦。
 

@@ -7,14 +7,13 @@
 #      产物：dist/Forge_<VERSION>_x64-setup.exe
 #
 #   2) 同时生成线上升级用的 latest.json（使用升级地址和 minisign 公钥）：
-#        $env:TAURI_SIGNING_PRIVATE_KEY = 'D:\app\code\forge\.tmp\forge.key'
-#        $env:TAURI_SIGNING_PRIVATE_KEY_PASSWORD = ''   # 旧私钥未设密码时留空；有密码则填实际密码
+#       在 PowerShell 会话中设置更新签名私钥和密码两个环境变量后执行：
 #        pwsh release/windows/package-local.ps1
 #      产物：dist/Forge_<VERSION>_x64-setup.exe + dist/latest.json
 #
-#      TAURI_SIGNING_PRIVATE_KEY 可填 forge.key 的文件路径，也可直接贴 forge.key 内容（base64；
-#      与 GitHub Actions 里 TAURI_SIGNING_PRIVATE_KEY Secret 的格式相同）。TAURI_SIGNING_PRIVATE_KEY
-#      和 TAURI_SIGNING_PRIVATE_KEY_PASSWORD 只是当前 PowerShell 会话的环境变量，不会写入任何文件。
+#      私钥环境变量可填 forge.key 的文件路径，也可直接贴 forge.key 内容（base64；
+#      与 GitHub Actions 的签名 Secret 格式相同）。两个环境变量只在当前 PowerShell
+#      会话生效，不会写入任何文件（变量名见本脚本下方的环境变量读取处）。
 #      签名脚本 release/common/forge-latest.mjs 会先核对私钥推导出的公钥是否等于 Forge 更新公钥
 #      （crates/winc-app/src/updates.rs 的 FORGE_PUBLIC_KEY），不匹配直接报错，不会生成 latest.json。
 #      私钥文件不要放进仓库跟踪范围：仓库根目录 .tmp/ 和 .gitignore 里已屏蔽 *.key 等密钥文件。
@@ -93,7 +92,7 @@ if (-not (Test-Path $makensis)) { throw 'NSIS 3.x is required (makensis.exe not 
 & $makensis @nsisArgs "$PSScriptRoot/installer.nsi"
 if ($LASTEXITCODE -ne 0) { throw "makensis failed with $LASTEXITCODE" }
 Copy-Item $output "$bundle/nsis/$stem-setup.exe" -Force
-# 生成 Tauri 格式的 latest.json（minisign 签名，公钥与 tauri.conf.json 相同）。
+# 生成 latest.json（minisign 签名，公钥与更新配置相同）。
 if ($env:TAURI_SIGNING_PRIVATE_KEY) {
     & node "$PSScriptRoot/../common/forge-latest.mjs" --installer $output --output "$outDir/latest.json"
     if ($LASTEXITCODE -ne 0) { throw 'cannot sign latest.json' }

@@ -277,6 +277,6 @@ fn forge_latest_json_matches_original_updater() {
         "https://example.com/setup.exe",
     );
     assert!(forge_item(&bad, "").is_none());
-    // 公钥固定为 Forge 原版那一把。
+    // 公钥固定为当前发布使用的那一把。
     assert!(forge_public_key().is_some());
 }

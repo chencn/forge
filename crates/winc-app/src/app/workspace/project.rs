@@ -21,7 +21,7 @@ use crate::app::{App, NoticeKind};
 pub(crate) struct ProjectFolders {
     /// 项目文件。
     pub file: PathBuf,
-    /// 是否为本机上 Forge 的项目文件；只有这种文件会被写回。
+    /// 是否为本机上应用的项目文件；只有这种文件会被写回。
     pub native: bool,
     /// 打开的目录：项目文件中的第一个目录。
     pub root: PathBuf,

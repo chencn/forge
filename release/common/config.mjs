@@ -19,13 +19,13 @@ export function msiVersion(version) {
   return `${core}.${revision}`;
 }
 
-// Forge update endpoint: the same GitHub Releases location used by the original Forge updater.
-// The feed/package format still follows the Winc appcast pipeline pending review.
+// 更新地址与发布通道：GitHub Releases 的 latest/download。
+// 更新包的格式和签名由各平台自己的发布脚本决定。
 export const channelOf = (version) => version.includes("-") ? "beta" : "stable";
 export const channelBase = () => "https://github.com/chencn/forge/releases/latest/download";
 
-// Forge 2.x 的 Windows 更新走 Tauri 私钥签名（TAURI_SIGNING_PRIVATE_KEY，见 forge-latest.mjs）；
-// 只有仍用 Winc appcast 的平台需要 WINC_UPDATE_PRIVATE_KEY，没设置时公钥留空。
+// macOS 的 Sparkle 更新使用 Ed25519 签名，优先读取 WINC_UPDATE_PRIVATE_KEY，缺失时使用
+// TAURI_SIGNING_PRIVATE_KEY；两者都未设置时公钥留空。
 function optionalSigningKey(env = process.env) {
   try {
     return signingKey(env);

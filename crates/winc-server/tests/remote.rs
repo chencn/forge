@@ -557,7 +557,7 @@ fn the_server_is_uploaded_once_and_started_from_the_upload_directory() {
     assert_eq!(std::fs::read_dir(home.join("0af3")).unwrap().count(), 1);
     remote::disconnect(&target);
 
-    // 上传目录中的其他内容：旧版本的程序、带有其他文件的版本目录、名字不是摘要的目录和文件。
+    // 上传目录中的其他内容：非当前版本的程序、带有其他文件的版本目录、名字不是摘要的目录和文件。
     for old in ["aaaa", "bbbb", "notes"] {
         std::fs::create_dir(home.join(old)).unwrap();
         std::fs::write(home.join(old).join("winc-server"), "old").unwrap();
@@ -590,7 +590,7 @@ fn the_server_is_uploaded_once_and_started_from_the_upload_directory() {
     drop(Connection::deploy(bootstrap(&deploy), &deploy, &remote::Abort::default()).unwrap());
     assert!(std::fs::read(&installed).unwrap() == program);
     // 连接时只清理名字是摘要的目录：删除进程已不存在的临时文件，删除只有程序本身或因此变空的
-    // 旧版本目录。其余的都不动。
+    // 非当前版本目录。其余的都不动。
     let names = |dir: &Path| {
         let mut names: Vec<_> = (std::fs::read_dir(dir).unwrap())
             .map(|entry| entry.unwrap().file_name().into_string().unwrap())

@@ -972,7 +972,7 @@ fn decode_bmp(bytes: &[u8]) -> Result<Pixels, String> {
 fn decode_dib(dib: &[u8], pixels_at: Option<usize>, icon: bool) -> Result<Pixels, String> {
     let header = u32_at(dib, 0)? as usize;
     let (width, raw_height, bits, compression, colors_used) = if header == 12 {
-        // OS/2 的旧版信息头（12 字节）。
+        // OS/2 的较短信息头（12 字节）。
         let (w, h) = (u16_at(dib, 4)?, u16_at(dib, 6)?);
         (i32::from(w), i32::from(h), u16_at(dib, 10)?, 0, 0)
     } else if header >= 40 {

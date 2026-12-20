@@ -57,7 +57,7 @@ impl WindowControls {
     }
 }
 
-/// 主窗口标题栏上的窗口按钮（Forge 风格）：宽 56、高与标题栏同高、彼此紧挨。
+/// 主窗口标题栏上的窗口按钮：宽 56、高与标题栏同高、彼此紧挨。
 const MAIN_CONTROL_W: f32 = 56.0;
 /// 主窗口和设置窗口的窗口按钮尺寸与间隔：`(宽, 高, 间隔)`。
 fn control_metrics(main: bool) -> (f32, f32, f32) {
@@ -123,7 +123,7 @@ impl App {
         let main = !self.is_settings_window();
         let (cw, ch, gap) = control_metrics(main);
         let top = if main {
-            // 主窗口的窗口按钮占满标题栏高度、贴右边缘（Forge 的 56px 宽平铺按钮）。
+            // 主窗口的窗口按钮占满标题栏高度、贴右边缘（56px 宽平铺按钮）。
             window.y
         } else {
             window.y + (crate::theme::SETTINGS_HEADER - ch) / 2.0

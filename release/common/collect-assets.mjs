@@ -4,11 +4,21 @@ import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { msiVersion, version as currentVersion } from "./config.mjs";
 
-// 只发 Windows x64：本平台的发布文件 [bundle 目录, 文件名后缀, 角色]。
+// 各发布平台的文件 [bundle 目录, 文件名后缀, 角色]。
 const specifications = {
   "windows-x64": [
     ["nsis", "-setup.exe", "update"], ["msi", ".msi", "update"], ["portable", "-portable.zip", "download"],
     ["updates", "latest.json", "feed"],
+  ],
+  "macos-arm64": [
+    ["dmg", ".dmg", "update"],
+    ["updates", ".app.tar.gz", "download"],
+    ["updates", "appcast-macos-arm64.xml", "feed"],
+  ],
+  "macos-x64": [
+    ["dmg", ".dmg", "update"],
+    ["updates", ".app.tar.gz", "download"],
+    ["updates", "appcast-macos-x86_64.xml", "feed"],
   ],
 };
 export const releasePlatforms = Object.keys(specifications);

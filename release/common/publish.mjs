@@ -1,7 +1,7 @@
 // Assemble all verified targets, write SHA256SUMS, upload once into one draft release, then publish it.
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { appendFileSync, createReadStream, readdirSync, writeFileSync } from "node:fs";
+import { appendFileSync, createReadStream, existsSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 
@@ -63,6 +63,23 @@ async function assembleRelease(options) {
   return [...files, CHECKSUMS_FILE];
 }
 
+// 把各平台构建时生成的更新条目并入同一个 latest.json。
+function mergeUpdatePlatforms({ directory, metadataDirectory }) {
+  const manifestPath = join(directory, "latest.json");
+  const manifest = JSON.parse(readFileSync(manifestPath, "utf8"));
+  manifest.platforms ??= {};
+  for (const name of readdirSync(metadataDirectory).filter((file) => file.endsWith(".json")).sort()) {
+    const fragment = JSON.parse(readFileSync(join(metadataDirectory, name), "utf8"));
+    for (const [platform, entry] of Object.entries(fragment.platforms ?? {})) {
+      if (platform in manifest.platforms && JSON.stringify(manifest.platforms[platform]) !== JSON.stringify(entry)) {
+        throw new Error(`conflicting update entry for ${platform}`);
+      }
+      manifest.platforms[platform] = entry;
+    }
+  }
+  writeFileSync(manifestPath, `${JSON.stringify(manifest, null, 2)}\n`);
+}
+
 function existingDraft(releases, tag) {
   const matches = releases.filter((release) => release.tag_name === tag);
   if (matches.length > 1) throw new Error(`${tag} has multiple releases; remove the duplicate drafts before retrying`);
@@ -78,14 +95,16 @@ function releaseNotes(version) {
 | Windows · x86_64 | \`Forge_${version}_x64-setup.exe\` |
 | Windows · x86_64 · MSI | \`Forge-${version}-windows-x64.msi\` |
 | Windows · x86_64 · Portable | \`Forge-${version}-windows-x64-portable.zip\` |
+| macOS · Apple Silicon | \`Forge-${version}-macos-arm64.dmg\` |
+| macOS · Intel | \`Forge-${version}-macos-x64.dmg\` |
 
-Checksums are in \`SHA256SUMS\`. \`latest.json\` is the in-app update feed for Windows, and the \`winc-server-*\` files are the remote servers Winc downloads from the update channel for SSH hosts.
+Checksums are in \`SHA256SUMS\`. \`latest.json\` is the update manifest for Windows and existing macOS installations, the signed \`appcast-macos-*.xml\` feeds drive macOS in-app updates, and the \`winc-server-*\` files are the remote servers downloaded from the update channel for SSH hosts.
 `;
 }
 
 async function main() {
   const args = process.argv.slice(2);
-  const value = (flag) => args[args.indexOf(flag) + 1];
+  const value = (flag) => args.includes(flag) ? args[args.indexOf(flag) + 1] : undefined;
   for (const flag of ["--tag", "--sha", "--dir"]) {
     if (!args.includes(flag) || !value(flag)) throw new Error(`missing ${flag}`);
   }
@@ -94,7 +113,11 @@ async function main() {
   if (!/^[0-9a-f]{40}$/.test(sha)) throw new Error("--sha must be an immutable Git commit");
   const repository = process.env.GH_REPO;
   const directory = value("--dir");
+  const metadataDirectory = value("--metadata-dir");
   const version = workspaceVersion(process.cwd());
+  if (metadataDirectory && existsSync(metadataDirectory)) {
+    mergeUpdatePlatforms({ directory, metadataDirectory });
+  }
   const files = await assembleRelease({ version, tag, directory });
   // A dry run exercises manifest/checksum generation without a GitHub write.
   if (args.includes("--dry-run")) {

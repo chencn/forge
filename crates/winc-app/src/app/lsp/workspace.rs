@@ -229,7 +229,7 @@ impl App {
         }
     }
 
-    /// 所有已打开文档仍保持原版本时，每个文档只提交一个撤销单元。
+    /// 所有已打开文档仍保持当前内容时，每个文档只提交一个撤销单元。
     fn commit_workspace(&mut self, edit: Prepared) -> bool {
         if self.editor.all_locked()
             || !edit.open.iter().all(|job| {

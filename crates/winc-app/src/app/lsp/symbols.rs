@@ -96,7 +96,7 @@ pub(super) struct Symbols {
     source: Option<(DocumentId, u64)>,
     /// 重新查询的时间。
     due: Option<Instant>,
-    /// 当前版本或等待替换的旧版本缓存。
+    /// 当前版本或等待替换的较早版本缓存。
     cache: HashMap<DocumentId, Entry>,
 }
 

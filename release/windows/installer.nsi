@@ -622,10 +622,10 @@ LangString ForgeRunning ${LANG_TRADCHINESE} "Forge 正在執行。是否關閉 F
   retry_deleted_${RETRY}:
 !macroend
 
-; 清理 Forge 2.0.0 之前版本留下的 shell 集成、文件和配置；仅在检测到 2.0.0 之前的安装时执行。
+; 清理与当前安装布局不兼容的 shell 集成、文件和配置；仅在检测到上一套安装时执行。
 !macro RemoveLegacyForge
   StrCmp $LegacyForge "1" 0 legacy_done
-  ; 只有 1.x 安装目录里有 forge_shell_cmd.dll；让 1.x 主程序交还它接管的文件关联。
+  ; 只有安装目录里有 forge_shell_cmd.dll 时，才需要让该程序交还它接管的文件关联。
   IfFileExists "$INSTDIR\forge_shell_cmd.dll" 0 legacy_no_clean
     nsExec::Exec '"$INSTDIR\forge.exe" --uninstall-clean'
     Pop $0
@@ -820,7 +820,7 @@ Function .onInit
   !insertmacro UnselectSection ${SEC_FILE_TYPES}
   file_types_done:
 
-  ; 识别 Forge 2.0.0 以下的安装：卸载登记版本不以 2. 开头，或缺 config.json 但存在 1.x 的标志文件。
+  ; 判断是否需要执行兼容清理：卸载登记版本不以 2. 开头，或缺 config.json 但存在上一套布局的标志文件。
   ReadRegStr $R0 HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\Forge" "DisplayVersion"
   StrCmp $R0 "" legacy_from_files
   StrCpy $R1 $R0 2
@@ -848,7 +848,7 @@ Section "Uninstall"
   !insertmacro DeleteRetrying "winc-watch"
   Delete "$INSTDIR\winc.ico"
   Delete "$INSTDIR\winc-installation"
-  ; 清理可能残留的 Forge 1.x 组件。
+  ; 清理不属于当前安装布局的组件。
   Delete "$INSTDIR\forge-browser-mcp.exe"
   Delete "$INSTDIR\forge_shell_cmd.dll"
   RMDir /r "$INSTDIR\appx-tools"

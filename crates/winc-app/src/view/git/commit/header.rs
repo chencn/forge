@@ -16,7 +16,7 @@ pub(super) fn draw_header(
 ) {
     let header = parts.header;
     let p = &*app.palette;
-    // 左上角是 Forge 的两个页签「提交」「贮藏」。
+    // 左上角是「提交」「贮藏」两个页签。
     draw_git_tabs(app, frame, header, hits);
     for (rect, target) in parts.tools {
         let open = target == CommitTarget::More
@@ -42,7 +42,7 @@ pub(super) fn draw_header(
     }
 }
 
-/// 头部左侧的页签：仿 Forge GitViewTabs，高 22、圆角 6、内边距 0 7、间距 2；选中项加粗、
+/// 头部左侧的页签：高 22、圆角 6、内边距 0 7、间距 2；选中项加粗、
 /// 铺侧栏悬停底色，未选中用次要色；「贮藏」在有储藏且侧栏够宽时跟着条目数。
 fn draw_git_tabs(
     app: &App,

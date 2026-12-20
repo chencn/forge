@@ -847,7 +847,7 @@ impl App {
     ///
     /// 只在耗时不超过 [`INLINE_PARSE`] 时进行：改动只涉及几个块时只重新解析这些块，否则在上一次
     /// 解析不超过该预算时解析全文。输入、点击、移动光标之后的排版和按键处理都依据当前文字的
-    /// 结构，不显示按上一版结构推算的中间帧。正在后台解析的旧版本作废。
+    /// 结构，不显示按先前结构推算的中间帧。正在后台解析的较早版本作废。
     pub(crate) fn parse_markdown_inline(&mut self) -> bool {
         if !self.markdown_live() {
             return false;

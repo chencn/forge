@@ -1,6 +1,6 @@
 //! 转换 `contributes.snippets`。
 //!
-//! Winc 的片段文件沿用 VS Code 的格式，片段按 Winc 语言标识合并为 `snippets/<语言>.json`。
+//! 应用的片段文件沿用 VS Code 的格式，片段按应用语言标识合并为 `snippets/<语言>.json`。
 //! 每个片段按插件加载时的规则检查，字段无效或正文使用 Winc 不支持的语法的片段被跳过。
 
 use std::collections::{BTreeMap, BTreeSet};

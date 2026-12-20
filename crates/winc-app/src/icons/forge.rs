@@ -1,7 +1,6 @@
-//! Forge 用的那一套图标（lucide 线条图标与 Forge 自定义 SVG），按原来的 viewBox 路径矢量绘制。
+//! 应用图标集：lucide 线条图标与自定义 SVG，按 viewBox 路径矢量绘制。
 //!
-//! 路径数据直接取自 Forge 的 `ToolWindowIcons.tsx`、`RunIcons.tsx`、`ProjectIcons.tsx` 与
-//! `lucide-react` 图标；描边和填充的颜色跟随调用方传入的 `color`。
+//! 描边和填充的颜色跟随调用方传入的 `color`。
 
 use cpui_render::{
     Color, FillRule, Frame, LineCap, LineJoin, Path, Rect, StrokeStyle,
@@ -393,10 +392,10 @@ fn fill(
 }
 
 // ---------------------------------------------------------------------------
-// Forge 自定义字形（viewBox 20，18px 档）
+// 自定义字形（viewBox 20，18px 档）
 // ---------------------------------------------------------------------------
 
-/// 工程：一只带提手的文件夹轮廓（Forge `ProjectIcon`）。
+/// 工程：一只带提手的文件夹轮廓。
 pub fn project(frame: &mut Frame<'_>, center: (f32, f32), size: f32, color: Color, clip: Rect) {
     stroke(
         frame,
@@ -410,7 +409,7 @@ pub fn project(frame: &mut Frame<'_>, center: (f32, f32), size: f32, color: Colo
     );
 }
 
-/// 提交：一条主干穿过一枚节点（Forge `CommitIcon`）。
+/// 提交：一条主干穿过一枚节点。
 pub fn commit(frame: &mut Frame<'_>, center: (f32, f32), size: f32, color: Color, clip: Rect) {
     fill(
         frame,
@@ -424,7 +423,7 @@ pub fn commit(frame: &mut Frame<'_>, center: (f32, f32), size: f32, color: Color
     );
 }
 
-/// 版本控制：三枚节点接成的分支图（Forge `VcsIcon`）。
+/// 版本控制：三枚节点接成的分支图。
 pub fn vcs(frame: &mut Frame<'_>, center: (f32, f32), size: f32, color: Color, clip: Rect) {
     fill(
         frame,
@@ -438,7 +437,7 @@ pub fn vcs(frame: &mut Frame<'_>, center: (f32, f32), size: f32, color: Color, c
     );
 }
 
-/// 搜索：一圈镜片接一根手柄（Forge `SearchIcon`）。
+/// 搜索：一圈镜片接一根手柄。
 pub fn search(frame: &mut Frame<'_>, center: (f32, f32), size: f32, color: Color, clip: Rect) {
     fill(
         frame,
@@ -517,7 +516,7 @@ pub fn settings(frame: &mut Frame<'_>, center: (f32, f32), size: f32, color: Col
     frame.stroke_path(&b.path, style, color, clip);
 }
 
-/// 齿轮（lucide `Cog`，lucide-react 1.52.0）：Forge Maven 工具窗「生命周期」分组。
+/// 齿轮（lucide `Cog`），Maven 工具窗「生命周期」分组用。
 ///
 /// 与 [`settings`] 的圆角齿轮不同：这是圆圈加十二根短辐条。
 pub fn cog(frame: &mut Frame<'_>, center: (f32, f32), size: f32, color: Color, clip: Rect) {
@@ -607,7 +606,7 @@ pub fn refresh_cw(frame: &mut Frame<'_>, center: (f32, f32), size: f32, color: C
     );
 }
 
-/// 扳手（lucide `Wrench`，lucide-react 1.52.0），Forge 运行下拉底部「编辑程序配置」用。
+/// 扳手（lucide `Wrench`），运行配置下拉底部「编辑程序配置」用。
 pub fn wrench(frame: &mut Frame<'_>, center: (f32, f32), size: f32, color: Color, clip: Rect) {
     stroke(
         frame,
@@ -647,10 +646,10 @@ pub fn history(frame: &mut Frame<'_>, center: (f32, f32), size: f32, color: Colo
 }
 
 // ---------------------------------------------------------------------------
-// Forge 自绘的 Java / expui 风格实心图标
+// Java / expui 风格实心图标
 // ---------------------------------------------------------------------------
 
-/// 运行按钮的实心绿三角（Forge `RunIcon`，viewBox 16）。
+/// 运行按钮的实心绿三角，viewBox 16。
 pub fn run_solid(frame: &mut Frame<'_>, center: (f32, f32), size: f32, color: Color, clip: Rect) {
     fill(
         frame,
@@ -664,12 +663,12 @@ pub fn run_solid(frame: &mut Frame<'_>, center: (f32, f32), size: f32, color: Co
     );
 }
 
-/// 重跑按钮的实心图标（Forge `RerunIcon`，viewBox 16）：箭头与环形外圈同色。
+/// 重跑按钮的实心图标，viewBox 16：箭头与环形外圈同色。
 pub fn rerun_solid(frame: &mut Frame<'_>, center: (f32, f32), size: f32, color: Color, clip: Rect) {
     rerun_two(frame, center, size, color, color, clip);
 }
 
-/// 重跑图标的两色版本：箭头与环形外圈分开上色（Forge 运行面板动作条：箭头绿、外圈灰）。
+/// 重跑图标的两色版本：箭头与环形外圈分开上色，箭头绿、外圈灰。
 pub fn rerun_two(
     frame: &mut Frame<'_>,
     center: (f32, f32),
@@ -700,7 +699,7 @@ pub fn rerun_two(
     );
 }
 
-/// 滚动到末尾（Forge `ScrollToEndIcon`，expui `general/scrollDown`，viewBox 16）：左侧三横线 + 向下箭头。
+/// 滚动到末尾，viewBox 16：左侧三横线 + 向下箭头。
 pub fn scroll_to_end(frame: &mut Frame<'_>, center: (f32, f32), size: f32, color: Color, clip: Rect) {
     stroke(
         frame,
@@ -724,7 +723,7 @@ pub fn scroll_to_end(frame: &mut Frame<'_>, center: (f32, f32), size: f32, color
     );
 }
 
-/// 停止按钮的实心圆角方块（Forge `StopIcon`，viewBox 16）。
+/// 停止按钮的实心圆角方块，viewBox 16。
 pub fn stop_solid(frame: &mut Frame<'_>, center: (f32, f32), size: f32, color: Color, clip: Rect) {
     let mut b = Builder::new(16.0, center, size);
     b.rounded_rect(2.5, 2.5, 11.0, 11.0, 1.5);
@@ -745,14 +744,14 @@ pub fn stop_outline(frame: &mut Frame<'_>, center: (f32, f32), size: f32, color:
     );
 }
 
-/// 停止方块的实心灰版本（Forge 运行面板 `.is-stop:disabled`：`fill: currentColor`）。
+/// 停止方块的实心灰版本，停用状态使用 `fill: currentColor`。
 pub fn stop_filled(frame: &mut Frame<'_>, center: (f32, f32), size: f32, color: Color, clip: Rect) {
     let data = "M5 3h14a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2Z";
     fill(frame, data, 24.0, center, size, false, color, clip);
     stroke(frame, data, 24.0, center, size, 2.0, color, clip);
 }
 
-/// 运行面板工具栏的查找（lucide `Search`，lucide-react 1.52.0；与顶栏那枚 Forge 定制 SearchIcon 不同）。
+/// 运行面板工具栏的查找图标（lucide `Search`）。
 pub fn search_lucide(frame: &mut Frame<'_>, center: (f32, f32), size: f32, color: Color, clip: Rect) {
     let mut b = Builder::new(24.0, center, size);
     b.parse("m21 21-4.34-4.34");
@@ -839,7 +838,7 @@ pub fn columns_2(frame: &mut Frame<'_>, center: (f32, f32), size: f32, color: Co
     frame.stroke_path(&b.path, style, color, clip);
 }
 
-/// 全部展开（Forge `ExpandAllIcon`，viewBox 16，1.5 描边）。
+/// 全部展开，viewBox 16，1.5 描边。
 pub fn expand_all(frame: &mut Frame<'_>, center: (f32, f32), size: f32, color: Color, clip: Rect) {
     stroke(
         frame,
@@ -854,10 +853,10 @@ pub fn expand_all(frame: &mut Frame<'_>, center: (f32, f32), size: f32, color: C
 }
 
 // ---------------------------------------------------------------------------
-// Forge 工程树头部的自定义图标（viewBox 16，填充或 1.5 描边）
+// 工程树头部的自定义图标（viewBox 16，填充或 1.5 描边）
 // ---------------------------------------------------------------------------
 
-/// 定位（Forge `LocateIcon`）。
+/// 定位。
 pub fn locate(frame: &mut Frame<'_>, center: (f32, f32), size: f32, color: Color, clip: Rect) {
     fill(
         frame,
@@ -871,7 +870,7 @@ pub fn locate(frame: &mut Frame<'_>, center: (f32, f32), size: f32, color: Color
     );
 }
 
-/// 全部折叠（Forge `CollapseAllIcon`）。
+/// 全部折叠。
 pub fn collapse_all(frame: &mut Frame<'_>, center: (f32, f32), size: f32, color: Color, clip: Rect) {
     stroke(
         frame,
@@ -885,13 +884,13 @@ pub fn collapse_all(frame: &mut Frame<'_>, center: (f32, f32), size: f32, color:
     );
 }
 // ---------------------------------------------------------------------------
-// 运行配置类型图标（Forge `RunKindIcon`）
+// 运行配置类型图标
 // ---------------------------------------------------------------------------
 
-/// 按 Forge 的运行类型画图标：形状区分 24 种类型，颜色由调用方按类型传入。
+/// 按运行类型画图标：形状区分 24 种类型，颜色由调用方按类型传入。
 ///
-/// 几何全部照抄 Forge：22 种是 lucide 的原始路径（24 网格、2 号笔宽），Maven 是
-/// `MavenIcon` 那枚品牌字形，Spring 就是 lucide 的 `Leaf`。
+/// 22 种使用 lucide 路径（24 网格、2 号笔宽），Maven 使用品牌字形，
+/// Spring 使用 lucide 的 `Leaf`。
 pub fn run_kind(
     frame: &mut Frame<'_>,
     center: (f32, f32),
@@ -902,12 +901,12 @@ pub fn run_kind(
 ) {
     use crate::app::terminal::run::RunIconKind;
     let d = match kind {
-        // lucide `Leaf`（Forge `SpringIcon` 就是它）。
+        // lucide `Leaf`。
         RunIconKind::Spring => SPRING,
         RunIconKind::Npm => NPM,
         RunIconKind::Java => JAVA,
-        // Forge 的 Maven 就是工具窗那枚 JetBrains 品牌字形（`MavenIcon`），不是自画的 M。
-        // 尺寸照 Forge 的 `<MavenIcon size={13}/>` 走，不为「等重」自己放大。
+        // Maven 使用工具窗里的品牌字形，不另画字母 M。
+        // Maven 图标按 13 号尺寸绘制，不额外放大。
         RunIconKind::Maven => return maven_size(frame, center, size, color, clip),
         RunIconKind::Gradle => GRADLE,
         RunIconKind::Go => GO,
@@ -933,9 +932,9 @@ pub fn run_kind(
     stroke(frame, d, 24.0, center, size, 2.0, color, clip);
 }
 
-// lucide 各图标的原始路径数据（24 网格）。多条子路径拼在一起，每条前补 `M0 0`：各条原本
+// lucide 各图标的路径数据（24 网格）。多条子路径拼在一起，每条前补 `M0 0`：各条路径
 // 各自从原点起算，拼进一条路径时相对命令的起点才不会跑到上一条的终点去。
-// Forge `runIcons.tsx` 的 `ICONS`：spring=Leaf npm=Package java=Coffee maven=MavenIcon
+// spring=Leaf npm=Package java=Coffee maven=MavenIcon
 // gradle=Flame go=CircleDot wails=Monitor rust=Cog python=FileCode dotnet=Hexagon
 // clojure=Braces cpp=Cpu dart=Smartphone deno=Waves elixir=Droplets haskell=Scroll
 // julia=LineChart lua=Moon php=SquareCode ruby=Gem scala=Sigma swift=Bird zig=Zap shell=Terminal
@@ -963,7 +962,7 @@ const SWIFT: &str = "M0 0M16 7h.01M0 0M3.4 18H12a8 8 0 0 0 8-8V7a4 4 0 0 0-7.28-
 const ZIG: &str = "M0 0M15.914 4a1.5 1.5 0 0 0-2.474-1.561l-9 9A1.5 1.5 0 0 0 5.5 14h4.002a.5.5 0 0 1 .471.666L8.086 20a1.5 1.5 0 0 0 2.475 1.56l9-9A1.5 1.5 0 0 0 18.5 10h-3.997a.5.5 0 0 1-.472-.667z";
 const SHELL: &str = "M0 0M12 19h8M0 0m4 17 6-6-6-6";
 
-/// Maven 品牌图标（Forge `MavenIcon` 的原路径，16 网格，填充绘制）。
+/// Maven 品牌图标，16 网格，填充绘制。
 pub fn maven(frame: &mut Frame<'_>, center: (f32, f32), size: f32, color: Color, clip: Rect) {
     let mut b = Builder::new(16.0, center, size);
     b.parse("M13.1621 3.20095C15.2238 3.20095 15.582 4.93562 15.2238 6.49867L13.8964 12.5115C13.801 12.9438 13.3555 13.2206 12.9015 13.1297C12.4476 13.0388 12.1569 12.6146 12.2524 12.1823L13.5034 6.49867C14.0739 4.02014 10.839 4.32583 9.52649 6.16628L8.11076 12.5159C8.0153 12.9482 7.56989 13.2251 7.1159 13.1342C7.09727 13.1304 7.07892 13.1261 7.06087 13.1213C6.6287 13.015 6.35674 12.6025 6.44951 12.1823L7.7054 6.4947C7.96685 5.37561 7.42991 4.82527 6.65007 4.72885C5.72182 4.6293 4.4504 5.17572 3.74084 6.17069L3.7399 6.16398L3.73837 6.16628L2.31807 12.522C2.22161 12.9542 1.77556 13.2301 1.32178 13.1382C0.867995 13.0464 0.578324 12.6215 0.674778 12.1894L2.5029 3.99827C2.59936 3.5661 3.04541 3.29022 3.49919 3.38208C4.01496 3.48649 4.22722 3.95949 4.12783 4.41318C5.07731 3.66511 6.18382 3.13659 7.44866 3.20608C8.6834 3.2309 9.28702 3.89438 9.48446 4.76224C10.6229 3.78903 11.5848 3.20095 13.1621 3.20095Z");
@@ -989,10 +988,9 @@ pub fn maven_ink(frame: &mut Frame<'_>, center: (f32, f32), ink: f32, color: Col
     maven(frame, at, size, color, clip);
 }
 
-/// 按 Forge 调用处给 SVG 的 `size` 画 Maven 品牌字形（`<MavenIcon size={n}/>`）。
+/// 按调用处给定的 SVG 尺寸画 Maven 品牌字形。
 ///
-/// Forge 那颗字形在 16 的网格里纵向只占 3.13..13.22（约 63%），所以 14 号 SVG 的墨迹只有
-/// 8.8 高、又宽又扁——这是 Forge 原本的观感，照抄它，不再自己按「和描边图标等重」放大。
+/// 该字形在 16 的网格里纵向只占 3.13..13.22（约 63%），按 14 号 SVG 绘制时墨迹约 8.8 高。
 pub fn maven_size(frame: &mut Frame<'_>, center: (f32, f32), size: f32, color: Color, clip: Rect) {
     let (_, top, _, bottom) = MAVEN_INK;
     maven_ink(frame, center, size * (bottom - top) / 16.0, color, clip);

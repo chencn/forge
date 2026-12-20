@@ -962,8 +962,8 @@ pub(super) mod servers;
 pub use servers::set_settings_sections;
 use servers::{LSP, PROJECT_LSP, string_map};
 
-/// 挪过位置或改名的设置：（旧的节，旧的键，新的节，新的键）。旧的位置仍然读入，写回时只写新的
-/// 位置；同一节中的旧键须按字母顺序排在新键之前，两者都写了时以新键为准。
+/// 挪过位置或改名的设置：（原节，原键，当前节，当前键）。原位置仍然读入，写回时只写当前
+/// 位置；同一节中的别名键须按字母顺序排在正式键之前，两者都写了时以正式键为准。
 const MOVED: &[(&str, &str, &str, &str)] = &[
     ("editor", "newFileOnStartup", "editor", "startupView"),
     ("git", "systemProxy", "network", "systemProxy"),

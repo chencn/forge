@@ -33,7 +33,7 @@ fn writes_follow_symlinks_and_keep_permissions() {
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
-/// Forge 2.0.0 之前的配置（没有 config.json、只有 settings.json / history.json）在启动时整目录清掉，
+/// 只有与当前格式不兼容的 `settings.json` / `history.json`、没有 `config.json` 时，启动时整目录清掉，
 /// 本机数据目录一并重置；已有 config.json 后不再删除。
 #[test]
 fn legacy_forge_config_is_reset_once() {

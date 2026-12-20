@@ -98,7 +98,7 @@ pub(super) fn real_git() -> Option<Git> {
     Some(git)
 }
 
-/// 同 [`real_git`]，`program` 是代替 `git` 运行的程序（模拟旧版本的脚本）。
+/// 同 [`real_git`]，`program` 是代替 `git` 运行的程序（模拟较早 Git 的脚本）。
 pub(super) fn real_git_with(program: Option<&str>) -> Option<Git> {
     let mut vars: Vec<_> = std::env::vars_os().collect();
     for (k, v) in [

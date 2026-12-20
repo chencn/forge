@@ -1,4 +1,4 @@
-//! 左侧活动栏的绘制（Forge 风格 Islands 外观）：圆角按钮、选中底色和角标。
+//! 左侧活动栏的绘制（Islands 外观）：圆角按钮、选中底色和角标。
 
 use super::*;
 use crate::app::RailButton;
@@ -50,7 +50,7 @@ pub(in crate::view) fn draw_rail(app: &App, frame: &mut Frame<'_>) {
             RailButton::GitLog => icons::forge::vcs(frame, c, 18.0, color, clip),
         }
 
-        // 有运行中的配置时，运行按钮右下角显示一颗绿点（Forge `.rail-dot`：6px，距右/下 3px，
+        // 有运行中的配置时，运行按钮右下角显示一颗绿点（6px，距右/下 3px，
         // 外圈 1.5px 与底色隔开）。
         if button == RailButton::Run && app.any_run_running() {
             let cx = rect.right() - 3.0 - 3.0;

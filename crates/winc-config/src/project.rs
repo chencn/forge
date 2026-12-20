@@ -44,7 +44,7 @@ pub enum ProjectError {
 /// 项目文件属于哪个编辑器。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ProjectKind {
-    /// Forge 的 `.forge-project`，可以改写。
+    /// 应用自己的 `.forge-project`，可以改写。
     Forge,
     /// VS Code 的 `.code-workspace`。
     VsCode,
@@ -54,7 +54,7 @@ pub enum ProjectKind {
     Idea,
 }
 
-/// 能打开的项目文件的扩展名（不含点），Forge 的在前。
+/// 能打开的项目文件的扩展名（不含点），应用自己的项目文件在前。
 pub const PROJECT_EXTENSIONS: &[&str] = &[
     PROJECT_EXTENSION,
     "code-workspace",
@@ -74,7 +74,7 @@ pub fn project_kind(path: &Path) -> Option<ProjectKind> {
     }
 }
 
-/// `path` 是否为 Forge 的项目文件：扩展名为 [`PROJECT_EXTENSION`]，不区分大小写。
+/// `path` 是否为应用自己的项目文件：扩展名为 [`PROJECT_EXTENSION`]，不区分大小写。
 pub fn is_project_file(path: &Path) -> bool {
     project_kind(path) == Some(ProjectKind::Forge)
 }

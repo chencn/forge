@@ -1,7 +1,4 @@
-//! 文件/目录图标数据：逐字取自 Forge `src/lib/fileIconData.ts`、
-//! `src/features/project-tree/folderKind.ts`、`src/lib/javaKindIcons.ts`。
-//!
-//! 生成文件，不要手改；改数据请从 Forge 重新导出。
+//! 文件/目录图标数据。数据由生成工具维护，不要手改。
 
 pub const DEFAULT_FILE: &str = "expui/fileTypes/text.svg";
 pub const DEFAULT_FOLDER: &str = "expui/nodes/folder.svg";

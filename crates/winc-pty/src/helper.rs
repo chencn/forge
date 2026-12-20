@@ -1125,7 +1125,7 @@ impl PendingInput {
     }
 }
 
-/// 返回终端里的环境变量：主程序给的用户环境去掉 winc 自己用的变量，再设上终端相关的变量。
+/// 返回终端里的环境变量：主程序给的用户环境去掉应用自己用的变量，再设上终端相关的变量。
 ///
 /// 设上 `TERM`、`COLORTERM`、`TERM_PROGRAM`、`TERM_PROGRAM_VERSION`；没有任何 `LANG`、
 /// `LC_ALL`、`LC_CTYPE` 时补一个只声明 UTF-8 编码的 `LC_CTYPE`。
@@ -1173,7 +1173,7 @@ fn environment(env: Vec<(Vec<u8>, Vec<u8>)>) -> Vec<(Vec<u8>, Vec<u8>)> {
     ];
     let mut env: Vec<_> = env
         .into_iter()
-        // winc 自己用的变量不给 shell；`OWNER` 和 `SCRIPT_VARS` 除外，后者由集成脚本读完即删除。
+        // 应用自己用的变量不给 shell；`OWNER` 和 `SCRIPT_VARS` 除外，后者由集成脚本读完即删除。
         .filter(|(key, _)| {
             !REPLACED.contains(&&key[..])
                 && !SESSION.contains(&&key[..])

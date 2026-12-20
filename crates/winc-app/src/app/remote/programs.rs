@@ -277,7 +277,7 @@ fn store(path: &Path, content: &[u8]) {
     });
 }
 
-/// 删除缓存目录 `root` 中不属于清单 `listed` 的版本目录：更新以后，旧版本的程序不再用到。名字
+/// 删除缓存目录 `root` 中不属于清单 `listed` 的版本目录：更新以后，不再使用的版本目录要删掉。名字
 /// 不是摘要的内容不动。
 #[allow(clippy::disallowed_methods, reason = "只访问本机：清理本机的缓存")]
 fn prune(root: &Path, listed: &[Listed]) {

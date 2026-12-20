@@ -21,7 +21,7 @@ pub enum ToolbarButton {
     Settings,
 }
 
-/// 左侧活动栏上的按钮（Forge 风格：顶部是项目、提交，底部是终端、运行、Git 日志）。
+/// 左侧活动栏上的按钮（顶部是项目、提交，底部是终端、运行、Git 日志）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RailButton {
     Files,

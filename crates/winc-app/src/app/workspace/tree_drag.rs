@@ -218,7 +218,7 @@ impl App {
 
     /// 把拖出窗口的 `paths` 交给系统的拖放，交出后结束窗口内的拖动；返回是否已交出。
     ///
-    /// 只交出本机的文件，远程的项留在窗口内。系统只提供复制，拖回 Winc 的窗口时不放下。
+    /// 只交出本机的文件，远程的项留在窗口内。系统只提供复制，拖回应用窗口时不放下。
     /// Linux 上不交出。
     fn drag_out(&mut self, paths: &[PathBuf]) -> bool {
         if paths.iter().any(|path| winc_backend::is_remote(path)) || !self.start_drag_out(paths) {

@@ -2,7 +2,7 @@
 //!
 //! 菜单项只显示快捷键，按键由键位表处理：同一个键在编辑区、终端、文件树中可能是不同的命令。委托
 //! 在 `menuHasKeyEquivalent:forEvent:target:action:` 中回答没有，系统仍按菜单项匹配到按键时，动作
-//! 不执行命令，把按键交回 Winc 窗口（见 [`return_shortcut`]）。例外是 `⌃⌘空格`（表情与符号）和
+//! 不执行命令，把按键交回应用窗口（见 [`return_shortcut`]）。例外是 `⌃⌘空格`（表情与符号）和
 //! 系统面板、系统文字控件中的编辑键（见 [`text_edit_action`]），由系统处理。选中菜单项时以它的
 //! 编号调用 [`on_command_menus`] 注册的回调。
 
@@ -170,7 +170,7 @@ impl KeyPress {
     }
 }
 
-/// `window` 是否是 `winit` 创建的 Winc 窗口（而非保存面板、提示框等系统窗口）。
+/// `window` 是否是 `winit` 创建的应用窗口（而非保存面板、提示框等系统窗口）。
 ///
 /// # Safety
 ///
@@ -185,7 +185,7 @@ unsafe fn is_winit_window(window: &AnyObject) -> bool {
     })
 }
 
-/// 处理由快捷键触发且应用有键盘窗口时的菜单动作，返回 `true`：键盘窗口是 Winc 窗口时把按键交给
+/// 处理由快捷键触发且应用有键盘窗口时的菜单动作，返回 `true`：键盘窗口是应用窗口时把按键交给
 /// 它；是系统的对话框时忽略，对话框之后的命令不应执行。
 ///
 /// 用指针或在打开的菜单中选取菜单项，以及应用没有键盘窗口时，返回 `false`，由调用方执行命令。
@@ -215,11 +215,11 @@ fn return_shortcut() -> bool {
     true
 }
 
-/// 键盘窗口是系统的面板或对话框（如保存、打开面板），或 Winc 窗口中正在编辑系统的文字控件时，
+/// 键盘窗口是系统的面板或对话框（如保存、打开面板），或应用窗口中正在编辑系统的文字控件时，
 /// 按键 `key` 对应的标准编辑动作：`⌘X` `⌘C` `⌘V` `⌘A` `⌘Z` `⇧⌘Z`。其他情况为 `None`。
 ///
 /// 保存、打开面板由 `ViewBridge`（`NSRemoteView`）在另一个进程中承载，第一响应者不是进程内的
-/// `NSText`，因此不是 `WinitWindow` 的键盘窗口一律由系统沿响应链派发标准编辑键。Winc 自己的
+/// `NSText`，因此不是 `WinitWindow` 的键盘窗口一律由系统沿响应链派发标准编辑键。应用自己的
 /// 窗口里第一响应者是 `winit` 的视图，不是 `NSText`，按键照常交给键位表。
 fn text_edit_action(key: &KeyPress) -> Option<Sel> {
     let command = dialogs::MOD_COMMAND;

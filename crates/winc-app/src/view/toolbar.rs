@@ -1,4 +1,4 @@
-//! 窗口最上方的 IDE 标题栏（1:1 仿 Forge 的 TitleBar）：
+//! 窗口最上方的 IDE 标题栏：
 //! 返回最左的应用标记，其右是工程名和当前分支；右端依次是运行配置选择器、运行/停止、
 //! 查找、设置，最右端的窗口按钮由 [`super::workspace::top_bar::draw_window_controls`] 绘制。
 //! 侧栏开关由 [`super::workspace::sidebar::draw_sidebar_button`] 画在这一行里。
@@ -10,7 +10,7 @@ use crate::app::ToolbarButton;
 
 /// 左侧应用标记所在格子的宽度（与左侧活动栏同宽）。
 const APP_CELL_W: f32 = RAIL_W;
-/// 标题栏左侧内容离活动栏右缘的留白（Forge `.titlebar-drag` 的 `padding-left: 10px`）。
+/// 标题栏左侧内容离活动栏右缘的留白 10px。
 const LEAD_PAD: f32 = 10.0;
 /// 工具按钮（工程、分支、运行配置）的高度。
 const CHIP_H: f32 = 30.0;
@@ -23,9 +23,9 @@ const CHIP_GAP: f32 = 6.0;
 const CHIP_SPACE: f32 = 4.0;
 /// 分支名最长显示的宽度（逻辑像素）；放不下时截短。
 const BRANCH_MAX: f32 = 180.0;
-/// 运行配置选择器的最大宽度（Forge `.run-selector { max-width: 240px }`）。
+/// 运行配置选择器的最大宽度。
 const RUN_SELECTOR_MAX: f32 = 240.0;
-/// 工具栏上图标按钮的边长（Forge `.icon-button.is-toolbar { 25px }`）。
+/// 工具栏上图标按钮的边长。
 const TOOL_BTN: f32 = crate::theme::TOOLBAR_BUTTON;
 /// 标题栏右端到窗口按钮之间的留白。
 const EDGE: f32 = 10.0;
@@ -57,11 +57,11 @@ pub(in crate::view) fn draw_toolbar(app: &mut App, frame: &mut Frame<'_>) {
     let settings = Rect::new(right - TOOL_BTN, btn_y, TOOL_BTN, TOOL_BTN);
     let search = Rect::new(settings.x - 2.0 - TOOL_BTN, btn_y, TOOL_BTN, TOOL_BTN);
     let terminal = app.terminal_enabled();
-    // 与 Forge RunControls 一致：绿点与「重跑」跟着选中的配置走，停止按钮则
+    // 绿点与「重跑」跟着选中的配置走，停止按钮则
     // 只要任意运行会话（含 Maven 启动的临时会话）在跑就出现。
     let selected_running = terminal && app.run_config_running();
     let any_running = terminal && app.any_run_running();
-    // Forge `.run-controls`：配置选择器、运行/重跑、停止横向排在一起，间距 4；
+    // 运行控制组：配置选择器、运行/重跑、停止横向排在一起，间距 4；
     // 整组与右侧查找按钮之间留 6。没有终端权限时整组不占位置也不绘制。
     let mut cluster_left = search.x - 6.0;
     let (stop, run) = if terminal {
@@ -87,8 +87,8 @@ pub(in crate::view) fn draw_toolbar(app: &mut App, frame: &mut Frame<'_>) {
         Some(entry) => app.run.label(entry),
         None => t!("run-config-none").to_owned(),
     };
-    // Forge `.run-selector`：1px 边框 + 左 7 右 5 内边距 + 13px 图标（无选中配置时 Forge
-    // 不画图标也不占间距）+ 两处 6px 间距 + 12px 箭头；选中的配置在跑时图标和名字之间多一颗
+    // 选择器：1px 边框 + 左 7 右 5 内边距 + 13px 图标（无选中配置时不画图标也不占间距）
+    // + 两处 6px 间距 + 12px 箭头；选中的配置在跑时图标和名字之间多一颗
     // 7px 的绿点（两边各多一个 6px 间距）。
     let selector = if terminal {
         let selector_fixed = 2.0
@@ -125,7 +125,7 @@ pub(in crate::view) fn draw_toolbar(app: &mut App, frame: &mut Frame<'_>) {
             18.0,
         );
         frame.rect_clipped(mark, 4.5, p.accent, clip);
-        // 与 Forge 图标一致：圆角蓝色方块里是白色的 F（左边一条圆角竖条，右边上下两条横条）。
+        // 应用图标：圆角蓝色方块里是白色的 F（左边一条圆角竖条，右边上下两条横条）。
         let ink = p.text_on_accent;
         let bar = |x: f32, y: f32, w: f32, h: f32| Rect::new(mark.x + x, mark.y + y, w, h);
         frame.rect_clipped(bar(4.95, 3.6, 3.06, 10.8), 1.4, ink, clip);
@@ -133,7 +133,7 @@ pub(in crate::view) fn draw_toolbar(app: &mut App, frame: &mut Frame<'_>) {
         frame.rect_clipped(bar(9.09, 8.01, 3.78, 2.79), 1.1, ink, clip);
     }
 
-    // ---- 左侧工程与分支：侧栏收起时与 Forge 一样整段隐藏，只留最左的侧栏开关 ----
+    // ---- 左侧工程与分支：侧栏收起时整段隐藏，只留最左的侧栏开关 ----
     let lead_x = area.x + APP_CELL_W + LEAD_PAD;
     if sidebar_open {
         let chips_right = {
@@ -143,7 +143,7 @@ pub(in crate::view) fn draw_toolbar(app: &mut App, frame: &mut Frame<'_>) {
         let mut x = lead_x;
         let chip_y = area.y + ((area.h - CHIP_H) / 2.0).round();
 
-        // ---- 工程按钮（Forge ProjectPicker 芯片）：项目头像、项目名、运行绿点、多项目数量角标、
+        // ---- 工程按钮：项目头像、项目名、运行绿点、多项目数量角标、
         // 下拉箭头。点击弹出项目切换器。 ----
         let opened = app.editor.workspace.is_some();
         let project = app
@@ -159,7 +159,7 @@ pub(in crate::view) fn draw_toolbar(app: &mut App, frame: &mut Frame<'_>) {
         let running = open_projects
             .iter()
             .any(|item| Some(item.key) == app.link.key && item.running);
-        // Forge `.ws-count`：min-width 17、高 16、左右 4 内边距、10.5 号粗体数字 + 1px 边框。
+        // 数量角标：min-width 17、高 16、左右 4 内边距、10.5 号粗体数字 + 1px 边框。
         let badge_font = app.fonts.ui * (10.5 / 13.0);
         let count_text = open_count.to_string();
         let count_w = if open_count > 1 {
@@ -301,7 +301,7 @@ pub(in crate::view) fn draw_toolbar(app: &mut App, frame: &mut Frame<'_>) {
         let fill = if hovered || open { p.hover } else { p.tab_fill };
         frame.rect_clipped(rect.inset(1.0, 1.0), RADIUS_ROW - 1.0, fill, clip);
         let cy = rect.y + rect.h / 2.0;
-        // Forge `RunConfigIcon`：有选中配置才画图标（Java 配置优先画主类源文件图标）。
+        // 有选中配置才画图标（Java 配置优先画主类源文件图标）。
         if let Some(entry) = selected {
             draw_run_config_icon(
                 app,
@@ -339,7 +339,7 @@ pub(in crate::view) fn draw_toolbar(app: &mut App, frame: &mut Frame<'_>) {
 
     // ---- 运行 / 重跑按钮：只有开启终端模块时才显示；空闲时是绿色播放三角，
     // 运行中换成绿底白色重跑图标 ----
-    // 颜色随深浅主题取 Forge `--run-solid` / `--stop-solid`；悬停是 color-mix(black 10%, 该色)。
+    // 颜色随深浅主题取绿色/红色；悬停是在该色基础上混入 10% 黑。
     if terminal {
         let (run_bg, run_hover) = if p.dark {
             (0x338555u32, 0x2E784Du32)
@@ -359,7 +359,7 @@ pub(in crate::view) fn draw_toolbar(app: &mut App, frame: &mut Frame<'_>) {
         }
         app.hits.toolbar.push((run, ToolbarButton::Run));
 
-        // ---- 停止按钮：有运行会话就出现，Forge 的红底白方块 ----
+        // ---- 停止按钮：有运行会话就出现，红底白方块 ----
         if any_running {
             let (stop_bg, stop_hover) = if p.dark {
                 (0xC54E58u32, 0xB1464Fu32)

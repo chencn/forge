@@ -1210,7 +1210,7 @@ impl App {
         });
     }
 
-    /// `version` 低于 [`winc_editor::git::MINIMUM_VERSION`] 时提示一次：部分命令在旧版本上
+    /// `version` 低于 [`winc_editor::git::MINIMUM_VERSION`] 时提示一次：部分命令在较低版本上
     /// 会因不认识的选项而失败。读不出版本时不提示。
     pub(in crate::app) fn warn_old_git(&mut self, version: Option<(u32, u32)>) {
         let minimum = winc_editor::git::MINIMUM_VERSION;

@@ -73,7 +73,7 @@ struct DocumentTokens {
 }
 
 impl DocumentTokens {
-    /// 返回与文档版本 `revision` 一致的标记，没有时返回较新的旧版本标记。
+    /// 返回与文档版本 `revision` 一致的标记，没有时返回较早版本的标记。
     fn latest(&self, revision: u64) -> Option<&Cache> {
         let caches = [&self.full, &self.range].into_iter().flatten();
         caches
