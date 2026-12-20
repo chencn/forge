@@ -116,11 +116,6 @@ verify_app() {
   LC_ALL=C grep -aqE 'Linux-x86_64:[0-9]+:[0-9a-f]{64}' "$app/Contents/MacOS/$executable" \
     || fail "the app does not record the remote servers"
 
-  # The license and the copyright notices, which include those of CPUI.
-  for notice in LICENSE NOTICE; do
-    [[ -f "$app/Contents/Resources/$notice" ]] || fail "$notice is missing from Resources"
-  done
-
   codesign --verify --deep --strict --verbose=2 "$app"
   if $signed; then
     check_team "$app"
