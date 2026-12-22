@@ -19,6 +19,7 @@ use winc_layout::{
 };
 
 mod editor;
+mod forge_retained;
 #[cfg(unix)]
 mod git;
 mod git_layout;

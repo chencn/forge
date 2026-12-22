@@ -404,9 +404,18 @@ impl App {
             for rect in [&mut l.editor, &mut l.gutter, &mut l.text] {
                 rect.h = (rect.h - shrink).max(0.0);
             }
+            // 底部面板在活动栏右侧整行铺开，横跨侧栏和编辑区：
+            // 侧栏/文件树、右侧 Maven 面板也随之上移，和编辑区底边一起在终端上方收口。
+            // Maven 已在终端之前放置（见 `relayout`），这里按露出的高度收缩一次即可。
+            for rect in [&mut l.sidebar, &mut l.tree, &mut l.splitter, &mut l.maven] {
+                rect.h = (rect.h - shrink).max(0.0);
+            }
+            let left = RAIL_W + ISLAND_MARGIN;
+            let right = l.window.right() - ISLAND_MARGIN;
+            let w = (right - left).max(0.0);
             (
-                Rect::new(l.editor.x, l.editor.bottom() + ISLAND_GAP, l.editor.w, h),
-                Rect::new(l.editor.x, l.editor.bottom(), l.editor.w, gap),
+                Rect::new(left, l.editor.bottom() + ISLAND_GAP, w, h),
+                Rect::new(left, l.editor.bottom(), w, gap),
             )
         };
         // 最大化、还原途中：编辑区按平常的大小排好不动，面板在平常的位置和整栏之间伸缩，

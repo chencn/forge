@@ -550,14 +550,18 @@ fn git_tip(app: &App) -> Option<(Rect, String)> {
     match app.pointer.hover {
         Hover::GitPanel(hit) => {
             let rect = match hit {
-                PanelHit::ToPanel => app.layout.terminal_return,
+                // 「移至面板」有两处：标签栏右端和编辑区模式日志标题栏，优先用命中的那处。
+                PanelHit::ToPanel => app
+                    .hits
+                    .git_panel
+                    .iter()
+                    .find(|(_, h)| *h == hit)
+                    .map_or(app.layout.terminal_return, |(rect, _)| *rect),
                 _ => app.hits.git_panel.iter().find(|(_, h)| *h == hit)?.0,
             };
             let label = match hit {
                 PanelHit::ToEditor => t!("git-panel-move-to-editor").to_owned(),
                 PanelHit::ToPanel => t!("git-panel-move-to-panel").to_owned(),
-                PanelHit::Maximize if app.git.panel.full => t!("terminal-restore-panel").to_owned(),
-                PanelHit::Maximize => t!("terminal-maximize-panel").to_owned(),
                 PanelHit::Hide => {
                     winc_layout::with_key(t!("git-panel-hide"), Some(Action::GitShowLog))
                 }

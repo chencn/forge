@@ -252,6 +252,11 @@ impl App {
     ///
     /// 只改面板，不新建、不关标签。
     pub(in crate::app) fn set_dock_open(&mut self, dock: Dock, open: bool) {
+        // 底部工具窗口互斥：终端、运行、Git 日志同一时刻只显示一个。展开默认停靠栏
+        // （终端/运行）时先收起 Git 面板，即使面板本来就开着也要收起，避免两者叠在底部。
+        if open && dock == Dock::Primary {
+            self.dismiss_git_panel_for_bottom();
+        }
         if open == self.terminal.dock(dock).open {
             return;
         }

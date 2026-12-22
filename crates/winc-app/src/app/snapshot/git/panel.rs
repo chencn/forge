@@ -87,3 +87,28 @@ fn the_wheel_over_the_toolbar_branch_picker_scrolls_the_picker() {
     assert_eq!(app.scroll_target_at(x, y), ScrollTarget::Picker);
     let _ = std::fs::remove_dir_all(&root);
 }
+
+/// Forge 保留项：Git 面板标题行只有「隐藏、移至编辑区」两个按钮，
+/// 不引入上游的面板内铺满按钮（两个箭头图标并排像两个最大化）。
+#[test]
+fn git_panel_header_has_only_hide_and_to_editor() {
+    let Some((mut app, root)) = panel_app("git-panel-header-buttons", false) else {
+        return;
+    };
+    paint(&mut app);
+    let mut hits: Vec<PanelHit> = app
+        .hits
+        .git_panel
+        .iter()
+        .map(|(_, hit)| *hit)
+        .filter(|hit| matches!(hit, PanelHit::Hide | PanelHit::ToEditor | PanelHit::ToPanel))
+        .collect();
+    hits.sort_by_key(|hit| format!("{hit:?}"));
+    hits.dedup();
+    assert_eq!(
+        hits,
+        vec![PanelHit::Hide, PanelHit::ToEditor],
+        "Git 面板标题行按钮应恰为隐藏与移至编辑区"
+    );
+    let _ = std::fs::remove_dir_all(&root);
+}

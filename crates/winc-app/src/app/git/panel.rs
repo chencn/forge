@@ -1,5 +1,5 @@
 //! Git 面板：窗口底部、侧栏和编辑区下方的一张卡片，显示日志和文件历史；标题行列出各个日志，
-//! 右端是「移至编辑区」、最大化和隐藏。
+//! 右端是「移至编辑区」和隐藏，铺满面板不占标题行按钮（双击标题行空白处切换）。
 //!
 //! 日志文档只在一处：面板模式（默认）下全部在面板中，编辑区没有日志标签；编辑区模式下全部是编辑区
 //! 的标签。两种模式之间整体移动，同一时刻只绘制一个日志，日志视图的状态（`LogState`）因此共用一份。
@@ -32,8 +32,6 @@ pub enum PanelHit {
     Close(usize),
     /// 「移至编辑区」：全部日志改为编辑区的标签。
     ToEditor,
-    /// 最大化或还原。
-    Maximize,
     /// 隐藏面板。
     Hide,
     /// 面板上沿与编辑区之间的间距：上下拖动改变高度，双击恢复默认高度。
@@ -560,7 +558,6 @@ impl App {
                 self.move_logs_to_panel(true);
                 self.note_log_move();
             }
-            PanelHit::Maximize => self.toggle_git_panel_full(),
             PanelHit::Hide => {
                 // 编辑区页签里的日志：先全部移回面板，再立即收起面板（不播滑出过渡）；日志状态保留。
                 if !self.git.panel.docked && self.log_active() {

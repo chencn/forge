@@ -57,11 +57,22 @@ impl WindowControls {
     }
 }
 
-/// 一组窗口按钮占据的宽度（逻辑像素）：`count` 个按钮，彼此相隔 `BUTTON_GAP`；没有按钮时为 0。
-fn controls_width(count: usize) -> f32 {
+/// 主窗口标题栏上的窗口按钮：宽 56、高与标题栏同高、彼此紧挨。
+const MAIN_CONTROL_W: f32 = 56.0;
+/// 主窗口和设置窗口的窗口按钮尺寸与间隔：`(宽, 高, 间隔)`。
+fn control_metrics(main: bool) -> (f32, f32, f32) {
+    if main {
+        (MAIN_CONTROL_W, crate::theme::TOOLBAR_H, 0.0)
+    } else {
+        (BUTTON, BUTTON, BUTTON_GAP)
+    }
+}
+
+/// 一组窗口按钮占据的宽度（逻辑像素）：`count` 个按钮，相邻间隔 `gap`；没有按钮时为 0。
+fn controls_width(count: usize, w: f32, gap: f32) -> f32 {
     match count {
         0 => 0.0,
-        n => n as f32 * BUTTON + (n - 1) as f32 * BUTTON_GAP,
+        n => n as f32 * w + (n - 1) as f32 * gap,
     }
 }
 
@@ -102,24 +113,28 @@ impl App {
     /// 不由应用绘制标题栏或窗口全屏时为空矩形。
     pub(in crate::app) fn place_window_controls(&mut self) {
         let window = self.layout.window;
-        let top = if self.is_settings_window() {
-            window.y + (winc_theme::SETTINGS_HEADER - BUTTON) / 2.0
+        let main = !self.is_settings_window();
+        let (cw, ch, gap) = control_metrics(main);
+        let top = if main {
+            // 主窗口的窗口按钮占满标题栏高度、贴右边缘（56px 宽平铺按钮）。
+            window.y
         } else {
-            ISLAND_MARGIN + (TOP_BAR - BUTTON) / 2.0
+            window.y + (winc_theme::SETTINGS_HEADER - ch) / 2.0
         };
         // 一组按钮的矩形：`x` 是这一组最左边一个按钮的左边缘。
         let group = |controls: &[WindowControl], x: f32| {
-            Rect::new(x, top, controls_width(controls.len()), BUTTON)
+            Rect::new(x, top, controls_width(controls.len(), cw, gap), ch)
         };
         let shown = self.window.controls && !self.window.fullscreen;
         let buttons = &self.window.buttons;
+        let edge = if main { 0.0 } else { ISLAND_MARGIN + 6.0 };
         let right = (shown && !buttons.right.is_empty()).then(|| {
-            let x = window.right() - ISLAND_MARGIN - 6.0 - controls_width(buttons.right.len());
+            let x = window.right() - edge - controls_width(buttons.right.len(), cw, gap);
             group(&buttons.right, x)
         });
         // 左端的按钮贴着窗口左上角，与右端到窗口右边缘的距离相同。
-        let left = (shown && !buttons.left.is_empty())
-            .then(|| group(&buttons.left, window.x + ISLAND_MARGIN + 6.0));
+        let left =
+            (shown && !buttons.left.is_empty()).then(|| group(&buttons.left, window.x + edge));
 
         let l = &mut self.layout;
         l.controls = right.unwrap_or_default();
@@ -142,7 +157,10 @@ impl App {
         if !self.window.controls || self.window.fullscreen || left.is_empty() {
             return 0.0;
         }
-        ISLAND_MARGIN + 6.0 + controls_width(left.len())
+        let main = !self.is_settings_window();
+        let (cw, _, gap) = control_metrics(main);
+        let edge = if main { 0.0 } else { ISLAND_MARGIN + 6.0 };
+        edge + controls_width(left.len(), cw, gap)
     }
 
     /// 本窗口红绿灯右端距窗口左边缘的距离（逻辑像素）。
@@ -184,13 +202,15 @@ impl App {
     ///
     /// 每帧绘制时调用，逐个产出而不分配内存。
     pub(crate) fn window_control_rects(&self) -> impl Iterator<Item = (Rect, WindowControl)> + '_ {
+        let main = !self.is_settings_window();
+        let (cw, ch, gap) = control_metrics(main);
         self.control_groups()
             .into_iter()
             .filter(|(group, _, _)| group.w > 0.0)
-            .flat_map(|(group, controls, _)| {
+            .flat_map(move |(group, controls, _)| {
                 controls.iter().enumerate().map(move |(i, &control)| {
-                    let x = group.x + i as f32 * (BUTTON + BUTTON_GAP);
-                    (Rect::new(x, group.y, BUTTON, BUTTON), control)
+                    let x = group.x + i as f32 * (cw + gap);
+                    (Rect::new(x, group.y, cw, ch), control)
                 })
             })
     }
@@ -204,13 +224,15 @@ impl App {
     ) -> impl Iterator<Item = (Rect, WindowControl)> + '_ {
         let maximized = self.window_maximized();
         let window = self.layout.window;
+        let main = !self.is_settings_window();
+        let (cw, ch, gap) = control_metrics(main);
         self.control_groups()
             .into_iter()
             .filter(|(group, _, _)| group.w > 0.0)
             .flat_map(move |(group, controls, on_left)| {
                 controls.iter().enumerate().map(move |(i, &control)| {
-                    let x = group.x + i as f32 * (BUTTON + BUTTON_GAP);
-                    let mut area = Rect::new(x, group.y, BUTTON, BUTTON);
+                    let x = group.x + i as f32 * (cw + gap);
+                    let mut area = Rect::new(x, group.y, cw, ch);
                     if maximized {
                         area.h = area.bottom() - window.y;
                         area.y = window.y;

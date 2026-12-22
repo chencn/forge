@@ -5,6 +5,7 @@ use winc_i18n::t;
 
 use crate::app::preview::images::is_picture_file;
 
+use super::popup::RunRow;
 #[cfg(target_os = "macos")]
 use super::prepare::Prepared;
 use super::*;
@@ -1368,9 +1369,14 @@ impl App {
             MenuTarget::Font(setting) => Some(setting),
             _ => None,
         };
-        let min_width = control
-            .and_then(|setting| self.settings_layout().row(setting).map(|row| row.control.w))
-            .unwrap_or(0.0);
+        let min_width = if matches!(target, MenuTarget::RunConfigs) {
+            // 运行配置下拉的最小宽度为 280。
+            280.0
+        } else {
+            control
+                .and_then(|setting| self.settings_layout().row(setting).map(|row| row.control.w))
+                .unwrap_or(0.0)
+        };
 
         // 菜单项是否打勾、显示什么取决于目标，因此先记录目标，再准备菜单项。
         let (branches, stashes) = match target {
@@ -1419,10 +1425,33 @@ impl App {
             || self.window.handle.is_none()
             || self.discovering()
         {
-            let rows = self.popup_rows(&entries, context, &mut 0);
+            // 运行配置下拉不走通用行构造：按类型分段、顶部常驻筛选框、底部常驻动作条。
+            let run_configs = matches!(
+                self.overlays.context_menu.as_ref().map(|m| &m.target),
+                Some(MenuTarget::RunConfigs)
+            );
+            let rows = if run_configs {
+                self.run_configs_rows(&entries)
+            } else {
+                self.popup_rows(&entries, context, &mut 0)
+            };
+            let search_box = run_configs;
+            // 底部两条文字按钮常驻，不随列表滚动。
+            let footer = if run_configs {
+                self.run_configs_footer()
+            } else {
+                Vec::new()
+            };
             if let Some(menu) = &mut self.overlays.context_menu {
                 let mut popup = PopupMenu::new(rows, at, right_aligned);
                 popup.min_width = min_width;
+                popup.search_box = search_box;
+                if run_configs {
+                    popup.run_footer = footer;
+                    // `.run-list` 自身限在 `min(320px, 45vh)`：内边距 7 + 筛选框 36 + 列表 320 +
+                    // 底部动作条 47（含卡片自己的下内边距）。
+                    popup.max_height = Some(410.0);
+                }
                 menu.popup = Some(popup);
             }
             self.update_cursor_icon();
@@ -1481,6 +1510,92 @@ impl App {
                 MenuEntry::Item(command, true)
             })
             .collect()
+    }
+
+    /// 运行配置下拉的各行：按类型分段。
+    ///
+    /// 「钉选」段加每种运行类型一段，空的分组不出现；当前没有固定配置，钉选段为空。每行是
+    /// 类型图标加名字，行尾是运行时的停止、其余时候的运行；最后是「编辑运行配置」与
+    /// 「重新识别」两条命令（带图标）。
+    fn run_configs_rows(&mut self, _entries: &[MenuEntry]) -> Vec<PopupRow> {
+        use crate::app::terminal::run::RunIconKind;
+        let mut rows = Vec::new();
+        for kind in RunIconKind::ORDER {
+            let indices: Vec<usize> = (0..self.run.list.len())
+                .filter(|&i| self.run.list[i].icon_kind() == kind)
+                .collect();
+            if indices.is_empty() {
+                continue;
+            }
+            // 分组标题直接转为大写显示。
+            rows.push(PopupRow::Section(kind.label().to_uppercase()));
+            for i in indices {
+                let label = self.run.label(&self.run.list[i]);
+                rows.push(PopupRow::Run(RunRow {
+                    label,
+                    command: self.run.list[i].config.command.clone(),
+                    kind,
+                    java_file: self.run.list[i].java_source_file(),
+                    running: self.run_entry_running(i),
+                    selected: self.run_entry_selected(i),
+                    enabled: true,
+                    tag: (i + 1) as isize,
+                    index: i,
+                }));
+            }
+        }
+        // 底部两条不列进滚动区：横排一行、常驻可见（见 `PopupMenu::run_footer`）。
+        rows
+    }
+
+    /// 运行配置下拉底部动作条上的两条：`(动作号, 文字)`。
+    ///
+    /// 文字使用菜单里的「编辑程序配置」「重新识别」两条。
+    fn run_configs_footer(&self) -> Vec<(u8, String)> {
+        vec![
+            (0, winc_i18n::t!("terminal-run-foot-edit").to_string()),
+            (1, winc_i18n::t!("terminal-run-foot-rescan").to_string()),
+        ]
+    }
+
+    /// 运行配置列表里第 `index` 条现在是否在跑（下拉里那条的绿点与停止按钮）。
+    ///
+    /// 各栏标签里有未结束、且运行的配置与这一条是同一个（所属目录、名字和工作目录都相同；
+    /// 调试启动的只认目录和名字）时为真。辅助进程已崩溃时一律为假。
+    fn run_entry_running(&self, index: usize) -> bool {
+        let Some(entry) = self.run.list.get(index) else {
+            return false;
+        };
+        if self.terminal.crashed {
+            return false;
+        }
+        self.terminal.all_tabs().any(|tab| {
+            tab.ended.is_none()
+                && tab.run.as_ref().is_some_and(|run| {
+                    if run.debug && entry.debug {
+                        run.folder == entry.folder && run.config.name == entry.config.name
+                    } else {
+                        !entry.debug
+                            && run.install.is_none()
+                            && run.plugin.is_none()
+                            && !run.debug
+                            && run.folder == entry.folder
+                            && run.config.name == entry.config.name
+                            && run.config.cwd.as_deref() == entry.config.cwd.as_deref()
+                    }
+                })
+        })
+    }
+
+    /// 运行配置列表里第 `index` 条是否为当前选中的配置（Forge 给它铺选中底色）。
+    ///
+    /// 按列表里的位置认人：同名的配置不止一条时（不同子目录的同名脚本），只有被选中的
+    /// 那一条算数。没显式选过时当前配置就是第一条，和顶栏选择器显示的一致。
+    fn run_entry_selected(&self, index: usize) -> bool {
+        let (Some(entry), Some(current)) = (self.run.list.get(index), self.run.current()) else {
+            return false;
+        };
+        std::ptr::eq(entry, current)
     }
 
     /// 处理对项目名的点击：在项目名下方弹出最近项目菜单。

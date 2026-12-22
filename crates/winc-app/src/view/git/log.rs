@@ -82,6 +82,16 @@ const FILE_ROW: f32 = crate::app::git::log::LOG_FILE_ROW;
 /// 绘制日志文档 `id`：编辑区的日志标签，或 Git 面板中的日志（见 `App::log_area`）。
 pub(in crate::view) fn draw_log(app: &mut App, frame: &mut Frame<'_>, id: DocumentId) {
     let parts = app.log_parts();
+    if !app.git.panel.docked {
+        let title = app
+            .log_document(id)
+            .and_then(|doc| doc.title.clone())
+            .unwrap_or_default();
+        let area = app.layout.editor;
+        let bg = app.palette.editor_bg;
+        frame.surface(area, bg);
+        super::panel::draw_editor_header(app, frame, &title);
+    }
     let lh = app.fonts.line_height;
     let Some((scroll, rows)) = app
         .log_document(id)

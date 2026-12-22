@@ -237,7 +237,6 @@ impl Hover {
                 | Hover::GitPanel(
                     git::panel::PanelHit::ToEditor
                         | git::panel::PanelHit::ToPanel
-                        | git::panel::PanelHit::Maximize
                         | git::panel::PanelHit::Hide
                 )
                 | Hover::Commit(CommitTarget::Generate)
