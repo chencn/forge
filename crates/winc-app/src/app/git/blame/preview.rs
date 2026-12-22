@@ -4,8 +4,8 @@
 use std::collections::VecDeque;
 
 use super::*;
-use crate::theme::BLAME_HOVER_DELAY;
 use winc_editor::git::{BlameFile, BlamePatch, BlamePreview};
+use winc_theme::BLAME_HOVER_DELAY;
 
 /// 行尾追溯标注上过滤点击/切行后微抖的最小移动距离（逻辑像素）。
 const BLAME_HOVER_MOVE: f32 = 4.0;

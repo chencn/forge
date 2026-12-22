@@ -107,11 +107,12 @@ impl GitState {
         self.other_marks.marks.borrow().get(path).copied()
     }
 
-    /// `paths` 中是否有位于当前仓库 `root` 以外、列出的某个仓库里的路径。
-    pub(super) fn touches_other_repository(&self, paths: &[PathBuf], root: &Path) -> bool {
-        paths.iter().any(|path| {
-            (self.repositories.iter()).any(|repo| repo != root && path.starts_with(repo))
-        })
+    /// 返回列出的仓库中除当前仓库 `root` 以外、包含 `paths` 中某个路径的仓库。
+    pub(super) fn other_repositories_of(&self, paths: &[PathBuf], root: &Path) -> Vec<PathBuf> {
+        (self.repositories.iter())
+            .filter(|repo| *repo != root && paths.iter().any(|path| path.starts_with(repo)))
+            .cloned()
+            .collect()
     }
 
     /// 一次加锁换算出其他各仓库的文件树状态（含仓库文件夹本身）与各自的忽略路径集合。

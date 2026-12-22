@@ -166,7 +166,7 @@ impl App {
             self.run_push(intent);
             return;
         }
-        self.preview_push(intent);
+        self.preview_push(intent, PushSource::Head);
     }
 
     /// 推送本地分支 `branch`：有上游时推到上游，没有时发布（见 `Git::push_branch`），确认与
@@ -192,43 +192,29 @@ impl App {
             true => PushIntent::Publish(remote),
             false => PushIntent::Push,
         };
-        let fallback = PushPreview::empty(intent, PushSource::Branch(name.clone()));
-        self.preview_push_with(fallback, move |git, root| {
-            PushPreview::read_branch(git, root, &name, publish)
-        });
+        self.preview_push(intent, PushSource::Branch(name));
     }
 
     /// 「推送到…」：不论 `git.confirmPush`，都打开推送对话框选远程和目标分支。
     pub(in crate::app) fn push_to(&mut self) {
         if let Some(intent) = self.push_intent() {
-            self.preview_push(intent);
+            self.preview_push(intent, PushSource::Head);
         }
     }
 
     /// 在后台读出 `intent` 会送出的提交，读到以后确认（[`App::take_push_preview`]）。
-    fn preview_push(&mut self, intent: PushIntent) {
-        let fallback = PushPreview::empty(intent.clone(), PushSource::Head);
-        self.preview_push_with(fallback, move |git, root| {
-            PushPreview::read(git, root, intent, PushSource::Head)
-        });
-    }
-
-    /// 在后台用 `read` 读出会送出的提交，读到以后确认（[`App::take_push_preview`]）；读不出时
-    /// 仍按 `fallback` 确认，只是不列出提交。
-    fn preview_push_with(
-        &mut self,
-        fallback: PushPreview,
-        read: impl FnOnce(&Git, &Path) -> Result<PushPreview, String> + Send + 'static,
-    ) {
-        // 先在后台读出会送出的提交，读到以后再问（[`App::take_push_preview`]）：确认框里列出它们，
-        // 推送之前看得到送出去的是什么。
-        let slot = Arc::clone(&self.git.push_preview);
+    fn preview_push(&mut self, intent: PushIntent, source: PushSource) {
         let Some(root) = self.git.root.clone() else {
             return;
         };
+        self.git.push_preview = Arc::default();
+        let slot = Arc::clone(&self.git.push_preview);
         self.spawn_git(UserEvent::GitStatus, move |tool| {
-            let read = (tool.ok()).and_then(|git| read(&git, &root).ok());
-            *slot.lock().unwrap_or_else(PoisonError::into_inner) = Some(read.unwrap_or(fallback));
+            let preview = tool
+                .ok()
+                .and_then(|git| PushPreview::read(&git, &root, intent.clone(), source.clone()).ok())
+                .unwrap_or_else(|| PushPreview::empty(intent, source));
+            *slot.lock().unwrap_or_else(PoisonError::into_inner) = Some(preview);
         });
         // 没有事件循环（测试中）时后台的工作已经就地做完：直接取用。
         self.take_push_preview();
@@ -252,11 +238,9 @@ impl App {
             return;
         }
         let PushPreview {
-            intent,
-            subjects,
-            total,
-            ..
+            intent, commits, ..
         } = preview;
+        let (subjects, total) = (commits.subjects, commits.total);
         let (message, mut detail, button) = self.sync_prompt();
         for subject in &subjects {
             detail.push_str("\n· ");
@@ -299,7 +283,8 @@ impl App {
     /// 全部标签；勾选了「不再询问」（`never`）时写入配置。
     ///
     /// 推送当前分支、目标仍是打开时的 `defaults`、也不推送标签时与直接推送相同
-    /// （[`App::run_push`]）；发布到分支时把目标设为上游。
+    /// （[`App::run_push`]）。发布到分支时把目标设为上游。`expected` 指定强制推送时目标的预期提交号，
+    /// 不受「不再询问」影响，下次推送不会沿用。
     pub(in crate::app) fn submit_push(
         &mut self,
         intent: PushIntent,
@@ -307,12 +292,17 @@ impl App {
         (source, remote, target): (PushSource, String, String),
         tags: bool,
         never: bool,
+        expected: Option<String>,
     ) {
         if never {
             self.config.git_confirm_push = Some(false);
             self.save_config();
         }
-        if source == PushSource::Head && !tags && (&remote, &target) == (&defaults.0, &defaults.1) {
+        if source == PushSource::Head
+            && !tags
+            && expected.is_none()
+            && (&remote, &target) == (&defaults.0, &defaults.1)
+        {
             self.run_push(intent);
             return;
         }
@@ -332,8 +322,13 @@ impl App {
                 true => keep_changes(git, root, t!("git-op-pull"), |git| git.pull(root, rebase))?.1,
                 false => Then::Nothing,
             };
-            let summary =
-                git.push_to(root, (&source.rev(), &remote, &target), tags, track, None)?;
+            let summary = git.push_to(
+                root,
+                (&source.rev(), &remote, &target),
+                tags,
+                track,
+                expected.as_deref(),
+            )?;
             Ok((summary, then))
         });
     }
@@ -1144,11 +1139,15 @@ impl App {
         self.git.commit.peek_request = old.peek_request;
         self.git.commit.flat = old.flat;
         self.git.commit.sort = old.sort;
+        self.git.commit.compact = old.compact;
         self.git.commit.staging = old.staging;
+        self.git.commit.changelists = old.changelists;
+        self.git.commit.seen_tracked = old.seen_tracked;
         self.git.commit.other_checked = old.other_checked;
         self.git.commit.other_skipped = old.other_skipped;
         self.git.commit.other_heads = old.other_heads;
         self.git.commit.other_folds = old.other_folds;
+        self.git.commit.other_collapsed_dirs = old.other_collapsed_dirs;
         // 写入其他仓库暂存区的操作按仓库的路径进行，与当前是哪个仓库无关：换仓库时继续做完，
         // 界面上已经按做完的结果显示了。
         self.git.commit.other_stage_queue = old.other_stage_queue;

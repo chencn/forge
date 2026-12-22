@@ -407,11 +407,11 @@ fn draw_list(
         // 当前仓库的改动列表在动画中的高度：各个仓库一节的底按它先铺好。
         let scroll = drawn_scroll(app.commit_block_scroll());
         let (after, _) =
-            crate::layout::tree_row_slot(list, scroll, motion.rows.len(), Some(block), hidden);
+            winc_layout::tree_row_slot(list, scroll, motion.rows.len(), Some(block), hidden);
         let height = after.y - (list.y - scroll);
         draw_sections(app, frame, list, height);
         for v in 0..motion.rows.len() {
-            let (rect, clip) = crate::layout::tree_row_slot(list, scroll, v, Some(block), hidden);
+            let (rect, clip) = winc_layout::tree_row_slot(list, scroll, v, Some(block), hidden);
             let clip = clip.intersect(list);
             if clip.h <= 0.0 || rect.bottom() < list.y || rect.y > list.bottom() {
                 continue;
@@ -884,7 +884,7 @@ impl LineStatLayout {
 /// 箭头和图标之间多一列勾选框：勾选框的中心在箭头右边 `CHECK`，图标从勾选框中心往右
 /// `ICON` 开始。间距均取自调参。
 const ARROW: f32 = 10.0;
-const INDENT: f32 = crate::theme::TREE_INDENT;
+const INDENT: f32 = winc_theme::TREE_INDENT;
 const CHECK: f32 = 16.0;
 const ICON: f32 = 12.0;
 const LABEL_GAP: f32 = 5.0;
@@ -1151,13 +1151,14 @@ fn amend_text(app: &App) -> String {
     }
 }
 
-/// 文件名的颜色：正文色，删掉的用次要色。
-fn file_color(change: Change, p: &Palette) -> Color {
-    if change == Change::Deleted {
-        p.text_muted
-    } else {
-        p.text
+/// 部分暂存的文件会出现两次。文件名、状态字母和悬停展开的长文件名都取所在行的状态。
+fn file_change(entry: &Entry, staged: Option<bool>) -> Change {
+    match staged {
+        Some(true) => entry.staged,
+        Some(false) => entry.unstaged,
+        None => None,
     }
+    .unwrap_or_else(|| entry.shown())
 }
 
 /// 改动列表中一行文件名的位置与内容。
@@ -1225,14 +1226,18 @@ fn row_text(
                 .and_then(|p| p.strip_prefix(root).ok())
                 .filter(|p| app.git.commit.flat() && !p.as_os_str().is_empty())
                 .map(|p| p.to_string_lossy().into_owned());
-            let change = entry.shown();
+            let side = app
+                .git
+                .commit
+                .staging()
+                .then(|| rows.group_of(row) == Some(CommitGroup::Staged));
             let selected = app.commit_file_row_selected(rows, row, *index, entry);
             Some(RowText {
                 offset: offset(file_column(app, *depth)),
                 name,
                 dir,
                 folder: false,
-                color: file_color(change, p),
+                color: git_color(p, file_change(entry, side)),
                 shade: row_color(p, selected, app.focus == Focus::CommitList, true),
             })
         }

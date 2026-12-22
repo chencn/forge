@@ -407,7 +407,7 @@ impl App {
                 self.git.commit.history.folded_for_panel = false;
                 self.toggle_history();
             }
-            HistoryTarget::Log => self.git_toggle_log(),
+            HistoryTarget::Log => self.git_show_log(),
             HistoryTarget::Commit(i) => {
                 let Some((commit, _)) = self.git.commit.history.commit(i) else {
                     return;
@@ -440,7 +440,7 @@ impl App {
             return None;
         }
         let CommitTarget::History(HistoryTarget::Commit(i)) =
-            crate::layout::hit(&self.hits.commit, x, y)?
+            winc_layout::hit(&self.hits.commit, x, y)?
         else {
             return None;
         };

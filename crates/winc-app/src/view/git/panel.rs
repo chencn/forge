@@ -58,52 +58,7 @@ pub(in crate::view) fn draw_git_panel(app: &mut App, frame: &mut Frame<'_>) {
     }
 }
 
-/// 编辑区模式下的 Git 日志工具窗口标题栏：左侧分支图标和当前日志标题，右侧「移至面板」「收起」，
-/// 与底部 Git 面板的按钮布局一致。
-pub(in crate::view) fn draw_editor_header(app: &mut App, frame: &mut Frame<'_>, title: &str) {
-    let card = app.layout.editor;
-    let header = Rect::new(card.x, card.y, card.w, PANEL_HEADER);
-    let palette = std::sync::Arc::clone(&app.palette);
-    let p = &*palette;
-    let y = header.y + (header.h - BUTTON) / 2.0;
-    let slot = |i: usize| {
-        let x = header.right() - 8.0 - (i + 1) as f32 * BUTTON - i as f32 * GAP;
-        Rect::new(x, y, BUTTON, BUTTON)
-    };
-    let mut hits = Vec::new();
-    let items = [PanelHit::Hide, PanelHit::ToPanel];
-    for (i, hit) in items.into_iter().enumerate() {
-        let rect = slot(i);
-        let on = app.pointer.hover == Hover::GitPanel(hit);
-        draw_button(frame, p, rect, header, on, false);
-        let color = if on { p.text } else { p.text_muted };
-        let c = center(rect);
-        match hit {
-            PanelHit::Hide => icons::collapse(frame, c, icons::Direction::Down, color, header),
-            _ => icons::panel(frame, c, false, color, header),
-        }
-        hits.push((rect, hit));
-    }
-    let buttons_left = slot(items.len() - 1).x;
-    let x = header.x + 12.0;
-    let icon_center = (x + 5.0, header.y + header.h / 2.0);
-    icons::branch_small(frame, icon_center, p.accent, header);
-    let text_x = x + TAB_ICON;
-    let avail = (buttons_left - GAP - text_x - 8.0).max(0.0);
-    let text = ellipsize(frame, title, app.fonts.ui_small, avail);
-    if !text.is_empty() {
-        ui_text_small(frame, app, text_x, header, &text, p.text, header);
-    }
-    frame.rect(
-        Rect::new(header.x, header.bottom() - 1.0, header.w, 1.0),
-        p.separator,
-    );
-    if !app.panes.drawing_background && app.log_active() {
-        app.hits.git_panel = hits;
-    }
-}
-
-/// 绘制标题行右端的按钮：「作为页签显示」（移到编辑器）和隐藏；与终端/运行标题栏一致。
+/// 绘制标题行右端的按钮：「移至编辑区」、最大化或还原、隐藏；返回最左一个按钮左边的横坐标。
 fn draw_buttons(
     app: &App,
     frame: &mut Frame<'_>,
@@ -116,7 +71,7 @@ fn draw_buttons(
         let x = header.right() - 8.0 - (i + 1) as f32 * BUTTON - i as f32 * GAP;
         Rect::new(x, y, BUTTON, BUTTON)
     };
-    let items = [PanelHit::Hide, PanelHit::ToEditor];
+    let items = [PanelHit::Hide, PanelHit::Maximize, PanelHit::ToEditor];
     for (i, hit) in items.into_iter().enumerate() {
         let rect = slot(i);
         let on = app.pointer.hover == Hover::GitPanel(hit);
@@ -125,7 +80,9 @@ fn draw_buttons(
         let c = center(rect);
         match hit {
             PanelHit::Hide => icons::collapse(frame, c, icons::Direction::Down, color, header),
-            _ => icons::expand(frame, c, color, header),
+            PanelHit::Maximize if app.git.panel.full => icons::shrink(frame, c, color, header),
+            PanelHit::Maximize => icons::expand(frame, c, color, header),
+            _ => icons::external(frame, c, color, header),
         }
         hits.push((rect, hit));
     }

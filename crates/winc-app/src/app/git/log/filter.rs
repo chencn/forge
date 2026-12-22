@@ -32,15 +32,26 @@ impl LogPill {
         LogPill::Path,
     ];
 
-    /// 点它时的目标。
-    pub(crate) fn target(self) -> LogTarget {
+    /// 候选项的文字。引用类型由图标区分，完整名称和路径规格只用于查询。
+    pub(crate) fn label(self, item: &str) -> &str {
         match self {
-            LogPill::Repo => LogTarget::Repo,
-            LogPill::Branch => LogTarget::Branch,
-            LogPill::Author => LogTarget::Author,
-            LogPill::Date => LogTarget::Date,
-            LogPill::Path => LogTarget::Path,
+            Self::Branch => item
+                .strip_prefix("refs/heads/")
+                .or_else(|| item.strip_prefix("refs/remotes/"))
+                .or_else(|| item.strip_prefix("refs/tags/")),
+            Self::Path => item.strip_prefix(":(literal)"),
+            _ => None,
         }
+        .unwrap_or(item)
+    }
+}
+
+/// 提交树中的路径按字面匹配，手动输入的通配符仍交给 Git 解析。
+pub(super) fn log_path_spec(path: String) -> String {
+    if path.starts_with(':') || path.contains(['[', '*', '?', '\\']) {
+        format!(":(literal){path}")
+    } else {
+        path
     }
 }
 
@@ -58,145 +69,38 @@ pub(crate) fn since_label(days: u32) -> String {
 }
 
 impl App {
-    /// 标题栏「仓库」「日期」「路径」「作者」下拉弹出的菜单。
-    pub(in crate::app) fn log_filter_menu(&self, target: &MenuTarget) -> Vec<MenuEntry> {
-        let item = |command| MenuEntry::Item(command, true);
-        if *target == MenuTarget::LogRepo {
-            return (0..self.git.repositories.len())
-                .map(|i| item(MenuCommand::LogRepo(i)))
-                .collect();
+    /// 当前打开的筛选项，用于面板定位和标题栏的按下样式。
+    pub(crate) fn active_log_filter(&self) -> Option<LogPill> {
+        if let Some(list) = &self.overlays.picker.log_choices {
+            return Some(list.pill);
         }
-        let (all, rest): (MenuCommand, Vec<MenuCommand>) = match target {
-            MenuTarget::LogDate => (
-                MenuCommand::LogSince(0),
-                LOG_SINCE_DAYS.map(MenuCommand::LogSince).to_vec(),
-            ),
-            MenuTarget::LogPath => {
-                let paths = 1..=self.git.log.paths.len();
-                (
-                    MenuCommand::LogPath(0),
-                    paths.map(MenuCommand::LogPath).collect(),
-                )
-            }
-            _ => {
-                let authors = 1..=self.git.log.authors.len();
-                (
-                    MenuCommand::LogAuthor(0),
-                    authors.map(MenuCommand::LogAuthor).collect(),
-                )
-            }
-        };
-        let mut menu = vec![item(all)];
-        // 作者菜单：读到了自己的邮箱时，「全部作者」下面是「我」。
-        if *target == MenuTarget::LogAuthor && !self.git.my_email.is_empty() {
-            menu.push(item(MenuCommand::LogAuthorMe));
+        if self.branch_picker_from(crate::app::GitAnchor::Log) {
+            return Some(LogPill::Branch);
         }
-        menu.push(MenuEntry::Separator);
-        let listed = !rest.is_empty();
-        menu.extend(rest.into_iter().map(item));
-        if *target == MenuTarget::LogPath {
-            if listed {
-                menu.push(MenuEntry::Separator);
-            }
-            menu.push(item(MenuCommand::LogPathOther));
-        }
+        (self.overlays.context_menu.as_ref()?.target == MenuTarget::LogDate)
+            .then_some(LogPill::Date)
+    }
+
+    pub(in crate::app) fn log_date_menu() -> Vec<MenuEntry> {
+        let item = |days| MenuEntry::Item(MenuCommand::LogSince(days), true);
+        let mut menu = vec![item(0), MenuEntry::Separator];
+        menu.extend(LOG_SINCE_DAYS.map(item));
         menu
     }
 
-    /// 筛选菜单里一个选项（作者、最近几天、路径）的文字。
-    pub(in crate::app) fn log_filter_label(&self, command: MenuCommand) -> String {
-        let listed = |list: &[String], i: usize| list.get(i - 1).cloned().unwrap_or_default();
-        match command {
-            MenuCommand::LogRepo(i) => self.git_repository_name(i),
-            MenuCommand::LogAuthor(i) => listed(&self.git.log.authors, i),
-            MenuCommand::LogPath(i) => listed(&self.git.log.paths, i),
-            MenuCommand::LogSince(days) => since_label(days),
-            _ => String::new(),
-        }
-    }
-
-    /// 仓库、日期、路径菜单里的一项是否打勾；不是这些菜单项时为 `None`。
-    pub(in crate::app) fn log_filter_checked(&self, command: MenuCommand) -> Option<bool> {
-        let query = self.log_doc().and_then(|d| Some(&d.log.as_deref()?.query));
-        match command {
-            MenuCommand::LogRepo(i) => Some(self.git.repositories.get(i).is_some_and(|repo| {
-                self.active_log_root() == Some(repo.as_path())
-                    || self.git.root.as_deref() == Some(repo.as_path())
-            })),
-            MenuCommand::LogSince(days) => {
-                Some(query.is_some_and(|q| q.since_days.unwrap_or(0) == days))
-            }
-            MenuCommand::LogAuthorMe => {
-                let me = self.git.my_email.as_str();
-                Some(query.is_some_and(|q| q.authors.iter().any(|a| a == me)))
-            }
-            MenuCommand::LogPath(i) => Some(query.is_some_and(|q| match i.checked_sub(1) {
-                None => q.paths.is_empty(),
-                Some(i) => (self.git.log.paths.get(i)).is_some_and(|p| q.paths.contains(p)),
-            })),
-            _ => None,
-        }
-    }
-
-    /// 路径菜单列出的路径：仓库根目录下的各个目录（不含隐藏的，按文件树的顺序），以及已经选上
-    /// 的其他路径。
-    pub(super) fn log_path_choices(&self) -> Vec<String> {
-        let mut paths: Vec<String> = Vec::new();
-        if let Some(root) = self.active_log_root()
-            && let Ok(entries) = winc_editor::list_dir(root)
-        {
-            let dirs = entries
-                .into_iter()
-                .filter(|e| e.kind == winc_editor::EntryKind::Dir);
-            paths.extend(dirs.map(|e| e.name).filter(|n| !n.starts_with('.')));
-        }
-        let chosen = self.log_view();
-        for path in chosen.iter().flat_map(|v| &v.query.paths) {
-            if !paths.contains(path) {
-                paths.push(path.clone());
-            }
-        }
-        paths
-    }
-
-    /// 路径筛选里加上或去掉 `path`。
-    pub(in crate::app) fn toggle_log_path(&mut self, path: String) {
-        self.change_log_query(|q| match q.paths.iter().position(|p| *p == path) {
-            Some(at) => _ = q.paths.remove(at),
-            None => q.paths.push(path),
-        });
-    }
-
-    /// 打开输入其他路径的对话框（路径菜单的「其他路径…」）。
-    pub(in crate::app) fn open_log_path_dialog(&mut self) {
-        use crate::app::git::form::FormKind;
-        self.show_form_dialog(
-            FormKind::LogPath,
-            TextField::default(),
-            crate::layout::DialogPart::Branch,
-        );
-    }
-
-    /// 作者筛选里加上或去掉 `author`。
-    pub(in crate::app) fn toggle_log_author(&mut self, author: String) {
-        self.change_log_query(|q| match q.authors.iter().position(|a| *a == author) {
-            Some(at) => _ = q.authors.remove(at),
-            None => q.authors.push(author),
-        });
+    /// 所选代码的历史只有一个起点，未指定分支时使用 HEAD。
+    pub(crate) fn log_line_history(&self) -> bool {
+        self.log_view().is_some_and(|v| v.query.lines.is_some())
     }
 
     /// 当前日志只按一个分支筛选时的那个分支；没按分支筛选、或选了几个分支时为 `None`。
     pub(crate) fn log_branch_filter(&self) -> Option<&str> {
-        match self.log_doc()?.log.as_ref()?.query.branches.as_slice() {
+        let query = &self.log_view()?.query;
+        match query.branches.as_slice() {
+            [] if query.lines.is_some() => Some("HEAD"),
             [one] => Some(one.as_str()),
             _ => None,
         }
-    }
-
-    /// 当前日志未指定具体分支时的筛选范围（全部分支、仅本地分支或仅远程分支）。
-    pub(crate) fn log_branch_scope(&self) -> Option<BranchScope> {
-        let query = &self.log_doc()?.log.as_deref()?.query;
-        query.branches.is_empty().then_some(query.branch_scope)
     }
 
     /// 打开文件 `path` 的历史：一个只看改过这个文件的提交的日志标签（跟着改名往前找）；已经
@@ -310,10 +214,8 @@ impl App {
         if view.query != before {
             // 选着的提交留着：新的结果里还有它就继续选它，详情一栏不在每次输入时先清空。
             view.reset();
-            self.cancel_log_seek();
-            if let Some(doc) = self.log_doc_mut() {
-                set_scroll_line(doc, 0.0);
-            }
+            set_scroll_line(doc, 0.0);
+            self.git.log.seek.take_if(|(doc, _)| *doc == id);
             self.load_log(id);
         }
         self.request_redraw();
@@ -357,48 +259,6 @@ impl App {
             }
             _ => self.on_key_field(event, base, cmd),
         }
-    }
-
-    /// 作者菜单里列的作者：已经取回来的提交里的作者，按提交数从多到少，最多 30 个
-    /// （再长菜单就超出窗口高度）。
-    ///
-    /// 已经按作者筛选时取回来的只剩这几位的提交：沿用这个标签上次弹出时的名单，才能再加别的
-    /// 作者。
-    pub(super) fn log_authors(&self) -> Vec<String> {
-        let Some(doc) = self.log_doc() else {
-            return Vec::new();
-        };
-        let Some(view) = doc.log.as_deref() else {
-            return Vec::new();
-        };
-        let same = self.git.log.authors_of == Some(doc.id);
-        if !view.query.authors.is_empty() && same && !self.git.log.authors.is_empty() {
-            let mut list = self.git.log.authors.clone();
-            for author in &view.query.authors {
-                if !list.contains(author) && *author != self.git.my_email {
-                    list.insert(0, author.clone());
-                }
-            }
-            return list;
-        }
-        let mut counts: std::collections::HashMap<&str, usize> = std::collections::HashMap::new();
-        for commit in &view.commits {
-            *counts.entry(commit.author.as_str()).or_default() += 1;
-        }
-        let mut authors: Vec<(&str, usize)> = counts.into_iter().collect();
-        authors.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(b.0)));
-        // 当前按作者筛选时，列表里只剩这几位作者：也列出来，以便打勾、取消。
-        let mut list: Vec<String> = authors
-            .into_iter()
-            .take(30)
-            .map(|(a, _)| a.to_owned())
-            .collect();
-        for author in view.query.authors.iter().rev() {
-            if !list.contains(author) && *author != self.git.my_email {
-                list.insert(0, author.clone());
-            }
-        }
-        list
     }
 }
 

@@ -25,8 +25,8 @@ use winc_editor::format::Cancel;
 use winc_editor::{Document, DocumentId, LARGE_FILE, looks_binary};
 use winc_i18n::t;
 
-use crate::layout::{GIT_LANE, Ruler};
-use crate::theme::GUTTER_MARK_STRIP;
+use winc_layout::{GIT_LANE, Ruler};
+use winc_theme::GUTTER_MARK_STRIP;
 
 use crate::app::{App, UserEvent};
 

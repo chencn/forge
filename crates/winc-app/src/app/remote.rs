@@ -19,6 +19,7 @@ mod shell_setup;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::atomic::{AtomicU8, Ordering};
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, Mutex, PoisonError};
 
@@ -37,7 +38,7 @@ use crate::app::workspace::project::{
 };
 use crate::app::{App, TextField, UserEvent};
 use crate::askpass::{Listener, Question};
-use crate::layout::DialogPart;
+use winc_layout::DialogPart;
 
 pub(crate) use shell_setup::{Setup, prepare_scripts, script_root, shell_pending, shells};
 
@@ -48,13 +49,13 @@ pub(crate) use shell_setup::{Setup, prepare_scripts, script_root, shell_pending,
 /// 主目录、该目录的绝对路径和仍然存在的最近一级上级目录（进不去时为主目录），各占一行，退出码
 /// 为 [`MISSING`]。
 const RESOLVE: &str = concat!(
-    r#"p=$1; case $p in ""|"~") p=. ;; "~/"*) p=${p#"~/"} ;; esac; cd || exit 1; "#,
+    r#"p=$1; case $p in ""|"~") p=. ;; "~/"*) p=${p#"~/"} ;; esac; cd 2>/dev/null || cd / || exit 1; "#,
     r#"if [ -f "$p" ]; then cd -- "$(dirname -- "$p")" || exit 1; "#,
     r#"printf '%s/%s\n' "$(pwd -P)" "$(basename -- "$p")"; exit 4; fi; "#,
     r#"if [ -e "$p" ]; then cd -- "$p" && pwd -P; exit; fi; h=$(pwd -P); "#,
     r#"case $p in /*) w=$p ;; *) w=$h/$p ;; esac; printf '%s\n%s\n' "$h" "$w"; "#,
     r#"while [ ! -d "$p" ]; do p=$(dirname -- "$p"); done; "#,
-    r#"cd -- "$p" 2>/dev/null || cd; pwd -P; exit 3"#,
+    r#"cd -- "$p" 2>/dev/null || cd 2>/dev/null || cd /; pwd -P; exit 3"#,
 );
 
 /// [`RESOLVE`] 在目录不存在时的退出码。
@@ -90,6 +91,8 @@ pub(in crate::app) enum After {
     Browse,
     /// 连接中断后自动重新连接到已打开的目录：不向用户提问，失败时改为提示并提供按钮。
     Restore,
+    /// 在取得的主目录新建终端，不打开目录。
+    Terminal,
 }
 
 impl Reached {
@@ -126,8 +129,18 @@ pub(crate) struct RemoteState {
     abort: Option<remote::Abort>,
     /// 正在进行的连接在登录之后到达的阶段，由后台写入；还在连接网络或登录时为 `None`。
     stage: Arc<Mutex<Option<Stage>>>,
+    /// 正在下载远端服务程序的百分比（`0..=100`）；未在下载时为 `u8::MAX`。
+    download_progress: Arc<AtomicU8>,
+    /// 本次连接下载远端服务程序失败时的上下文，供界面提供「手动导入…」。
+    failed_download: Arc<Mutex<Option<programs::FailedDownload>>>,
+    /// 本次正在连接的目录参数，供手动导入成功后自动重试。
+    connecting_folder: String,
+    /// 下载失败后挂起的连接目标；用户手动导入服务程序后自动重试。
+    retry_after_import: Option<(Target, String, After)>,
     /// 正在进行的连接成功之后做什么。
     after: After,
+    /// 连接对话框中的连接成功之后做什么：浏览目录，或在主机上新建终端。
+    dialog_after: After,
     /// 连接对话框中填写的主机和端口；不是经对话框连接时为 `None`。对话框暂时让位给询问、
     /// 或连接失败后重新显示时按它恢复。
     form: Option<(String, String)>,
@@ -161,7 +174,12 @@ impl Default for RemoteState {
             lost: false,
             abort: None,
             stage: Arc::default(),
+            download_progress: Arc::new(AtomicU8::new(u8::MAX)),
+            failed_download: Arc::default(),
+            connecting_folder: String::new(),
+            retry_after_import: None,
             after: After::Open,
+            dialog_after: After::Browse,
             form: None,
             paused: false,
             stepping: false,
@@ -440,6 +458,19 @@ fn parse_destination(input: &str) -> Option<(Target, &str)> {
     Some((target, folder.trim()))
 }
 
+/// 读出对话框中填写的端口：1 到 65535 之间的数，空着时为 `Ok(None)`，其他写法为 `Err`。
+fn parse_port(text: &str) -> Result<Option<u16>, ()> {
+    match text.trim() {
+        "" => Ok(None),
+        text => text
+            .parse()
+            .ok()
+            .filter(|&port| port > 0)
+            .map(Some)
+            .ok_or(()),
+    }
+}
+
 /// `text` 是否像端口：非空，全是数字。数值是否有效由 [`Target`] 判断。
 fn is_port(text: &str) -> bool {
     !text.is_empty() && text.bytes().all(|b| b.is_ascii_digit())
@@ -481,6 +512,7 @@ type Notify = Arc<dyn Fn(Signal) + Send + Sync>;
 
 /// 建立到 `target` 的连接并登记；`ssh` 的输入请求交给 `listener`，没有时不允许它提问。连接
 /// 状况变化时调用 `notify`。
+#[allow(clippy::too_many_arguments)]
 fn connect(
     target: &Target,
     integrate: bool,
@@ -488,19 +520,26 @@ fn connect(
     notify: Option<&Notify>,
     abort: &remote::Abort,
     report: &dyn Fn(Stage),
+    on_progress: programs::Progress,
+    on_failure: Arc<Mutex<Option<programs::FailedDownload>>>,
 ) -> Result<(), String> {
     let deploy = Deploy {
         dir: hosts::server_dir(target).unwrap_or_default(),
-        programs: programs::programs(),
+        programs: programs::programs(on_progress, on_failure),
     };
     if deploy.programs.is_empty() {
         return Err(t!("workspace-remote-no-server").to_owned());
     }
-    let askpass = listener.and_then(Listener::askpass);
-    // 探测间隔和连接时限只在用户没有为该主机设置时添加，不覆盖用户的设置。
-    let options = remote::Ssh {
-        batch: askpass.is_none(),
-        ..remote::Ssh::filling(target)
+    let askpass = target
+        .ssh_target()
+        .and_then(|_| listener.and_then(Listener::askpass));
+    // 探测间隔和连接时限只在用户没有为该主机设置时添加，不覆盖用户的设置；本机容器不经 ssh。
+    let options = match target.ssh_target() {
+        Some(ssh_host) => remote::Ssh {
+            batch: askpass.is_none(),
+            ..remote::Ssh::filling(&ssh_host)
+        },
+        None => remote::Ssh::default(),
     };
     let prepare = |mut command: Command| {
         if let Some(askpass) = &askpass {
@@ -517,16 +556,22 @@ fn connect(
             t!("workspace-remote-unsupported-system", system = system)
         }
         ConnectError::TimedOut => t!("workspace-remote-install-timed-out").to_owned(),
+        ConnectError::Failed(reason) if reason.is_empty() => {
+            t!("workspace-remote-connection-failed").to_owned()
+        }
         // 取出的内容不对时没有原因，按下载的内容不对说明。
         ConnectError::Fetch(reason) if reason.is_empty() => {
             let reason = crate::web::Failure::Invalid.message();
             t!("workspace-remote-download-failed", error = reason)
         }
-        ConnectError::Fetch(reason) => t!("workspace-remote-download-failed", error = reason),
+        ConnectError::Fetch(reason) => reason,
         other => other.to_string(),
     };
     // 已知是登录 shell 为 cmd 或 PowerShell 的 Windows 主机时直接用那里的命令，不再先探测一次。
-    let known = windows_shell(target);
+    // 容器始终按 POSIX 方式进入，不做 Windows 主机探测。
+    let known = (!target.is_container())
+        .then(|| windows_shell(target))
+        .flatten();
     let deployed = match known {
         Some(shell) => Err(ConnectError::Windows(shell)),
         None => {
@@ -700,6 +745,7 @@ fn turn(target: &Target) -> Arc<Mutex<()>> {
 }
 
 /// 连接 `target`（已有连接时沿用）并取得 `folder` 的虚拟路径。
+#[allow(clippy::too_many_arguments)]
 fn open(
     target: &Target,
     integrate: bool,
@@ -708,6 +754,8 @@ fn open(
     notify: Option<&Notify>,
     abort: &remote::Abort,
     report: &dyn Fn(Stage),
+    on_progress: &programs::Progress,
+    on_failure: &Arc<Mutex<Option<programs::FailedDownload>>>,
 ) -> Outcome {
     if abort.is_aborted() {
         return Err(t!("workspace-remote-canceled").to_owned());
@@ -725,13 +773,31 @@ fn open(
     };
     let existing = remote::is_connected(target);
     if !existing {
-        connect(target, integrate, listener, notify, abort, report)?;
+        connect(
+            target,
+            integrate,
+            listener,
+            notify,
+            abort,
+            report,
+            Arc::clone(on_progress),
+            Arc::clone(on_failure),
+        )?;
     }
     match resolve(target, folder, abort) {
         Ok(outcome) => outcome,
         // 沿用的连接已经中断：重新连接一次。用户取消之后不再连接。
         Err(_) if existing && !abort.is_aborted() => {
-            connect(target, integrate, listener, notify, abort, report)?;
+            connect(
+                target,
+                integrate,
+                listener,
+                notify,
+                abort,
+                report,
+                Arc::clone(on_progress),
+                Arc::clone(on_failure),
+            )?;
             resolve(target, folder, abort).map_err(|e| e.to_string())?
         }
         Err(error) => Err(error.to_string()),
@@ -757,6 +823,7 @@ impl App {
 
     /// 连接主机 `host`（项目名菜单中列出的主机），连接后在面板中浏览其上的目录。
     pub(in crate::app) fn browse_remote_host(&mut self, host: &str) {
+        self.remote.dialog_after = After::Browse;
         self.open_connect_dialog(host, "", true);
     }
 
@@ -779,7 +846,9 @@ impl App {
         name.insert(host);
         self.show_form_dialog(FormKind::Connect, name, DialogPart::Branch);
         // 为这台主机指定过的密钥文件。
-        let key = (Target::with_port(host, port.parse().ok()))
+        let key = parse_port(port)
+            .ok()
+            .and_then(|port| Target::with_port(host, port))
             .and_then(|target| self.state.remote_key(target.as_str()))
             .unwrap_or_default()
             .to_owned();
@@ -806,20 +875,26 @@ impl App {
     pub(in crate::app) fn connect_plan(&self, dialog: &FormDialog) -> FormPlan {
         let (host, port) = (dialog.name.text().trim(), dialog.second.text().trim());
         let key = dialog.third.text().trim();
-        let problem = if !host.is_empty() && Target::with_port(host, None).is_none() {
-            Some(t!("workspace-remote-dialog-invalid-host"))
-        } else if !port.is_empty() && Target::with_port("host", port.parse().ok()).is_none() {
-            Some(t!("workspace-remote-dialog-invalid-port"))
+        let (problem, problem_in) = if !host.is_empty() && Target::with_port(host, None).is_none() {
+            (Some(t!("workspace-remote-dialog-invalid-host")), None)
+        } else if parse_port(port).is_err() {
+            (
+                Some(t!("workspace-remote-dialog-invalid-port")),
+                Some(DialogPart::Second),
+            )
         } else if !key.is_empty() && !key_exists(key) {
             // `ssh` 对不存在的密钥文件只是跳过，随后的失败看不出原因：在这里先说明。
-            Some(t!("workspace-remote-dialog-missing-key"))
+            (
+                Some(t!("workspace-remote-dialog-missing-key")),
+                Some(DialogPart::Third),
+            )
         } else {
-            None
+            (None, None)
         };
         FormPlan {
             enabled: !host.is_empty() && problem.is_none(),
             problem: problem.map(str::to_owned),
-            problem_in: None,
+            problem_in,
             confirm: match (dialog.running, self.remote_stage()) {
                 (None, _) => t!("workspace-remote-dialog-connect"),
                 (Some(_), None) => t!("workspace-remote-dialog-connecting"),
@@ -843,7 +918,9 @@ impl App {
             dialog.second.text().trim().to_owned(),
             dialog.third.text().trim().to_owned(),
         );
-        let Some(target) = Target::with_port(&host, port.parse().ok().filter(|_| !port.is_empty()))
+        let Some(target) = parse_port(&port)
+            .ok()
+            .and_then(|port| Target::with_port(&host, port))
         else {
             return;
         };
@@ -855,7 +932,7 @@ impl App {
             self.update_state(move |state| state.set_remote_key(host.as_str(), &key));
         }
         self.remote.form = Some((host, port));
-        self.remote_open(target, String::new(), After::Browse);
+        self.remote_open(target, String::new(), self.remote.dialog_after);
         self.request_redraw();
     }
 
@@ -907,7 +984,10 @@ impl App {
         }
         self.remote.form = None;
         self.cancel_remote();
-        self.open_remote_picker();
+        match self.remote.dialog_after {
+            After::Terminal => self.open_terminal_host_picker(),
+            _ => self.open_remote_picker(),
+        }
     }
 
     /// 询问答复之后回到连接对话框：连接仍在进行时按「正在连接」显示。
@@ -998,7 +1078,9 @@ impl App {
             let host = target.as_str();
             let message = match after {
                 After::Restore => t!("workspace-remote-reconnecting", host = host),
-                After::Open | After::Browse => t!("workspace-remote-connecting", host = host),
+                After::Open | After::Browse | After::Terminal => {
+                    t!("workspace-remote-connecting", host = host)
+                }
             };
             self.pin_notice(NoticeKey::Connect, message, NoticeAction::CancelConnect);
         }
@@ -1009,9 +1091,16 @@ impl App {
         remote::set_identity(&target, self.state.remote_key(target.as_str()));
         let stage = Arc::clone(&self.remote.stage);
         *stage.lock().unwrap_or_else(PoisonError::into_inner) = None;
+        let progress = Arc::clone(&self.remote.download_progress);
+        progress.store(u8::MAX, Ordering::Relaxed);
+        let failed_download = Arc::clone(&self.remote.failed_download);
+        *failed_download
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = None;
         let abort = remote::Abort::default();
         self.remote.abort = Some(abort.clone());
         self.remote.connecting = Some(target.clone());
+        self.remote.connecting_folder = folder.clone();
         self.remote.after = after;
         self.remote.declined = false;
         self.remote.password = None;
@@ -1019,6 +1108,7 @@ impl App {
         let slot = Arc::clone(&self.remote.outcome);
         let wake = self.link.proxy.clone();
         let staged = wake.clone();
+        let progressed = wake.clone();
         let questions = self.remote.questions.0.clone();
         let shell = self.format.formatter.shell().clone();
         let integrate = self.config.terminal_shell_integration != Some(false);
@@ -1054,17 +1144,44 @@ impl App {
                 _ => None,
             };
             let report = |reached| {
+                if reached != Stage::Fetching {
+                    progress.store(u8::MAX, Ordering::Relaxed);
+                }
                 *stage.lock().unwrap_or_else(PoisonError::into_inner) = Some(reached);
                 if let Some(proxy) = &staged {
                     let _ = proxy.send_event(UserEvent::RemoteStage);
                 }
             };
+            let progress_cb = Arc::clone(&progress);
+            let on_progress: programs::Progress = Arc::new(move |pct| {
+                progress_cb.store(pct, Ordering::Relaxed);
+                if let Some(proxy) = &progressed {
+                    let _ = proxy.send_event(UserEvent::RemoteStage);
+                }
+            });
             let (listener, notify) = (listener.as_ref(), notify.as_ref());
             let outcome = open(
-                &target, integrate, &folder, listener, notify, &abort, &report,
+                &target,
+                integrate,
+                &folder,
+                listener,
+                notify,
+                &abort,
+                &report,
+                &on_progress,
+                &failed_download,
             );
             *slot.lock().unwrap_or_else(PoisonError::into_inner) = Some(outcome);
         });
+    }
+
+    /// 正在下载远端服务程序的进度百分比（`0..=99`）；未在下载时为 `None`。
+    pub(crate) fn remote_download_progress(&self) -> Option<u8> {
+        if self.remote_stage() != Some(Stage::Fetching) {
+            return None;
+        }
+        let pct = self.remote.download_progress.load(Ordering::Relaxed);
+        (pct <= 100).then_some(pct)
     }
 
     /// 正在进行的连接在登录之后到达的阶段；没有连接在进行、还在连接网络或登录时为 `None`。
@@ -1080,14 +1197,67 @@ impl App {
         };
         if self.notices.shows(NoticeKey::Connect) {
             let host = target.as_str();
-            let message = match stage {
-                Stage::Fetching => t!("workspace-remote-preparing", host = host),
-                Stage::Uploading => t!("workspace-remote-installing", host = host),
-                Stage::Starting => t!("workspace-remote-starting", host = host),
+            let message = match (stage, self.remote_download_progress()) {
+                (Stage::Fetching, Some(percent)) => {
+                    t!(
+                        "workspace-remote-downloading",
+                        host = host,
+                        percent = percent
+                    )
+                }
+                (Stage::Fetching, None) => t!("workspace-remote-preparing", host = host),
+                (Stage::Uploading, _) => t!("workspace-remote-installing", host = host),
+                (Stage::Starting, _) => t!("workspace-remote-starting", host = host),
             };
             self.pin_notice(NoticeKey::Connect, message, NoticeAction::CancelConnect);
         }
         self.request_redraw();
+    }
+
+    /// 记录挂起重试目标并提示用户点击「手动导入…」选择已下载的服务程序。
+    fn notify_failed_download(
+        &mut self,
+        target: Target,
+        folder: String,
+        failed: programs::FailedDownload,
+    ) {
+        self.remote.retry_after_import = Some((target, folder, self.remote.after));
+        self.notify_with(
+            NoticeKind::Error,
+            t!(
+                "workspace-remote-download-notice",
+                reason = failed.reason.as_str()
+            ),
+            NoticeAction::ImportRemoteServer(failed.system),
+        );
+    }
+
+    /// 用户从文件选择器选定了手动下载的服务程序：校验并写入缓存后自动重试刚才失败的连接。
+    pub(in crate::app) fn remote_server_picked(&mut self, system: &str, path: &Path) {
+        match programs::import_server(system, path) {
+            Ok(_) => {
+                self.notify(
+                    NoticeKind::Info,
+                    t!("workspace-remote-import-ok", system = system),
+                );
+                if let Some((target, folder, after)) = self.remote.retry_after_import.take() {
+                    // 若连接对话框仍开着则切回「连接中」状态，否则清除 form 让右上角显示进度提示。
+                    if let Some(dialog) = self
+                        .overlays
+                        .form_dialog
+                        .as_mut()
+                        .filter(|d| matches!(d.kind, FormKind::Connect))
+                    {
+                        dialog.error = None;
+                        dialog.running = Some(CONNECTING);
+                    } else {
+                        self.remote.form = None;
+                    }
+                    self.remote_open(target, folder, after);
+                }
+            }
+            Err(error) => self.notify(NoticeKind::Error, error),
+        }
     }
 
     /// 处理后台连接的结果：成功时打开目录，失败时说明原因；用户取消输入时只提示已取消。
@@ -1102,6 +1272,16 @@ impl App {
             return;
         };
         let files = self.remote.files.take();
+        let connecting_folder = std::mem::take(&mut self.remote.connecting_folder);
+        let failed_download = self
+            .remote
+            .failed_download
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .take();
+        self.remote
+            .download_progress
+            .store(u8::MAX, Ordering::Relaxed);
         self.end_remote_questions();
         // 取消与完成同时发生时以取消为准：不打开用户已经放弃的目录。
         let aborted = (self.remote.abort.take()).is_some_and(|abort| abort.is_aborted());
@@ -1121,6 +1301,9 @@ impl App {
             self.open_connect_dialog(&host, &port, false);
             if let Some(dialog) = &mut self.overlays.form_dialog {
                 dialog.error = (!declined).then(|| error.clone());
+            }
+            if !declined && let Some(failed) = failed_download {
+                self.notify_failed_download(target, connecting_folder, failed);
             }
             return;
         }
@@ -1146,6 +1329,15 @@ impl App {
                 }
                 let native = |path: &Path| winc_backend::native_lossy(path).into_owned();
                 self.browse_remote_folder(target, native(&home), native(&nearest));
+            }
+            Ok(reached) if self.remote_enabled() && self.remote.after == After::Terminal => {
+                // 下一步：关闭连接对话框，在主机的主目录新建终端。
+                self.remote.form = None;
+                self.connect_dialog_steps_aside();
+                if self.remote.stepping {
+                    self.close_form_dialog();
+                }
+                self.new_terminal_on_host(&reached.into_folder());
             }
             Ok(reached) if self.remote_enabled() && self.remote.after == After::Browse => {
                 let folder = reached.into_folder();
@@ -1206,14 +1398,20 @@ impl App {
             Err(error) => {
                 // 重新连接失败后仍是断开的状态：下次获得焦点时再次提示。
                 self.remote.lost = false;
-                self.notify(
-                    NoticeKind::Error,
-                    t!(
+                if let Some(failed) = failed_download {
+                    self.notify_failed_download(target, connecting_folder, failed);
+                } else {
+                    let message = t!(
                         "workspace-remote-failed",
                         host = target.as_str(),
-                        error = error
-                    ),
-                );
+                        error = connection_summary(&error)
+                    );
+                    self.notify_with(
+                        NoticeKind::Error,
+                        message,
+                        NoticeAction::ConnectionError(error),
+                    );
+                }
             }
         }
     }
@@ -1304,252 +1502,4 @@ impl App {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    /// 同一台主机的连接共用一把锁，逐个进行；不同主机互不相干。
-    #[test]
-    fn connections_to_one_host_take_turns() {
-        let (here, there) = (
-            Target::new("turn-a").unwrap(),
-            Target::new("turn-b").unwrap(),
-        );
-        let (first, second) = (turn(&here), turn(&here));
-        assert!(Arc::ptr_eq(&first, &second));
-        let held = first.lock().unwrap();
-        assert!(second.try_lock().is_err());
-        assert!(turn(&there).try_lock().is_ok());
-        drop(held);
-        assert!(second.try_lock().is_ok());
-    }
-
-    #[test]
-    fn hosts_in_included_files_are_listed_once() {
-        let dir = std::env::temp_dir().join(format!("winc-ssh-include-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(dir.join("d")).unwrap();
-        let at = |name: &str| dir.join(name).display().to_string();
-        let main = format!(
-            "Host first\nInclude {} {}\nHost last\n",
-            at("d/*.conf"),
-            at("gone")
-        );
-        std::fs::write(dir.join("config"), main).unwrap();
-        std::fs::write(dir.join("d/b.conf"), "Host beta first\n").unwrap();
-        std::fs::write(dir.join("d/a.conf"), "Host alpha\n").unwrap();
-        std::fs::write(dir.join("d/skipped.txt"), "Host hidden\n").unwrap();
-        // 引入自己的文件不会一直读下去。
-        let again = format!("Host loop\nInclude {}\n", at("d/c.conf"));
-        std::fs::write(dir.join("d/c.conf"), again).unwrap();
-        let mut hosts = Vec::new();
-        hosts_in(&dir.join("config"), 0, &mut hosts);
-        assert_eq!(hosts, ["first", "last", "alpha", "beta", "loop"]);
-        std::fs::remove_dir_all(&dir).unwrap();
-    }
-
-    #[test]
-    fn a_chosen_key_file_is_written_relative_to_the_home_folder() {
-        let home = Path::new("/home/me");
-        let shown = |path| key_text(Path::new(path), Some(home));
-        assert_eq!(shown("/home/me/.ssh/id_ed25519"), "~/.ssh/id_ed25519");
-        assert_eq!(shown("/keys/work"), "/keys/work");
-        // 只是名字的前缀相同，不在主目录之下。
-        assert_eq!(shown("/home/mercury/key"), "/home/mercury/key");
-        assert_eq!(key_text(Path::new("/keys/work"), None), "/keys/work");
-    }
-
-    #[test]
-    fn a_missing_ssh_config_is_created_empty_and_an_existing_one_is_kept() {
-        let home = std::env::temp_dir().join(format!("winc-ssh-config-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&home);
-        let path = home.join(".ssh").join("config");
-        ensure_config(&path).unwrap();
-        assert_eq!(std::fs::read(&path).unwrap(), b"");
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            let mode = |path: &Path| std::fs::metadata(path).unwrap().permissions().mode() & 0o777;
-            assert_eq!((mode(path.parent().unwrap()), mode(&path)), (0o700, 0o600));
-        }
-        std::fs::write(&path, "Host devbox\n").unwrap();
-        ensure_config(&path).unwrap();
-        assert_eq!(std::fs::read(&path).unwrap(), b"Host devbox\n");
-        std::fs::remove_dir_all(&home).unwrap();
-    }
-
-    #[test]
-    fn destinations_split_into_a_host_and_a_folder() {
-        let parsed = |input| {
-            parse_destination(input).map(|(target, folder)| (target.as_str().to_owned(), folder))
-        };
-        let host = "me@devbox".to_owned();
-        assert_eq!(
-            parsed("me@devbox:/srv/app"),
-            Some((host.clone(), "/srv/app"))
-        );
-        assert_eq!(parsed("  me@devbox:~/x y  "), Some((host.clone(), "~/x y")));
-        assert_eq!(parsed("me@devbox"), Some((host.clone(), "")));
-        assert_eq!(parsed("me@devbox:"), Some((host, "")));
-        // 主机之后的内容原样作为目录，其中的 `:` 不再拆分。
-        assert_eq!(parsed("box:/a:b"), Some(("box".to_owned(), "/a:b")));
-        // IPv6 地址。
-        let ipv6 = "me@[2001:db8::1]".to_owned();
-        assert_eq!(parsed("me@2001:db8::1"), Some((ipv6.clone(), "")));
-        assert_eq!(parsed("me@[2001:db8::1]"), Some((ipv6.clone(), "")));
-        assert_eq!(parsed("me@[2001:db8::1]:~/app"), Some((ipv6, "~/app")));
-        assert_eq!(
-            parsed("[::1]:22022:/srv/a[1]:b"),
-            Some(("[::1]:22022".to_owned(), "/srv/a[1]:b"))
-        );
-        assert_eq!(
-            parsed("box:/srv/a[1]:b"),
-            Some(("box".to_owned(), "/srv/a[1]:b"))
-        );
-        assert_eq!(parsed("[::1]x:/srv"), None);
-        // 主机之后全是数字的一段是端口，其后才是目录。
-        assert_eq!(
-            parsed("me@box:22022"),
-            Some(("me@box:22022".to_owned(), ""))
-        );
-        assert_eq!(
-            parsed("me@box:22022:"),
-            Some(("me@box:22022".to_owned(), ""))
-        );
-        assert_eq!(
-            parsed("me@box:22022:~/app"),
-            Some(("me@box:22022".to_owned(), "~/app"))
-        );
-        assert_eq!(
-            parsed("box:22:/srv:x"),
-            Some(("box:22".to_owned(), "/srv:x"))
-        );
-        assert_eq!(parsed("box:~/2024"), Some(("box".to_owned(), "~/2024")));
-        // 不是有效的端口：不当作目录去连接。
-        assert_eq!(parsed("box:0"), None);
-        assert_eq!(parsed("box:99999"), None);
-        // 不能作为 `ssh` 主机参数的输入被拒绝：选项、空白和 shell 的特殊字符。
-        for input in [
-            "",
-            ":/srv",
-            "-oProxyCommand=x:/",
-            "a b:/",
-            "a;b:/",
-            "$(x):/",
-        ] {
-            assert_eq!(parsed(input), None, "{input:?}");
-        }
-    }
-
-    #[test]
-    fn hosts_come_from_the_host_lines_of_the_ssh_configuration() {
-        let config = "\
-# comment
-Host devbox
-  HostName 10.0.0.5
-  User me
-host = staging  \"build box\" *.internal !bastion
-Host *
-  ServerAliveInterval 30
-HOST=prod devbox
-Match host other
-Hostname not-a-host
-Include extra
-Host -oProxyCommand=x a;b
-";
-        // 通配和取反的规则、重复的名字、不能作为 `ssh` 主机参数的名字都不列出。
-        assert_eq!(config_hosts(config), ["devbox", "staging", "prod"]);
-        assert!(config_hosts("").is_empty());
-        // `Include` 的参数和通配的文件名。
-        let config = "Include config.d/* \"~/My Hosts/extra\"\ninclude=one\nHost x\n";
-        assert_eq!(
-            arguments(config, "include"),
-            ["config.d/*", "~/My Hosts/extra", "one"]
-        );
-        assert!(wild("*.conf", "work.conf") && wild("*", "anything") && wild("a?c", "abc"));
-        assert!(!wild("*.conf", "work.conf.bak") && !wild("a?c", "ac") && !wild("", "x"));
-        assert!(wild("", "") && wild("**", ""));
-    }
-
-    /// 经真实的 `ssh` 连接并取得主目录：需要环境变量 `WINC_TEST_SSH_TARGET`（免输入即可登录的
-    /// 主机）和 `WINC_SERVER_DIR`（其中有该主机所用系统的服务进程）。
-    #[test]
-    #[ignore = "需要一台可以免输入登录的主机"]
-    fn over_ssh() {
-        let target = Target::new(&std::env::var("WINC_TEST_SSH_TARGET").unwrap()).unwrap();
-        let visit = |folder| {
-            open(
-                &target,
-                true,
-                folder,
-                None,
-                None,
-                &remote::Abort::default(),
-                &|_| {},
-            )
-        };
-        let home = visit("~").unwrap().into_folder();
-        assert!(winc_backend::fs::is_dir(&home), "{}", home.display());
-        let sub = visit(".ssh").unwrap().into_folder();
-        assert_eq!(sub, home.join(".ssh"));
-        // 不存在的目录：给出主目录和仍然存在的最近一级上级目录。
-        let missing = visit("/winc/no/such/folder");
-        let Ok(Reached::Missing {
-            wanted,
-            home: found,
-            nearest,
-        }) = missing
-        else {
-            panic!("{missing:?}");
-        };
-        let root = winc_backend::virtual_path(&target, b"/");
-        assert_eq!(
-            wanted,
-            winc_backend::virtual_path(&target, b"/winc/no/such/folder")
-        );
-        assert_eq!((found, nearest), (home.clone(), root));
-        let gone = home.join(".ssh/winc-no-such-folder/inner");
-        let gone = winc_backend::locate(&gone).unwrap().path;
-        let gone = String::from_utf8_lossy(&gone).into_owned();
-        let missing = visit(&gone);
-        assert!(
-            matches!(&missing, Ok(Reached::Missing { nearest, .. }) if *nearest == sub),
-            "{missing:?}"
-        );
-
-        // 那台主机上登录 shell 的 `PATH` 和按名字查找程序：格式化工具由此找到。
-        let path = winc_editor::remote_env::login_path(&home).unwrap();
-        assert!(path.split(':').any(|dir| dir == "/usr/bin"), "{path}");
-        let names = ["sh".to_owned(), "winc-no-such-tool".to_owned()];
-        let found = winc_editor::remote_env::find_programs(&target, &names).unwrap();
-        let sh = found[0].as_deref().unwrap();
-        assert!(sh.is_absolute() && sh.ends_with("sh"), "{}", sh.display());
-        assert_eq!(found[1], None);
-
-        // shell 集成脚本在连接之后写到那台主机上，只有用户本人可以读；shell 随后列出。
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
-        while shell_pending(&target) && std::time::Instant::now() < deadline {
-            std::thread::sleep(std::time::Duration::from_millis(20));
-        }
-        assert!(
-            script_root(&target).is_some_and(|dir| dir.ends_with(winc_pty::scripts::REMOTE_DIR))
-        );
-        let found = shells(&target);
-        assert!(found.iter().all(|shell| shell.command.starts_with('/')));
-        assert!(!found.is_empty());
-        for (name, content) in winc_pty::scripts::remote() {
-            let file = home.join(winc_pty::scripts::REMOTE_DIR).join(name);
-            assert_eq!(
-                winc_backend::fs::read_to_string(&file).unwrap(),
-                content,
-                "{name}"
-            );
-            let mode = winc_backend::fs::metadata(&file)
-                .unwrap()
-                .unix
-                .unwrap()
-                .mode;
-            assert_eq!(mode & 0o077, 0, "{name}");
-        }
-        remote::disconnect(&target);
-    }
-}
+mod tests;

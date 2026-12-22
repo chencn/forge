@@ -2,7 +2,7 @@
 
 use super::*;
 use crate::app::PickerPart;
-use crate::keymap::Action;
+use winc_keymap::Action;
 
 impl App {
     /// 提交视图标题行「⋯」的菜单，自上而下：进行中的操作的继续、跳过和中止；拉取、推送、获取；储藏
@@ -279,22 +279,23 @@ impl App {
         self.git_commit_resumed();
     }
 
-    /// 提交视图是否按目录树显示更改列表：优先读配置 `git.commitTree`，未配置时 Git 模块打开
-    /// 则按目录树显示，关闭时返回状态文件中的设置。
+    /// 提交视图是否按目录树显示更改列表：优先读配置 `git.commitTree`，未配置时兼容旧状态文件。
     pub(crate) fn git_commit_tree_on(&self) -> bool {
-        self.config.git_commit_tree_on(self.state.commit_tree)
+        self.config
+            .git_commit_tree
+            .unwrap_or(self.state.commit_tree)
     }
 
     /// 在按目录排成树和平铺之间切换更改列表：与设置中「Git」一页的「树形显示更改」是同一项（`git.commitTree`）。
     pub(in crate::app) fn toggle_commit_layout(&mut self) {
-        self.settings_toggle(crate::layout::Setting::GitTree);
+        self.settings_toggle(winc_layout::Setting::GitTree);
     }
 
     /// 按设置使提交视图按目录树或平铺显示更改列表。
     pub(in crate::app) fn apply_commit_layout(&mut self) {
         let flat = !self.git_commit_tree_on();
         self.git.commit.set_flat(flat);
-        // 展开、收起动画保存着上一次布局的行，切换后立即按当前布局绘制。
+        // 展开、收起动画保存着旧模式的行，切换后立即按新模式绘制。
         self.git.commit.motion = None;
         self.git.commit.fold_motion = None;
         self.git.commit.shift = None;
@@ -350,7 +351,7 @@ impl App {
             MenuCommand::LogNewTag => {
                 let oid = self.git.status.as_ref().and_then(|s| s.oid.clone());
                 if let Some(oid) = oid {
-                    self.open_tag_prompt(oid);
+                    self.open_tag_dialog(oid);
                 }
             }
             MenuCommand::CommitSortBy(sort) => {
@@ -443,77 +444,52 @@ impl App {
         self.git.commit.scroll = self.git.commit.scroll.min(self.commit_max_scroll());
     }
 
-    /// 提交视图里一个文件的右键菜单选了 `command`。
+    /// 执行弹出菜单时记录的文件操作。仓库或文件状态已失效时不改动其他目标。
     pub(in crate::app) fn run_commit_file_command(
         &mut self,
-        command: crate::app::input::context_menu::MenuCommand,
-        path: PathBuf,
+        command: MenuCommand,
+        root: PathBuf,
+        paths: Vec<PathBuf>,
     ) {
-        use crate::app::input::context_menu::MenuCommand;
-        // 选中了多个文件时（菜单只有这几项）作用于选中的各个文件。
-        if self.commit_multi_selected() {
-            let paths = self.commit_selection();
-            match command {
-                MenuCommand::GitOpenFile => {
-                    for path in &paths {
-                        if self.may_be_file(path) {
-                            self.open_path(path);
-                        }
-                    }
-                    self.set_focus(Focus::Editor);
-                }
-                MenuCommand::GitRollbackFile => self.confirm_commit_rollback(paths),
-                MenuCommand::GitStashFiles => self.ask_stash_files(paths),
-                MenuCommand::CommitChangelistNew => {
-                    if let Some(root) = self.git.root.clone() {
-                        self.open_new_changelist_prompt(root, paths);
-                    }
-                }
-                MenuCommand::CommitChangelistMove(target) => {
-                    if let Some(root) = self.git.root.clone() {
-                        self.move_paths_to_changelist(root, paths, target);
-                    }
-                }
-                MenuCommand::CommitCheck(on) => self.set_commit_checked(&paths, on),
-                MenuCommand::CopyPath => self.copy_paths(&paths, false),
-                MenuCommand::CopyRelativePath => self.copy_paths(&paths, true),
-                MenuCommand::CopyFileName => self.copy_file_names(&paths),
-                _ => {}
-            }
+        let Some(path) = paths.first() else { return };
+        if self.commit_selection_root() != Some(root.as_path())
+            || !self
+                .status_in(&root, |status| {
+                    let changed: HashSet<_> = status.entries.iter().map(|e| &e.path).collect();
+                    paths.iter().all(|p| changed.contains(p))
+                })
+                .unwrap_or(false)
+        {
             return;
         }
         match command {
-            MenuCommand::GitShowDiff => self.select_commit_file(path),
+            MenuCommand::GitShowDiff => self.preview_commit_selection(path.clone()),
             MenuCommand::GitOpenFile => {
-                if self.may_be_file(&path) {
-                    self.open_path(&path);
-                    self.set_focus(Focus::Editor);
+                for path in &paths {
+                    if self.may_be_file(path) {
+                        self.open_path(path);
+                    }
                 }
+                self.set_focus(Focus::Editor);
             }
-            MenuCommand::GitRollbackFile => self.confirm_commit_rollback(vec![path]),
-            MenuCommand::GitStashFiles => self.ask_stash_files(vec![path]),
-            MenuCommand::CommitChangelistNew => {
-                if let Some(root) = self.git.root.clone() {
-                    self.open_new_changelist_prompt(root, vec![path]);
-                }
-            }
+            MenuCommand::GitRollbackFile => self.confirm_commit_rollback(paths),
+            MenuCommand::GitStashFiles => self.ask_stash_files(root, paths),
+            MenuCommand::CommitChangelistNew => self.open_new_changelist_prompt(root, paths),
             MenuCommand::CommitChangelistMove(target) => {
-                if let Some(root) = self.git.root.clone() {
-                    self.move_paths_to_changelist(root, vec![path], target);
-                }
+                self.move_paths_to_changelist(root, paths, target)
             }
-            MenuCommand::CommitCheck(on) => self.set_commit_checked(&[path], on),
-            MenuCommand::GitIgnore(file, kind) => self.git_ignore(&path, file, kind),
+            MenuCommand::CommitCheck(on) => self.check_commit_paths(&root, &paths, on),
+            MenuCommand::GitIgnore(file, kind) => self.git_ignore(path, file, kind),
             MenuCommand::CopyPath | MenuCommand::CopyRelativePath => {
-                self.copy_path(&path, command == MenuCommand::CopyRelativePath);
+                self.copy_paths(&paths, command == MenuCommand::CopyRelativePath);
             }
-            MenuCommand::CopyFileName => self.copy_file_names(&[path]),
-            MenuCommand::Reveal if self.local_entry_type(&path).is_some() => {
-                self.reveal_in_file_manager(&path);
+            MenuCommand::CopyFileName => self.copy_file_names(&paths),
+            MenuCommand::Reveal if self.local_entry_type(path).is_some() => {
+                self.reveal_in_file_manager(path)
             }
             MenuCommand::RevealInTree => {
                 self.show_files();
-                self.reveal_path(&path);
+                self.reveal_path(path);
             }
             _ => {}
         }

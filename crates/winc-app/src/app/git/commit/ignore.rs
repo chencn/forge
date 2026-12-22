@@ -3,6 +3,7 @@
 use winc_editor::git::{Change, IgnoreFile};
 
 use super::*;
+use crate::app::git::branch::Then;
 
 /// 忽略规则覆盖的范围。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -30,30 +31,29 @@ impl IgnoreKind {
 }
 
 impl App {
-    /// 返回 `path` 可以加入忽略规则的各种范围；不是当前仓库中未跟踪的文件或目录时为空。
+    /// 返回 `path` 可以加入忽略规则的各种范围；不是所属仓库中未跟踪的文件或目录时为空。
     ///
     /// 没有扩展名的文件没有「此扩展名」，仓库根目录下的文件没有「所在目录」；目录只能整个忽略。
     /// 文件树中的目录按其状态判断：含有未跟踪的文件、没有更显眼的更改时可以忽略。
     pub(in crate::app) fn ignore_kinds(&self, path: &Path) -> Vec<IgnoreKind> {
-        let Some(root) = self
-            .git
-            .root
-            .as_deref()
-            .filter(|root| path.starts_with(root))
-        else {
+        let Some((root, _)) = self.repo_of(path) else {
             return Vec::new();
         };
-        let mut entries = self.git.status.iter().flat_map(|s| &s.entries);
-        let entry = match entries.find(|e| e.path == path) {
-            Some(entry) if entry.untracked() => entry,
-            Some(_) => return Vec::new(),
-            None if path != root && self.git.decorations.get(path) == Some(&Change::Untracked) => {
+        let entry = self
+            .status_in(&root, |s| {
+                s.entries
+                    .iter()
+                    .find(|e| e.path == path)
+                    .map(|e| (e.untracked(), e.is_dir))
+            })
+            .flatten();
+        match entry {
+            Some((true, true)) => return vec![IgnoreKind::Directory],
+            Some((true, false)) => {}
+            None if path != root && self.git.change_of(path) == Some(Change::Untracked) => {
                 return vec![IgnoreKind::Directory];
             }
-            None => return Vec::new(),
-        };
-        if entry.is_dir {
-            return vec![IgnoreKind::Directory];
+            _ => return Vec::new(),
         }
         let mut kinds = vec![IgnoreKind::File];
         if path.extension().is_some() {
@@ -65,16 +65,16 @@ impl App {
         kinds
     }
 
-    /// 把 `path` 按范围 `kind` 写入当前仓库的忽略文件 `file`，完成后重新读取状态。
+    /// 把 `path` 按范围 `kind` 写入所属仓库的忽略文件 `file`，完成后重新读取状态。
     ///
     /// 在后台写入，已有相同的一行时不重复写入；完成或失败时提示。忽略整个目录时，目录中有
     /// 已跟踪的文件则不写入并提示原因。
     pub(in crate::app) fn git_ignore(&mut self, path: &Path, file: IgnoreFile, kind: IgnoreKind) {
-        let Some(root) = self.git.root.as_deref() else {
+        let Some((root, _)) = self.repo_of(path) else {
             return;
         };
         let Some(line) = path
-            .strip_prefix(root)
+            .strip_prefix(&root)
             .ok()
             .and_then(|p| ignore_line(p, kind))
         else {
@@ -91,42 +91,56 @@ impl App {
             IgnoreKind::Folder => path.parent().map(Path::to_path_buf),
             IgnoreKind::File | IgnoreKind::Extension => None,
         };
-        self.git_operate(what, move |git, root| {
+        self.git_operate_in(root, what, move |git, root| {
             if let Some(dir) = dir
                 && git.tracks_files_in(root, &dir)?
             {
                 return Err(t!("git-ignore-tracked-folder").to_owned());
             }
-            winc_editor::git::add_ignore_rule(root, file, &line).map(|()| String::new())
+            winc_editor::git::add_ignore_rule(root, file, &line)
+                .map(|()| (String::new(), Then::Nothing))
         });
     }
 
     /// 打开储藏的输入条，储藏 `paths` 中的文件（连同改名文件原来的路径）；说明可以为空。
-    pub(in crate::app) fn ask_stash_files(&mut self, paths: Vec<PathBuf>) {
-        let entries = self.git.status.iter().flat_map(|s| &s.entries);
+    pub(super) fn ask_stash_files(&mut self, root: PathBuf, paths: Vec<PathBuf>) {
         let mut all = Vec::new();
-        for entry in entries.filter(|e| paths.contains(&e.path)) {
-            all.push(entry.path.clone());
-            // 新加入暂存区的文件没有原来的路径。
-            all.extend(
-                entry
-                    .from
-                    .clone()
-                    .filter(|_| entry.staged != Some(Change::Added)),
-            );
-        }
+        self.status_in(&root, |status| {
+            for entry in status.entries.iter().filter(|e| paths.contains(&e.path)) {
+                all.push(entry.path.clone());
+                // 新加入暂存区的文件没有原来的路径。
+                all.extend(
+                    entry
+                        .from
+                        .clone()
+                        .filter(|_| entry.staged != Some(Change::Added)),
+                );
+            }
+        });
         if all.is_empty() {
             return;
         }
         let field = crate::field::TextField::default();
-        self.open_prompt(crate::app::PromptKind::StashFiles(all), field);
+        self.open_prompt(
+            crate::app::PromptKind::StashFiles { root, paths: all },
+            field,
+        );
     }
 
     /// 储藏 `paths` 中的文件（含未跟踪的文件），其余的更改留在工作区；说明是 `message`。
-    pub(in crate::app) fn git_stash_files(&mut self, message: &str, paths: Vec<PathBuf>) {
+    pub(in crate::app) fn git_stash_files(
+        &mut self,
+        root: PathBuf,
+        message: &str,
+        paths: Vec<PathBuf>,
+    ) {
+        if self.git_root_at(&root).is_none() {
+            return;
+        }
         let message = message.trim().to_owned();
-        self.git_operate(t!("git-op-stash").into(), move |git, root| {
+        self.git_operate_in(root, t!("git-op-stash").into(), move |git, root| {
             git.stash_paths(root, &message, &paths)
+                .map(|summary| (summary, Then::Nothing))
         });
     }
 }

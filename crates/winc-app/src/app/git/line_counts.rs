@@ -18,7 +18,7 @@ impl App {
         if let Some(cancel) = self.git.line_counts_running.take() {
             cancel.cancel();
         }
-        let shown = self.panels.sidebar.view == crate::layout::SidebarView::Commit;
+        let shown = self.panels.sidebar.view == winc_layout::SidebarView::Commit;
         if !self.git_line_counts_shown() || !shown {
             return;
         }

@@ -2,9 +2,11 @@
 //!
 //! 这些函数运行 `git` 或读取磁盘，都在后台线程调用。
 
+use winc_editor::Encoding;
 use winc_editor::git::VersionContent;
 
 use super::*;
+use crate::app::git::diffs::{checked_text, optional_worktree_text};
 use crate::app::git::image;
 use crate::app::git::merge::MergeReview;
 
@@ -107,25 +109,16 @@ pub(in crate::app) fn revision_text(
     let bytes = git
         .content_at(root, rev, path, cancel)
         .map_err(|e| t!("git-read-file-failed", name = name, error = e))?;
-    bytes.map(|b| checked_text(&b, name)).transpose()
+    bytes
+        .map(|b| checked_text(&b, name, None).map(|(text, _)| text))
+        .transpose()
 }
 
 /// 读取工作区中的文件 `path` 的文字；限制同 [`revision_text`]。读取磁盘，应在后台线程调用。
-pub(in crate::app) fn worktree_text(path: &Path, name: &str) -> Result<String, String> {
+pub(in crate::app) fn worktree_text(path: &Path, name: &str) -> Result<(String, Encoding), String> {
     let bytes = winc_backend::fs::read(path)
         .map_err(|e| t!("git-read-file-failed", name = name, error = e.to_string()))?;
-    checked_text(&bytes, name)
-}
-
-/// 把文件内容 `bytes` 解码为文字；超过 [`LARGE_FILE`] 或是二进制内容时返回说明原因的文字。
-fn checked_text(bytes: &[u8], name: &str) -> Result<String, String> {
-    if bytes.len() as u64 > LARGE_FILE {
-        return Err(t!("git-diff-too-large", name = name));
-    }
-    if looks_binary(bytes) {
-        return Err(t!("git-diff-binary", name = name));
-    }
-    Ok(decode_unknown(bytes).0)
+    checked_text(&bytes, name, None)
 }
 
 /// 在后台准备一个文件在两个版本之间的差异，见 [`commit_diffs`]。
@@ -251,7 +244,9 @@ fn stored_text(content: VersionContent, name: &str) -> Result<Option<String>, St
     match content {
         VersionContent::Absent => Ok(None),
         VersionContent::TooLarge(_) => Err(t!("git-diff-too-large", name = name)),
-        VersionContent::Bytes(bytes) => checked_text(&bytes, name).map(Some),
+        VersionContent::Bytes(bytes) => {
+            checked_text(&bytes, name, None).map(|(text, _)| Some(text))
+        }
     }
 }
 
@@ -266,7 +261,6 @@ fn revisions_view(
 ) -> DiffView {
     let name = winc_editor::display_name(&file.path);
     let language = winc_syntax::detect(&name);
-    let blame = |rev: &str, path: &Path| BlameSource::commit(root, path, rev);
     let mut old_side = DiffSide::new(
         revision_title(old, old_text.is_some()),
         old_text.as_deref().unwrap_or(""),
@@ -275,7 +269,7 @@ fn revisions_view(
     )
     .with_missing(old.is_some() && old_text.is_none());
     if let Some(rev) = old {
-        old_side = old_side.with_blame(blame(rev, from));
+        old_side = old_side.with_blame(BlameSource::commit(root, from, rev));
     }
     let mut view = DiffView::new_with(
         old_side,
@@ -286,24 +280,11 @@ fn revisions_view(
             language,
         )
         .with_missing(new_text.is_none())
-        .with_blame(blame(new, &file.path)),
+        .with_blame(BlameSource::commit(root, &file.path, new)),
         indent_heuristic,
     );
     view.snapshot_path = Some(file.path.clone());
     view
-}
-
-/// 读取工作区中的文件 `path` 的文字；文件不存在时为 `None`，其余限制同 [`revision_text`]。
-fn optional_worktree_text(path: &Path, name: &str) -> Result<Option<String>, String> {
-    match winc_backend::fs::read(path) {
-        Ok(bytes) => checked_text(&bytes, name).map(Some),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
-        Err(e) => Err(t!(
-            "git-read-file-failed",
-            name = name,
-            error = e.to_string()
-        )),
-    }
 }
 
 /// 文件 `path` 在版本 `rev` 里（重命名时为 `from`）与工作区里的并排差异：左边是该版本，右边是
@@ -321,7 +302,7 @@ pub(super) fn local_diff(
     }
     let name = winc_editor::display_name(path).into_owned();
     let old = revision_text(git, (root, rev, from), &name, &Cancel::default())?;
-    let new = optional_worktree_text(path, &name)?;
+    let (new, encoding) = optional_worktree_text(path, &name)?.unzip();
     let language = winc_syntax::detect(&name);
     let old_title = revision_title(Some(rev), old.is_some());
     let (new_title, editable) = match &new {
@@ -330,13 +311,8 @@ pub(super) fn local_diff(
     };
     let mut right = DiffSide::new(new_title, new.as_deref().unwrap_or(""), editable, language)
         .with_missing(new.is_none());
-    if new.is_some() {
-        // 此处没有工作区一侧的编码，按 UTF-8 追溯，与此前直接传文本字节相同。
-        right = right.with_blame(BlameSource::worktree(
-            root,
-            path,
-            winc_editor::Encoding::Utf8,
-        ));
+    if let Some(encoding) = encoding {
+        right = right.with_blame(BlameSource::worktree(root, path, encoding));
     }
     let mut view = DiffView::new_with(
         DiffSide::new(old_title, old.as_deref().unwrap_or(""), None, language)

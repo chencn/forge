@@ -2,12 +2,13 @@
 //! 写作 `↑M`，用 Git 新增的绿色。日志的分支树、分支选择器、同步按钮、其他仓库和状态栏共用。
 
 use cpui_render::{Color, Font, Frame, Rect};
-use winc_i18n::t;
 
 use crate::app::App;
+use winc_i18n::t;
+
 use crate::icons::{self, Direction};
-use crate::theme::Palette;
 use crate::view::{icon_center_y, ui_text_small};
+use winc_theme::Palette;
 
 /// 分支图标的宽度（逻辑像素），位于分支名左侧。
 pub(crate) const BRANCH_ICON: f32 = 14.0;

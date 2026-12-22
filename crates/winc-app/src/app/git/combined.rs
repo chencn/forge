@@ -427,7 +427,7 @@ impl App {
             return;
         };
         let (rows, view) = (self.combined_rows(), self.combined_parts().body.h);
-        let max = crate::layout::editor_max_scroll(rows, view, self.fonts.line_height);
+        let max = winc_layout::editor_max_scroll(rows, view, self.fonts.line_height);
         let row = row.clamp(0.0, max.max(0.0));
         set_scroll_line(&mut self.editor.documents[index], row);
         self.request_redraw();
@@ -523,7 +523,7 @@ impl App {
     /// 切换「合并差异视图」（`git.combinedDiff`）：差异标题栏上的按钮和命令面板，与设置中的
     /// 是同一项；正在看的视图随之切换（见 [`Self::apply_combined_view`]）。
     pub(in crate::app) fn toggle_combined_diff(&mut self) {
-        self.settings_toggle(crate::layout::Setting::GitCombinedDiff);
+        self.settings_toggle(winc_layout::Setting::GitCombinedDiff);
     }
 
     /// 提交视图列出的各个文件：（路径，比较的内容，状态），顺序同列表，收起的组和目录也算。
@@ -1465,8 +1465,8 @@ impl App {
             CombinedHit::Previous => self.step_combined_change(false),
             CombinedHit::Next => self.step_combined_change(true),
             CombinedHit::FoldFiles => self.fold_all_combined(!self.combined_files_folded()),
-            CombinedHit::Collapse => self.settings_toggle(crate::layout::Setting::DiffCollapse),
-            CombinedHit::Layout => self.settings_toggle(crate::layout::Setting::DiffInline),
+            CombinedHit::Collapse => self.settings_toggle(winc_layout::Setting::DiffCollapse),
+            CombinedHit::Layout => self.settings_toggle(winc_layout::Setting::DiffInline),
             CombinedHit::View => self.toggle_combined_diff(),
         }
         self.request_redraw();

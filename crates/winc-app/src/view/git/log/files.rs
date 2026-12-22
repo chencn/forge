@@ -12,11 +12,11 @@ use std::rc::Rc;
 use crate::app::animation::stage;
 use crate::app::git::log::{LogFileRow, PanelFold, RowName, dirs_open};
 use crate::app::{LabelCause, LabelView, TreeLabels};
-use crate::theme::TREE_INDENT;
 use crate::view::git::commit::{dir_parts, draw_name, file_parts, parts_width, shown_width};
 use crate::view::workspace::panel::over;
 use crate::view::workspace::sidebar::{FADE_FROM, NAME_FADE};
 use winc_editor::git::CommitFile;
+use winc_theme::TREE_INDENT;
 
 /// 文件行的底色比内容左右各宽该值（逻辑像素）。
 pub(in crate::view) const ROW_PAD: f32 = 6.0;
@@ -448,11 +448,13 @@ pub(super) fn row_base(
     lane: &Lane<'_>,
     (row, depth, end): (Rect, usize, f32),
     color: Option<Color>,
+    radii: [f32; 4],
     clip: Rect,
 ) -> Option<Rect> {
     let p = &*app.palette;
     let (x, _) = lane.content;
-    let right = end + 8.0;
+    // 与名字排版预留的行尾间距一致，截断的名字不应让底色伸出列表。
+    let right = end + ROW_PAD;
     let spill = (lane.spill.is_some() && right > row.right())
         .then(|| Rect::new(row.right(), row.y, right - row.right(), row.h));
     if let Some(color) = color {
@@ -461,9 +463,10 @@ pub(super) fn row_base(
             Some(_) => {
                 let pill = Rect::new(row.x, row.y, right - row.x, row.h);
                 let color = over(p.editor_bg, color);
-                frame.rect_clipped(pill, RADIUS_ROW, color, label_clip(lane, clip));
+                let corners = [radii[0], RADIUS_ROW, RADIUS_ROW, radii[3]];
+                frame.rect_clipped(pill, corners, color, label_clip(lane, clip));
             }
-            None => frame.rect_clipped(row, RADIUS_ROW, color, clip),
+            None => frame.rect_clipped(row, radii, color, clip),
         }
     }
     for level in 0..depth {
@@ -519,7 +522,15 @@ fn draw_dir_row(
     };
     let laid = lay_label(app, frame, &list.lane, (&text, row, hovered));
     let color = row_color(p, false, false, hovered);
-    let spill = row_base(app, frame, &list.lane, (row, *depth, laid.end), color, clip);
+    let spill = row_base(
+        app,
+        frame,
+        &list.lane,
+        (row, *depth, laid.end),
+        color,
+        [RADIUS_ROW; 4],
+        clip,
+    );
     let turned = match list.fold {
         Some(f) if f.parent == n => f.reveal(),
         _ => f32::from(u8::from(*open)),
@@ -588,7 +599,7 @@ fn draw_file_row(
     let laid = lay_label(app, frame, &list.lane, (&text, row, hovered));
     let color = row_color(p, chosen, focused, hovered);
     let place = (row, depth.unwrap_or(0), laid.end);
-    let spill = row_base(app, frame, &list.lane, place, color, clip);
+    let spill = row_base(app, frame, &list.lane, place, color, [RADIUS_ROW; 4], clip);
     let label_clip = label_clip(&list.lane, clip);
     draw_file_icon(frame, p, (icon, cy), &name, label_clip);
     draw_laid(app, frame, (&text, &laid, row), color, label_clip);

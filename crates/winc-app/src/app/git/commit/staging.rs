@@ -45,7 +45,7 @@ impl App {
         if !wanted || state == StageAll::Done {
             return false;
         }
-        if state != StageAll::Agreed && self.config.git_confirm_commit_all_on() {
+        if state != StageAll::Agreed && self.config.git_confirm_commit_all != Some(false) {
             self.ask_stage_all();
             return true;
         }
@@ -294,14 +294,14 @@ impl App {
 
     /// 打开或关闭暂存区视图：与设置中「Git」一页的「显示暂存区」是同一项（`git.stagingArea`）。
     pub(in crate::app) fn toggle_staging_area(&mut self) {
-        self.settings_toggle(crate::layout::Setting::GitStagingArea);
+        self.settings_toggle(winc_layout::Setting::GitStagingArea);
     }
 
     /// 按设置使提交视图成为暂存区视图或勾选式。
     ///
     /// 两种方式的记录互不相通：切换后勾选回到默认，暂存区中已有的内容不变。
     pub(in crate::app) fn apply_staging_view(&mut self) {
-        let on = self.config.git_staging_area_on();
+        let on = self.config.git_staging_area == Some(true);
         self.git.commit.set_staging(on);
         if !on && let Some(root) = self.git.root.clone() {
             self.git.commit.restore_picks_for(&root);
@@ -358,6 +358,10 @@ impl App {
         let Some(entry) = entries.find(|e| e.path == path) else {
             return Vec::new();
         };
+        self.change_items(entry)
+    }
+
+    pub(in crate::app) fn change_items(&self, entry: &Entry) -> Vec<MenuEntry> {
         let mut items = Vec::new();
         // 暂存与取消暂存只在暂存区视图中提供：勾选式下界面上没有暂存区。
         let staging = self.git.commit.staging();
@@ -445,7 +449,7 @@ impl App {
             self.pump_staging();
             return;
         }
-        self.git_refresh();
+        self.git_refresh_status();
         if std::mem::take(&mut self.git.commit.commit_queued) {
             self.git_commit_resumed();
         }

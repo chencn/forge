@@ -89,7 +89,7 @@ impl App {
                 (details.base.as_deref(), details.oid.as_str(), false)
             }
         };
-        let same = view.root.as_deref() == Some(source.root.as_path())
+        let same = view.selected_root() == Some(source.root.as_path())
             && source.old.as_deref() == old
             && source.new == new
             && source.worktree == worktree;
@@ -132,6 +132,7 @@ impl App {
         let shape = self.diff_files_shape();
         let key = RowsKey {
             panel: true,
+            root: Some(source.root.clone()),
             id: source.id(),
             len: source.files.len(),
             shape,

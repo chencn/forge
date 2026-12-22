@@ -1,5 +1,4 @@
-//! 日志左侧的分支面板：「全部分支」和分支选择器里的各组，按文件列表的样子排成树，正在看的那一个
-//! 铺选中的底色。
+//! 日志左侧的分支面板：分支和标签按文件列表的样子排成树，相邻的选中行连成一块。
 
 use super::files::{
     LABEL, Label, Lane, ROW_PAD, arrow_x, draw_laid, label_clip, lay_label, row_base,
@@ -19,9 +18,8 @@ const BRANCH_TOP_PAD: f32 = 4.0;
 /// 绘制分支面板，返回最大滚动距离（逻辑像素）；名字展开后仍写不下的行记进 `long`。
 ///
 /// 各行按文件列表的样子排成树（见 `files::draw_file_list`）：分组标题是折叠箭头、小号淡色的组名和右
-/// 端的数量徽标，组里的分支、标签和按 `/` 分出的目录缩进一层，上级各层有缩进参考线；当前分支打勾，
-/// 其余分支、标签前面是淡色的记号。正在按它筛选的行铺选中的底色，没有按分支筛选时「全部分支」铺选中
-/// 的底色。放不下的名字在截断处淡出，鼠标停着时展开成全名，可以伸到提交列表上面。
+/// 端的数量徽标，组里的分支、标签和按 `/` 分出的目录缩进一层。当前分支打勾，其余分支、标签前面
+/// 是淡色的记号。放不下的名字在截断处淡出，鼠标停着时展开成全名，可以伸到提交列表上面。
 pub(super) fn draw_branches(
     app: &App,
     frame: &mut Frame<'_>,
@@ -51,21 +49,25 @@ pub(super) fn draw_branches(
             p.separator,
         );
     }
-    let area = Rect::new(area.x, area.y, area.w - 1.0, area.h);
     // 打开、关闭途中面板只露出右边一段：各行按完整的宽度排，跟着右边缘从左边滑进、滑出。
-    let full = parts.branches_w - 1.0;
-    let slid = Rect::new(area.right() - full, area.y, full, area.h);
+    let full = parts.branches_w;
+    let slid = LogParts::branch_content(Rect::new(area.right() - full, area.y, full, area.h));
+    let area = Rect::new(area.x, area.y, area.w - 1.0, area.h);
     let filter = &view.query.branches;
     // 展开、收起途中按行数较多的那一版画（见 `PanelFold`）。
     let fold = app.git.log.branch_fold.as_ref();
     let rows = fold.map_or_else(|| app.log_branch_rows(), |f| f.rows.clone());
-    let opened = parts.branches.w >= parts.branches_w;
+    let is_selected = |i: usize| {
+        rows.get(i).is_some_and(|row| {
+            filter
+                .iter()
+                .any(|name| app.log_reference_matches(row, name))
+        })
+    };
+    let opened = parts.branches.w >= full;
     let lane = Lane {
         names: &app.git.log.branch_names,
-        content: (
-            slid.x + 6.0 + ROW_PAD,
-            (slid.w - 12.0 - 2.0 * ROW_PAD).max(0.0),
-        ),
+        content: (slid.x + ROW_PAD, (slid.w - 2.0 * ROW_PAD).max(0.0)),
         clip: area,
         // 全名可以伸到提交列表上面，右边留 8 逻辑像素；打开、关闭途中不伸出。
         spill: opened.then_some(parts.list.right() - 8.0),
@@ -75,21 +77,17 @@ pub(super) fn draw_branches(
     let mut spills = Vec::new();
     for (i, row) in rows.iter().enumerate() {
         let (y, clip) = fold_slot(fold, (top, i), area);
-        let band = Rect::new(slid.x + 6.0, y, (slid.w - 12.0).max(0.0), BRANCH_ROW);
+        let band = Rect::new(slid.x, y, slid.w, BRANCH_ROW);
         if clip.h <= 0.0 || band.bottom() < clip.y || band.y > clip.bottom() {
             continue;
         }
         let target = LogTarget::BranchRow(i);
-        // 动画期间行在移动，不画悬停、不记命中范围。
-        let over = |target| fold.is_none() && idle && app.pointer.hover == Hover::Log(target);
+        // 折叠行及其上方的行位置不变，动画期间也能立即再次点击。
+        let stable = fold.is_none_or(|f| i <= f.parent);
+        let over = |target| stable && idle && app.pointer.hover == Hover::Log(target);
         let star_hovered = over(LogTarget::StarBranch(i));
         let hovered = star_hovered || over(target);
-        let named = |name: Option<&String>| name.is_some_and(|n| filter.contains(n));
-        let chosen = match row {
-            BranchRow::Branch { index, .. } => named(app.git.branches.get(*index).map(|b| &b.name)),
-            BranchRow::Tag(index) => named(app.git.tags.get(*index)),
-            _ => false,
-        };
+        let chosen = is_selected(i);
         let (starable, starred) = match row {
             BranchRow::Branch { index, .. } => (
                 true,
@@ -108,6 +106,7 @@ pub(super) fn draw_branches(
             starred,
             star_hovered,
             color: row_color(p, chosen, false, hovered),
+            radii: row_radii(i, chosen, is_selected),
             clip,
             turned: match fold {
                 Some(f) if f.parent == i => Some(f.reveal()),
@@ -118,7 +117,7 @@ pub(super) fn draw_branches(
         if out.cut {
             long.push(i);
         }
-        if fold.is_none() {
+        if stable {
             // 星标按钮排在整行之前；长分支名伸出面板时，星标后于 `spill` 入队（下文倒序插到队首）
             // 以确保星标始终先于 `spill` 命中。
             if let Some(spill) = out.spill.filter(|_| hovered) {
@@ -134,7 +133,7 @@ pub(super) fn draw_branches(
     }
     // 右边缘的命中范围向两侧各扩展 3 逻辑像素，放在命中表最前面，先于各行判定；打开、关闭
     // 途中不能拖动。
-    if parts.branches.w >= parts.branches_w {
+    if opened {
         let edge = Rect::new(
             area.right() - 3.0,
             parts.header.y,
@@ -168,6 +167,7 @@ struct BranchLine<'a> {
     star_hovered: bool,
     /// 行的底色；没有时为 `None`。
     color: Option<Color>,
+    radii: [f32; 4],
     /// 能画的范围：展开、收起途中只到已露出的一段。
     clip: Rect,
     /// 这一行正在展开、收起时箭头转过的比例；没有时按是否展开画。
@@ -199,6 +199,7 @@ fn draw_branch_row(
             line.lane,
             (band, 0, band.x),
             line.color,
+            line.radii,
             line.clip,
         );
         let turned = line.turned.unwrap_or(f32::from(u8::from(open)));
@@ -332,12 +333,7 @@ fn draw_branch_row(
             icons::ref_icon(frame, icons::RefMark::Tag, at, p.text_dim, line.clip);
             out
         }
-        BranchRow::All
-        | BranchRow::LocalAll
-        | BranchRow::RemoteAll
-        | BranchRow::FavoriteAll
-        | BranchRow::Create(_)
-        | BranchRow::CurrentHead(_) => BranchOut {
+        BranchRow::Head | BranchRow::Create(_) | BranchRow::CurrentHead(_) => BranchOut {
             spill: None,
             cut: false,
             star: None,
@@ -382,7 +378,9 @@ fn draw_ref_name(
     let laid = lay_label(app, frame, &lane, (&label, band, line.hovered));
     // 分支树不画竖向缩进参考线（避免穿过左侧星标与造成视觉杂乱），仅靠缩进和折叠箭头表达层级。
     let place = (band, 0, laid.end + counts_w);
-    let spill = row_base(app, frame, line.lane, place, line.color, line.clip);
+    let spill = row_base(
+        app, frame, line.lane, place, line.color, line.radii, line.clip,
+    );
     let clip = label_clip(&lane, line.clip);
     draw_laid(app, frame, (&label, &laid, band), line.color, clip);
     let at = (laid.end + COUNT_GAP, band);

@@ -31,9 +31,7 @@ impl App {
                 self.diff.land = land;
             }
             None => {
-                self.git.log.open_first = (self.log_view())
-                    .and_then(|view| view.selected_oid())
-                    .map(str::to_owned);
+                self.git.log.open_first = (self.log_view()).and_then(|view| view.selected_key());
             }
         }
     }

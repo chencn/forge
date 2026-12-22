@@ -18,7 +18,7 @@ use std::sync::mpsc::{Receiver, Sender, channel};
 
 use cpui_render::Rect;
 use winc_core::Lines;
-use winc_editor::diff_view::{BlameSource, DiffSide, DiffView};
+use winc_editor::diff_view::{BlameSource, BlameVersion, DiffSide, DiffView};
 use winc_editor::git::Change;
 use winc_editor::git::merge::{self, Conflict, Pick, SideAlign};
 use winc_editor::{Document, DocumentId};
@@ -88,17 +88,6 @@ pub(crate) struct MergeReview {
     pub texts: [String; 2],
 }
 
-/// 审阅时结果一栏逐行追溯的来源。
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct ReviewSource {
-    /// 所在仓库的根目录。
-    pub root: PathBuf,
-    /// 合并结果中的文件路径。
-    pub path: PathBuf,
-    /// 合并提交的提交号。
-    pub rev: String,
-}
-
 /// 三栏合并两侧的内容。
 pub(crate) struct MergePanes {
     /// 对应的文档。
@@ -110,7 +99,7 @@ pub(crate) struct MergePanes {
     /// 三栏（左、结果、右）是否显示逐行追溯；审阅时才有意义，默认全关。
     pub blamed: [bool; 3],
     /// 审阅时结果一栏逐行追溯的来源；冲突的三栏为 `None`。
-    pub review: Option<ReviewSource>,
+    pub review: Option<BlameSource>,
     /// 审阅时从标签上取下的两栏差异，三栏放不下时交还（见 [`App::fit_merge_review`]）。
     fallback: Option<Box<DiffView>>,
     /// 两侧与文档的行对应关系，以及计算时的文档版本号。
@@ -399,10 +388,10 @@ impl App {
             kind: PanesKind::Review,
             sides,
             blamed: [false; 3],
-            review: Some(ReviewSource {
+            review: Some(BlameSource {
                 root: review.root,
                 path: review.path,
-                rev: review.oid,
+                version: BlameVersion::Commit(review.oid),
             }),
             fallback: None,
             aligned: None,

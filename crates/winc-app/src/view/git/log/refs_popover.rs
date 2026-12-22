@@ -47,7 +47,7 @@ pub(in crate::view) fn draw_refs_popover(app: &mut App, frame: &mut Frame<'_>) {
         v.commits
             .iter()
             .enumerate()
-            .find(|(_, c)| c.oid == popover.oid)
+            .find(|(_, c)| popover.key.matches(c))
             .map(|(i, c)| (i, c.clone()))
     }) else {
         app.git.log.refs_popover = None;

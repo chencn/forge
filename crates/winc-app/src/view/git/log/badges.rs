@@ -242,12 +242,11 @@ pub(super) fn draw_log_badges(
     hits: &mut Vec<(Rect, LogTarget)>,
 ) {
     let mut x = x;
-    let popover_oid = app.git.log.refs_popover.as_ref().map(|p| p.oid.as_str());
-    let row_oid = app
-        .log_view()
-        .and_then(|v| v.commits.get(row_index))
-        .map(|c| c.oid.as_str());
-    let popover_here = popover_oid.is_some() && popover_oid == row_oid;
+    let popover_here = app.git.log.refs_popover.as_ref().is_some_and(|p| {
+        app.log_view()
+            .and_then(|v| v.commits.get(row_index))
+            .is_some_and(|c| p.key.matches(c))
+    });
     for badge in badges {
         let rect = draw_badge(app, frame, (x, row), badge, clip);
         let target = match badge.label_index {

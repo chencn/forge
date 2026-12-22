@@ -580,15 +580,10 @@ fn draw_other_file(
         let name = entry.path.file_name()?.to_string_lossy().into_owned();
         let dir = entry.path.parent().and_then(|d| d.strip_prefix(root).ok());
         let dir = dir.map(|d| d.to_string_lossy().into_owned());
-        let change = match side {
-            Some(true) => entry.staged.unwrap_or(entry.shown()),
-            Some(false) => entry.unstaged.unwrap_or(entry.shown()),
-            None => entry.shown(),
-        };
+        let change = file_change(entry, side);
         let stats = file_line_stats(status, entry, side.is_some(), side == Some(true));
         let fixed = entry.conflicted();
-        let selected = (app.git.commit.other_selected.as_ref())
-            .is_some_and(|(r, path)| r == root && *path == entry.path);
+        let selected = app.other_file_selected(root, entry, side);
         let diag = (!entry.is_dir && change != Change::Deleted)
             .then(|| app.file_diagnostics(&entry.path).severity())
             .flatten();
@@ -661,15 +656,8 @@ fn draw_other_file(
     if let Some(stat) = &stat {
         stat.draw(app, frame, band, 1.0, list);
     }
-    ui_text_small(
-        frame,
-        app,
-        letter_x,
-        band,
-        &letter,
-        git_color(p, change),
-        list,
-    );
+    let color = git_color(p, change);
+    ui_text_small(frame, app, letter_x, band, &letter, color, list);
     let text_end = match (strip, &stat) {
         (Some(s), _) => s.first.x - 4.0,
         (None, Some(stat)) => stat.text_end(),
@@ -684,7 +672,7 @@ fn draw_other_file(
         frame,
         (text_x, band),
         &parts,
-        (file_color(change, p), |_| 1.0),
+        (color, |_| 1.0),
         "",
         clip,
     );

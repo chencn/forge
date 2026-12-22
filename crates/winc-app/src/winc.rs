@@ -8,6 +8,8 @@
 mod plugin_runs;
 mod plugin_watch;
 mod quit;
+mod tab_windows;
+pub use tab_windows::MovingTab;
 mod settings;
 pub use settings::{EditorRequest, LspSettingsAction};
 mod theme_watch;
@@ -124,6 +126,10 @@ pub enum Request {
     OpenOutside(PathBuf),
     /// 新建一个窗口，把窗口 `.0` 交出的文档 `.1` 放进去；不能新建窗口时交还窗口 `.0`。
     MoveToNewWindow(WindowKey, Handoff),
+    /// 在来源窗口列出可接收所选文档的其他编辑器窗口。
+    PickTabWindow(WindowKey, Vec<winc_editor::DocumentId>),
+    /// 将来源窗口中仍然打开的文档移入目标窗口。
+    MoveTabs(WindowKey, WindowKey, Vec<MovingTab>),
     /// 把窗口 `.0` 切到前台（它开着要打开的目录）；有激活令牌 `.1` 时凭它切换（Wayland）。
     Focus(WindowKey, Option<String>),
     /// 在当前系统窗口里打开一个项目会话并切到它；已经开着时只切到它。
@@ -277,6 +283,8 @@ pub struct Shared {
     documents: RefCell<Vec<(WindowKey, PathBuf)>>,
     /// 窗口的个数（含关着、等着从程序坞叫回来的窗口）。
     count: Cell<usize>,
+    /// 编辑会话的个数（含同一系统窗口后台的项目会话），供跨窗口移动判断。
+    sessions: Cell<usize>,
     requests: RefCell<Vec<Request>>,
     /// 文件树里剪切的各项：剪贴板里还是这些文件时，粘贴到文件树是把它们移过去（之后清掉）。
     ///
@@ -430,6 +438,11 @@ impl Shared {
     /// 是否还有别的窗口。
     pub fn others(&self) -> bool {
         self.count.get() > 1
+    }
+
+    /// 是否还有别的编辑会话（含同一系统窗口后台的项目会话）。
+    pub fn other_sessions(&self) -> bool {
+        self.sessions.get() > 1
     }
 
     /// 记录请求 `request`，由 [`Winc`] 在处理完当前事件后执行。
@@ -941,6 +954,19 @@ impl Winc {
             .filter(|slot| !slot.app.is_settings_window())
             .count();
         self.shared.count.set(editors);
+        let sessions = self
+            .windows
+            .iter()
+            .map(|slot| {
+                usize::from(!slot.app.is_settings_window())
+                    + slot
+                        .parked
+                        .iter()
+                        .filter(|p| !p.app.is_settings_window())
+                        .count()
+            })
+            .sum();
+        self.shared.sessions.set(sessions);
         let windows: Vec<(WindowKey, Weak<Window>)> = self
             .windows
             .iter()
@@ -1087,6 +1113,8 @@ impl Winc {
                             app.adopt_documents(documents.take());
                         }
                     }
+                    Request::PickTabWindow(from, ids) => self.pick_tab_window(from, ids),
+                    Request::MoveTabs(from, to, tabs) => self.move_tabs(from, to, tabs),
                     Request::Focus(key, token) => {
                         // 先切到目标会话：它在后台时把同一个系统窗口交给它，再设置令牌、提到前台。
                         self.activate(key);

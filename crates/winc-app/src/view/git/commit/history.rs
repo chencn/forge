@@ -408,7 +408,7 @@ fn card_lines<'a>(
     let mut lines: Vec<Cow<'a, str>> = Vec::new();
     for paragraph in message.lines() {
         let measure = |text: &str| frame.measure(Font::ui(size), text);
-        let wrapped = crate::layout::wrap_text(paragraph, room, measure);
+        let wrapped = winc_layout::wrap_text(paragraph, room, measure);
         match wrapped.is_empty() {
             true => lines.push(Cow::Borrowed("")),
             false => lines.extend(wrapped.into_iter().map(Cow::Borrowed)),

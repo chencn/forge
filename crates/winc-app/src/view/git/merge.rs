@@ -9,10 +9,10 @@ use winc_editor::git::merge::{AlignSegment, Conflict, Pick};
 use winc_i18n::t;
 
 use crate::app::git::merge::{MergePanes, MergeTarget, PANE_HEADER, PanesKind};
-use crate::theme::DiffShade;
 use crate::view::diff::draw_ribbon;
 use crate::view::editor::{blame_ages, draw_blame_cell};
 use crate::view::*;
+use winc_theme::DiffShade;
 
 /// 标记行上的按钮，从左到右排列；冲突序号以 `usize::MAX` 占位，绘制时替换为当前冲突的序号。
 const ACTIONS: [MergeTarget; 4] = [
@@ -330,7 +330,7 @@ fn draw_folded_conflict(
 /// 返回三栏合并中悬停部件 `target` 的提示：上一处、下一处冲突带快捷键，追溯一栏的一格是
 /// 那一行的提交。
 pub(in crate::view) fn tooltip(app: &App, target: MergeTarget) -> Option<(Rect, String)> {
-    use crate::layout::with_key;
+    use winc_layout::with_key;
     if let MergeTarget::BlameCell(part, line) = target {
         return app.merge_blame_tip(part, line);
     }

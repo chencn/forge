@@ -10,7 +10,7 @@ use std::path::PathBuf;
 use std::sync::{Arc, PoisonError};
 
 use crate::app::git::PushPreview;
-use winc_editor::git::unique_dir;
+use winc_editor::git::{TransferPreview, unique_dir};
 use winc_i18n::t;
 
 use super::branch::{local_name, split_upstream};
@@ -24,7 +24,7 @@ use crate::app::animation::{CONFIRM_MOTION, Clock};
 use crate::app::editor::find::ref_name_field;
 use crate::app::{App, Focus, Hover, TextField, UserEvent};
 use crate::askpass::Prompt;
-use crate::layout::{DialogLayout, DialogPart};
+use winc_layout::{DialogLayout, DialogPart};
 
 /// 表单对话框是哪一种。
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -45,14 +45,14 @@ pub(crate) enum FormKind {
     PluginGit(crate::app::plugins::PluginGitForm),
     /// 新建插件：标识、名称、位置，见 [`crate::app::plugins`]。
     NewPlugin,
+    /// 新建标签：名称、说明（可不填）；`at` 是标签指向的提交（完整的提交号）。
+    Tag { at: String },
     /// 添加远程仓库，或修改 `editing` 的地址。
     Remote { editing: Option<String> },
     /// 在 Git 日志中转到一个提交：输入提交号、分支名或标签名。
     GoToRevision,
     /// 把 Git 日志中的提交 `commit` 与输入的提交号、分支名或标签名比较。
     CompareRevision { commit: String },
-    /// 按路径筛选 Git 日志：输入相对仓库根目录的路径或通配。
-    LogPath,
     /// 手动添加仓库：输入仓库中一个目录的路径，绝对路径或相对于打开的目录。
     AddRepository,
     /// 为指定的最近目录或项目设置别名。
@@ -65,6 +65,23 @@ pub(crate) enum FormKind {
     ForwardPort(winc_backend::Target),
     /// 推送或拉取：远程、分支、会送出或带来的提交；推送可一并推送标签，拉取可选变基。
     Transfer(Box<TransferForm>),
+}
+
+impl FormKind {
+    /// 表单操作是否作用于当前仓库（仓库切换后需关闭，避免误操作到新仓库）。
+    pub(in crate::app) fn is_git_repository_scoped(&self) -> bool {
+        matches!(
+            self,
+            Self::Worktree
+                | Self::Branch { .. }
+                | Self::Tag { .. }
+                | Self::Remote { .. }
+                | Self::GoToRevision
+                | Self::CompareRevision { .. }
+                | Self::Rebase(..)
+                | Self::Transfer(..)
+        )
+    }
 }
 
 /// 推送或拉取对话框的方向。
@@ -87,28 +104,27 @@ pub(crate) struct TransferForm {
     pub remote: String,
     /// 默认的远程分支：上游的分支名，没有上游时与当前分支同名。
     pub target: String,
-    /// 会送出（推送）或带来（拉取）的提交的标题，最新的在前；提交多时只有最新的几个。
-    pub subjects: Vec<String>,
-    /// 会送出或带来的提交数。
-    pub total: usize,
-    /// 提交列表按哪个目标读出（远程、分支）；改了目标以后在后台重读，读到时换上。
-    pub read_for: (String, String),
+    /// 当前目标的预览，等待后台读取时为 `None`。
+    pub commits: Option<TransferPreview>,
+    /// 最近一次请求的目标（远程、分支）。
+    read_for: (String, String),
     /// 提交列表占的行数：打开以来最多的一次，改目标时对话框不忽高忽低。
     pub rows: usize,
     /// 推送的源；拉取时是 [`PushSource::Head`]。
     pub source: PushSource,
 }
 
-impl TransferForm {
-    /// 提交列表占几行：每个标题一行，没有列出的提交另占一行；没有待推送的提交时是一行说明。
-    pub(crate) fn lines(&self) -> usize {
-        let more = usize::from(self.total > self.subjects.len());
-        (self.subjects.len() + more).max(1)
-    }
+/// 提交号、分支名和标签名不能含空白或以 `-` 开头。
+fn invalid_revision(name: &str) -> bool {
+    name.starts_with('-') || name.contains(char::is_whitespace)
 }
 
-/// 推送或拉取对话框改了目标后在后台读到的提交：读的目标（远程、分支）、标题和总数。
-pub(crate) type TransferCommits = ((String, String), Vec<String>, usize);
+/// 每个提交标题一行，未列出的提交另占一行，读取中或没有提交时保留一行说明。
+fn preview_rows(commits: Option<&TransferPreview>) -> usize {
+    let Some(commits) = commits else { return 1 };
+    let shown = commits.subjects.len();
+    (shown + usize::from(commits.total > shown)).max(1)
+}
 
 impl FormKind {
     /// 返回使用询问对话框版式的表单的内容；其他表单返回 `None`。
@@ -116,11 +132,11 @@ impl FormKind {
         match self {
             FormKind::Question(prompt, origin) => Some(QuestionView::of(prompt, origin.as_deref())),
             FormKind::Remote { editing } => Some(QuestionView::remote(editing.as_deref())),
+            FormKind::Tag { at } => Some(QuestionView::new_tag(at)),
             FormKind::Connect => Some(QuestionView::connect()),
             FormKind::ForwardPort(target) => Some(QuestionView::forward_port(target.as_str())),
             FormKind::GoToRevision => Some(QuestionView::go_to_revision()),
             FormKind::CompareRevision { commit } => Some(QuestionView::compare_revision(commit)),
-            FormKind::LogPath => Some(QuestionView::log_path()),
             FormKind::AddRepository => Some(QuestionView::add_repository()),
             FormKind::RenameGroup(_) => Some(QuestionView::rename_group()),
             FormKind::Worktree
@@ -155,7 +171,7 @@ pub(crate) struct FormDialog {
     pub new_window: bool,
     /// 分支建好以后签出它。
     pub checkout: bool,
-    /// 从远程分支新建分支时，是否将其设为新分支的上游。
+    /// 新建分支时是否跟踪远程分支；推送时是否使用带租约的强制推送。
     pub track: bool,
     /// 鼠标悬停的部件。
     pub hover: Option<DialogPart>,
@@ -210,6 +226,39 @@ impl App {
         self.open_form_dialog(FormKind::Branch { at }, from);
     }
 
+    /// 打开新建标签对话框：在提交 `at` 上建标签（来自日志中提交的右键菜单），填名称和可不填的
+    /// 说明。
+    pub(in crate::app) fn open_tag_dialog(&mut self, at: String) {
+        if self.overlays.form_dialog.is_some() {
+            return;
+        }
+        self.show_form_dialog(FormKind::Tag { at }, ref_name_field(), DialogPart::Branch);
+        if let Some(dialog) = &mut self.overlays.form_dialog {
+            dialog.second = TextField::default();
+        }
+    }
+
+    /// 按名称 `name` 说明新建标签对话框能不能创建：名称不能含空白或以 `-` 开头，也不能已经有了。
+    fn tag_plan(&self, name: &str) -> FormPlan {
+        let name = name.trim();
+        let problem = if invalid_revision(name) {
+            Some(t!("git-tag-new-invalid"))
+        } else if self.git.tags.iter().any(|tag| tag == name) {
+            Some(t!("git-tag-new-exists"))
+        } else {
+            None
+        };
+        FormPlan {
+            enabled: !name.is_empty() && problem.is_none(),
+            problem: problem.map(str::to_owned),
+            problem_in: None,
+            confirm: t!("git-form-create"),
+            base: String::new(),
+            base_enabled: false,
+            dir: None,
+        }
+    }
+
     /// 打开推送对话框，列出 `preview` 中会送出的提交。
     ///
     /// 远程和目标先填实际推到的目标（远程配置了推送的引用时，例如代码评审的 `refs/for/<分支>`），
@@ -221,8 +270,7 @@ impl App {
         let PushPreview {
             intent,
             source,
-            subjects,
-            total,
+            commits,
             destination,
         } = preview;
         let (branch, tracked) = match &source {
@@ -235,9 +283,8 @@ impl App {
             (_, None, Some(tracked)) => tracked,
             (_, None, None) => (String::new(), branch.clone()),
         };
-        let commits = Some((subjects, total));
         let direction = Direction::Push(intent);
-        self.show_transfer_dialog(direction, source, branch, (remote, target), commits);
+        self.show_transfer_dialog(direction, source, branch, (remote, target), Some(commits));
     }
 
     /// 打开拉取对话框：远程和分支先填上游，没有上游时是发布用的远程和同名分支；提交列表随后
@@ -285,13 +332,13 @@ impl App {
         source: PushSource,
         branch: String,
         (remote, target): (String, String),
-        commits: Option<(Vec<String>, usize)>,
+        commits: Option<TransferPreview>,
     ) {
+        self.git.transfer_commits = Arc::default();
         let read_for = match commits {
             Some(_) => (remote.clone(), target.clone()),
             None => Default::default(),
         };
-        let (subjects, total) = commits.unwrap_or_default();
         let mut name = ref_name_field();
         name.set_text(&target);
         name.set_caret(target.len(), false);
@@ -300,15 +347,10 @@ impl App {
             branch,
             remote: remote.clone(),
             target,
-            subjects,
-            total,
+            rows: preview_rows(commits.as_ref()),
+            commits,
             read_for,
-            rows: 0,
             source,
-        };
-        let form = TransferForm {
-            rows: form.lines(),
-            ..form
         };
         self.show_form_dialog(
             FormKind::Transfer(Box::new(form)),
@@ -318,6 +360,7 @@ impl App {
         if let Some(dialog) = &mut self.overlays.form_dialog {
             dialog.base = Some(remote);
             dialog.copy = false;
+            dialog.track = false;
         }
     }
 
@@ -470,16 +513,22 @@ impl App {
                     };
                 DialogLayout::compute(window, false, options)
             }
-            // 勾选项借用已有的部件：推送时 `Copy` 是「推送标签」，`NewWindow` 是「不再询问」；
-            // 拉取时 `Copy` 是「变基」。推送到某个提交为止总要确认，没有「不再询问」。
+            // 勾选项借用已有的部件：推送时 `Copy` 是「推送标签」，`Track` 是「强制推送」，
+            // `NewWindow` 是「不再询问」，拉取时 `Copy` 是「变基」。推送到某个提交为止总要确认，
+            // 没有「不再询问」。
             Some(FormKind::Transfer(form)) => {
                 let options: &[DialogPart] = match form.direction {
                     Direction::Push(_) if !matches!(form.source, PushSource::Commit(_)) => {
-                        &[DialogPart::Copy, DialogPart::NewWindow]
+                        &[DialogPart::Copy, DialogPart::Track, DialogPart::NewWindow]
                     }
-                    Direction::Push(_) | Direction::Pull => &[DialogPart::Copy],
+                    Direction::Push(_) => &[DialogPart::Copy, DialogPart::Track],
+                    Direction::Pull => &[DialogPart::Copy],
                 };
-                DialogLayout::push(window, form.rows, options)
+                let mut layout = DialogLayout::push(window, form.rows, options);
+                if form.direction == Direction::Pull {
+                    layout.place_choose(layout.branch);
+                }
+                layout
             }
             _ if self.config.git_worktree_copy.is_empty() => {
                 DialogLayout::compute(window, true, &[DialogPart::NewWindow])
@@ -527,13 +576,13 @@ impl App {
             FormKind::Remote { editing } => {
                 self.remote_plan(editing.as_deref(), dialog.name.text(), dialog.second.text())
             }
+            FormKind::Tag { .. } => self.tag_plan(dialog.name.text()),
             FormKind::Connect => self.connect_plan(dialog),
             FormKind::ForwardPort(_) => self.forward_port_plan(dialog),
             FormKind::Transfer(form) => self.transfer_plan(dialog, form),
             FormKind::GoToRevision | FormKind::CompareRevision { .. } => {
                 let revision = dialog.name.text().trim();
-                // 提交号、分支名和标签名都不含空白，也不以 `-` 开头。
-                let problem = revision.starts_with('-') || revision.contains(char::is_whitespace);
+                let problem = invalid_revision(revision);
                 FormPlan {
                     problem: problem.then(|| t!("git-go-to-invalid").to_owned()),
                     problem_in: None,
@@ -566,18 +615,6 @@ impl App {
                 base_enabled: false,
                 dir: None,
             },
-            FormKind::LogPath => {
-                let path = dialog.name.text().trim();
-                FormPlan {
-                    problem: None,
-                    problem_in: None,
-                    confirm: t!("git-log-path-button"),
-                    enabled: !path.is_empty(),
-                    base: String::new(),
-                    base_enabled: false,
-                    dir: None,
-                }
-            }
             FormKind::Question(prompt, _) => FormPlan {
                 problem: None,
                 problem_in: None,
@@ -596,7 +633,7 @@ impl App {
     /// 推送到某个提交为止时要有会送出的提交；有多个远程时可以换远程。
     fn transfer_plan(&self, dialog: &FormDialog, form: &TransferForm) -> FormPlan {
         let name = dialog.name.text().trim();
-        let invalid = name.starts_with('-') || name.contains(char::is_whitespace);
+        let invalid = invalid_revision(name);
         let remote = dialog.base.clone().unwrap_or_else(|| form.remote.clone());
         let pull = form.direction == Direction::Pull;
         let tracking = format!("{remote}/{name}");
@@ -604,8 +641,12 @@ impl App {
             && !invalid
             && !name.is_empty()
             && !(self.git.branches.iter()).any(|b| b.remote && b.name == tracking);
-        let read = form.read_for.0 == remote && form.read_for.1 == name;
-        let nothing = matches!(form.source, PushSource::Commit(_)) && read && form.total == 0;
+        let preview = form
+            .commits
+            .as_ref()
+            .filter(|_| form.read_for.0 == remote && form.read_for.1 == name);
+        let nothing =
+            matches!(form.source, PushSource::Commit(_)) && preview.is_none_or(|p| p.total == 0);
         let problem = match (invalid, missing) {
             (true, _) => Some(t!("git-push-form-branch-invalid").to_owned()),
             (false, true) => Some(t!("git-pull-form-branch-missing").to_owned()),
@@ -617,7 +658,11 @@ impl App {
                 Direction::Push(_) => t!("git-push-confirm-push-button"),
                 Direction::Pull => t!("git-pull-form-button"),
             },
-            enabled: !name.is_empty() && problem.is_none() && !remote.is_empty() && !nothing,
+            enabled: !name.is_empty()
+                && problem.is_none()
+                && !remote.is_empty()
+                && !nothing
+                && (pull || !dialog.track || preview.is_some_and(|p| p.expected.is_some())),
             problem,
             problem_in: None,
             base: remote,
@@ -735,10 +780,48 @@ impl App {
     ///
     /// 不能做时什么都不做，原因已经写在输入框里。
     pub(in crate::app) fn submit_form_dialog(&mut self) {
+        self.submit_form(false);
+    }
+
+    /// 推送对话框的强制推送已在提示框中确认：继续按主按钮的流程推送。
+    pub(in crate::app) fn submit_forced_push(&mut self) {
+        self.submit_form(true);
+    }
+
+    /// [`App::submit_form_dialog`] 的实现，`forced` 为真表示强制推送已经确认过。
+    fn submit_form(&mut self, forced: bool) {
         let Some(dialog) = &self.overlays.form_dialog else {
             return;
         };
         if dialog.running.is_some() || !self.form_plan(dialog).enabled {
+            return;
+        }
+        if !forced
+            && dialog.track
+            && let FormKind::Transfer(form) = &dialog.kind
+            && matches!(form.direction, Direction::Push(_))
+        {
+            let message = t!(
+                "git-force-push-to-confirm",
+                remote = dialog.base.as_deref().unwrap_or(&form.remote),
+                target = dialog.name.text().trim()
+            );
+            let source = match &form.source {
+                PushSource::Commit(oid) => short(oid),
+                _ => form.branch.as_str(),
+            };
+            // 没有远程跟踪记录时，空租约只允许新建目标。
+            let detail = if form.commits.as_ref().and_then(|p| p.expected.as_deref()) == Some("") {
+                t!("git-force-push-create-detail", source = source)
+            } else {
+                t!("git-force-push-to-confirm-detail", source = source)
+            };
+            self.show_confirm(
+                &message,
+                &detail,
+                t!("git-force-push-confirm-button"),
+                |ok| ok.then_some(UserEvent::GitForcePushDialog),
+            );
             return;
         }
         if matches!(dialog.kind, FormKind::Question(..)) {
@@ -788,16 +871,6 @@ impl App {
             }
             return;
         }
-        if matches!(dialog.kind, FormKind::LogPath) {
-            // 写成相对仓库根目录的样子：开头的 `./`、`/` 和末尾的 `/` 去掉。
-            let text = dialog.name.text().trim();
-            let path = text.trim_start_matches("./").trim_matches('/').to_owned();
-            self.close_form_dialog();
-            if !path.is_empty() {
-                self.toggle_log_path(path);
-            }
-            return;
-        }
         // 须在发起操作前记录编号：没有窗口时（测试中）后台操作会同步完成。
         let next = self.git.branch.started + 1;
         let kind = dialog.kind.clone();
@@ -825,7 +898,6 @@ impl App {
             | FormKind::GoToRevision
             | FormKind::CompareRevision { .. }
             | FormKind::RenameGroup(_)
-            | FormKind::LogPath
             | FormKind::AddRepository => {}
             FormKind::Clone(_) => self.submit_clone(),
             FormKind::Transfer(form) => {
@@ -836,13 +908,25 @@ impl App {
                         let defaults = (form.remote, form.target);
                         let (tags, never) = (dialog.copy, dialog.new_window);
                         let to = (form.source, remote, target);
-                        self.submit_push(intent, defaults, to, tags, never);
+                        self.submit_push(
+                            intent,
+                            defaults,
+                            to,
+                            tags,
+                            never,
+                            form.commits.filter(|_| forced).and_then(|p| p.expected),
+                        );
                     }
                     Direction::Pull => self.submit_pull((remote, target), dialog.copy),
                 }
             }
             FormKind::Rebase(_) => self.submit_rebase(),
             FormKind::Remote { editing } => self.submit_remote(editing),
+            FormKind::Tag { at } => {
+                let name = dialog.name.text().to_owned();
+                let message = dialog.second.text().to_owned();
+                self.git_new_tag(&name, &message, at);
+            }
         }
         // 已发起 git 操作时，待其完成后再关闭（[`App::form_operation_done`]），期间按钮显示
         // 「正在创建…」；未发起操作（上一个操作未完成、直接打开已有的工作树）时不等待。
@@ -909,7 +993,9 @@ impl App {
             order.push(DialogPart::Base);
         }
         // 无需输入的请求没有输入框；第二个输入框只用于登录和添加远程仓库。
-        if layout.branch.w > 0.0 {
+        if layout.branch.w > 0.0
+            && !matches!(&dialog.kind, FormKind::PluginGit(form) if form.is_registry())
+        {
             order.push(DialogPart::Branch);
         }
         if layout.second.w > 0.0 {
@@ -1029,6 +1115,9 @@ impl App {
         let part = layout.part_at(x, y)?;
         let plan = self.form_plan(dialog);
         match part {
+            DialogPart::Branch if matches!(&dialog.kind, FormKind::PluginGit(form) if form.is_registry()) => {
+                None
+            }
             DialogPart::Branch if matches!(&dialog.kind, FormKind::Rebase(form) if !form.rewording()) => {
                 None
             }
@@ -1106,6 +1195,9 @@ impl App {
                 }
             }
             DialogPart::Change if connecting => self.pick(crate::app::Pick::KeyFile),
+            DialogPart::Change if matches!(shown, Some(FormKind::Transfer(_))) => {
+                self.open_branch_picker(crate::app::GitAnchor::FormBase);
+            }
             DialogPart::Change => self.pick(crate::app::Pick::WorktreeFolder),
             DialogPart::RebaseList => self.submit_form_dialog(),
             part @ (DialogPart::RebaseRow(_)
@@ -1162,7 +1254,6 @@ impl App {
     /// 推送或拉取对话框的目标（远程、分支）改了以后，在后台重读会送出或带来的提交，读到时由
     /// [`App::take_transfer_commits`] 换上；目标没变或分支名无效时不读。
     pub(in crate::app) fn refresh_transfer_list(&mut self) {
-        use winc_editor::git::Outgoing;
         let Some(dialog) = &mut self.overlays.form_dialog else {
             return;
         };
@@ -1171,38 +1262,30 @@ impl App {
         };
         let remote = dialog.base.clone().unwrap_or_else(|| form.remote.clone());
         let branch = dialog.name.text().trim().to_owned();
-        let invalid = branch.starts_with('-') || branch.contains(char::is_whitespace);
         let wanted = (remote, branch);
-        if invalid || wanted.1.is_empty() || wanted == form.read_for {
+        if wanted.1.is_empty() || invalid_revision(&wanted.1) || wanted == form.read_for {
             return;
         }
-        form.read_for = wanted.clone();
-        let default = wanted.0 == form.remote && wanted.1 == form.target;
-        let direction = form.direction.clone();
-        let head = form.source.rev();
-        // 推送其他分支时默认的目标是按该分支算出的，不是当前分支的上游。
-        let named = matches!(form.source, PushSource::Branch(_));
-        let (Some(root), slot) = (
-            self.git.root.clone(),
-            Arc::clone(&self.git.transfer_commits),
-        ) else {
+        let Some(root) = self.git.root.clone() else {
             return;
         };
+        // 每次只接收当前预览，较慢的旧请求不能覆盖新结果。
+        form.commits = None;
+        self.git.transfer_commits = Arc::default();
+        form.read_for = wanted.clone();
+        let direction = form.direction.clone();
+        let head = form.source.rev();
+        let slot = Arc::clone(&self.git.transfer_commits);
         self.spawn_git(UserEvent::GitStatus, move |tool| {
             let (remote, branch) = &wanted;
-            let target = match (&direction, default) {
-                (Direction::Pull, _) => None,
-                (Direction::Push(PushIntent::Publish(_)), true) => Some(Outgoing::Publish),
-                (Direction::Push(_), true) if !named => Some(Outgoing::Upstream),
-                (Direction::Push(_), _) => Some(Outgoing::To { remote, branch }),
-            };
-            let read = tool.ok().map(|git| match target {
-                Some(target) => git.outgoing(&root, target, &head, PUSH_PREVIEW),
-                None => git.incoming(&root, remote, branch, PUSH_PREVIEW),
+            let read = tool.ok().map(|git| match &direction {
+                Direction::Push(intent) => {
+                    let target = PushPreview::outgoing(intent, Some(&wanted));
+                    git.outgoing(&root, target, &head, PUSH_PREVIEW)
+                }
+                Direction::Pull => git.incoming(&root, remote, branch, PUSH_PREVIEW),
             });
-            let preview = read.and_then(Result::ok).unwrap_or_default();
-            let (subjects, total) = (preview.subjects, preview.total);
-            let read = Some((wanted.clone(), subjects, total));
+            let read = Some(read.and_then(Result::ok).unwrap_or_default());
             *slot.lock().unwrap_or_else(PoisonError::into_inner) = read;
         });
         // 没有事件循环（测试中）时后台的工作已经就地做完：直接取用。
@@ -1214,19 +1297,16 @@ impl App {
         let read = (self.git.transfer_commits.lock())
             .unwrap_or_else(PoisonError::into_inner)
             .take();
-        let Some((target, subjects, total)) = read else {
+        let Some(commits) = read else {
             return;
         };
         let dialog = self.overlays.form_dialog.as_mut();
         let Some(FormKind::Transfer(form)) = dialog.map(|d| &mut d.kind) else {
             return;
         };
-        if form.read_for == target {
-            form.subjects = subjects;
-            form.total = total;
-            form.rows = form.rows.max(form.lines());
-            self.request_redraw();
-        }
+        form.rows = form.rows.max(preview_rows(Some(&commits)));
+        form.commits = Some(commits);
+        self.request_redraw();
     }
 
     /// 推送、拉取对话框的远程菜单里第 `i` 个远程是不是现在选的。

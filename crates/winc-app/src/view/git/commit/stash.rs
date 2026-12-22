@@ -229,9 +229,8 @@ pub(super) fn draw_peek_file(
     let room = (right - letter_w - 8.0 - text_x).max(0.0);
     let name_w = frame.measure(Font::ui(app.fonts.ui), &name).min(room);
     let shown = fit(frame, &name, app.fonts.ui, room, false);
-    let color = file_color(file.change, p);
     let area = clip.intersect(Rect::new(text_x, row.y, room, row.h));
-    label(frame, app, app.fonts.ui, (text_x, row), &shown, color, area);
+    label(frame, app, app.fonts.ui, (text_x, row), &shown, ink, area);
     // 所在目录相对仓库根目录，写在名字后面，放不下时截短。
     let dir = app.editor.root().and_then(|root| {
         let parent = file.path.parent()?.strip_prefix(root).ok()?;

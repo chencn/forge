@@ -55,8 +55,10 @@ impl App {
             t!("git-stash-drop-confirm-button"),
             move |ok| {
                 ok.then(|| {
-                    let confirmed = Box::new((root.clone(), oids.clone()));
-                    UserEvent::GitLogConfirmed(LogConfirmed::DropStashes(confirmed))
+                    UserEvent::GitLogConfirmed(
+                        root.clone(),
+                        LogConfirmed::DropStashes(oids.clone()),
+                    )
                 })
             },
         );

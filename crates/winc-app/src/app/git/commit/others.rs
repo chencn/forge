@@ -8,8 +8,6 @@ use std::sync::PoisonError;
 
 use super::*;
 use crate::app::NoticeKind;
-use crate::app::git::DiffKind;
-use crate::app::git::diffs::Target;
 
 /// 多仓库时其他仓库一节里的一组。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -608,6 +606,9 @@ impl App {
     pub(in crate::app) fn toggle_all_repositories(&mut self) {
         let on = !self.commit_all_repositories();
         self.update_state(move |state| state.commit_all_repositories = Some(on));
+        if self.git.commit.selection_root.is_some() {
+            self.git.commit.clear_selection();
+        }
         if on {
             self.git_read_summaries();
         }
@@ -620,12 +621,9 @@ impl App {
     pub(super) fn press_other(&mut self, target: CommitTarget) {
         let repo = match target {
             CommitTarget::OtherRepository(repo) => repo,
-            CommitTarget::OtherFile(repo, entry) => {
-                let side = self.git.commit.staging().then_some(false);
-                return self.select_other_file((repo, entry), side);
-            }
-            CommitTarget::OtherStagedFile(repo, entry) => {
-                return self.select_other_file((repo, entry), Some(true));
+            CommitTarget::OtherFile(..) | CommitTarget::OtherStagedFile(..) => {
+                self.select_other_file(target, false);
+                return;
             }
             _ => return,
         };
@@ -640,43 +638,6 @@ impl App {
         };
         self.git.commit.scroll = (scroll + moved).max(0.0);
         self.set_focus(Focus::CommitList);
-        self.request_redraw();
-    }
-
-    /// 点击第 `repo` 个仓库中的第 `entry` 个文件：选中该文件并在预览标签中比较差异，不切换当前
-    /// 仓库。双击时打开文件，冲突文件的预览随即关闭。
-    /// `side` 决定比较的内容：`Some(true)` 为已暂存，`None` 为勾选式。
-    fn select_other_file(&mut self, (repo, entry): (usize, usize), side: Option<bool>) {
-        let read = |root: &Path, status: &Status| {
-            let entry = status.entries.get(entry)?;
-            Some((root.to_path_buf(), entry.path.clone(), entry.conflicted()))
-        };
-        let Some((root, path, conflicted)) = self.other_status(repo, read).flatten() else {
-            return;
-        };
-        self.set_focus(Focus::CommitList);
-        let (x, y) = self.pointer.mouse;
-        if self.click_count(x, y) >= 2 && self.may_be_file(&path) {
-            if conflicted {
-                self.cancel_conflict_preview(&path);
-            }
-            self.open_path(&path);
-            self.set_focus(Focus::Editor);
-            return;
-        }
-        self.git.commit.clear_selection();
-        self.git.commit.other_selected = Some((root, path.clone()));
-        let kind = match side {
-            _ if conflicted => DiffKind::Whole,
-            Some(true) => DiffKind::Staged,
-            Some(false) => DiffKind::Unstaged,
-            None => DiffKind::Whole,
-        };
-        if conflicted {
-            self.remember_conflict_preview(path.clone());
-        }
-        self.git.preview_seq += 1;
-        self.fetch_diff(&path, Target::Preview(self.git.preview_seq), kind);
         self.request_redraw();
     }
 
@@ -718,45 +679,6 @@ impl App {
             _ => self.confirm_commit_rollback(paths),
         }
         self.request_redraw();
-    }
-
-    /// 选中的其他仓库中的文件：所在仓库的下标、文件在其状态各项中的下标，以及是否已暂存（暂存区
-    /// 视图中只有已暂存的更改时为真）；没有选中、该文件已不在列表中时返回 `None`。
-    pub(super) fn other_selection(&self) -> Option<(usize, usize, bool)> {
-        let (root, path) = self.git.commit.other_selected.as_ref()?;
-        let repo = self.git.repositories.iter().position(|r| r == root)?;
-        let find = |_: &Path, status: &Status| {
-            let at = status.entries.iter().position(|e| e.path == *path)?;
-            let e = &status.entries[at];
-            Some((at, e.unstaged.is_none() && e.staged.is_some()))
-        };
-        let (entry, staged) = self.other_status(repo, find).flatten()?;
-        Some((repo, entry, staged))
-    }
-
-    /// 改动列表中选中的是其他仓库的文件时处理按键 `key`：回车打开，`⌫` 回滚，空格暂存或取消暂存
-    /// （勾选式下勾上或取消）。返回是否处理了。
-    pub(super) fn other_selection_key(&mut self, key: &Key) -> bool {
-        let Some((repo, entry, staged)) = self.other_selection() else {
-            return false;
-        };
-        let target = match key {
-            Key::Named(NamedKey::Enter) => CommitTarget::OtherOpen(repo, entry),
-            Key::Named(NamedKey::Backspace | NamedKey::Delete) => {
-                CommitTarget::OtherRevert(repo, entry)
-            }
-            Key::Named(NamedKey::Space) if self.git.commit.staging() => {
-                CommitTarget::OtherStage(repo, entry, !staged)
-            }
-            Key::Named(NamedKey::Space) => CommitTarget::OtherCheck(repo, entry),
-            _ => return false,
-        };
-        match target {
-            CommitTarget::OtherStage(..) => self.press_other_stage(target),
-            CommitTarget::OtherCheck(..) => self.press_other_check(target),
-            _ => self.press_other_action(target),
-        }
-        true
     }
 
     /// 其他仓库中文件 `path` 是否勾上了。
@@ -966,43 +888,56 @@ impl App {
         }
     }
 
-    /// 点击其他仓库的勾选框：文件的勾选框只管这一个文件；仓库、组标题的勾选框在其中全部勾上时
-    /// 取消全部，否则全部勾上。
+    /// 单击选区内的勾选框一起切换；仓库和组标题始终作用于其下的所有文件。
     pub(super) fn press_other_check(&mut self, target: CommitTarget) {
-        let paths = |status: &Status, entry: Option<usize>| -> Vec<PathBuf> {
-            let entries = status.entries.iter().enumerate();
-            let wanted = entries.filter(|(i, _)| entry.is_none_or(|entry| entry == *i));
-            wanted.map(|(_, e)| e.path.clone()).collect()
-        };
         let (repo, entry, group) = match target {
             CommitTarget::OtherGroupCheck(repo) => (repo, None, None),
             CommitTarget::OtherGroupFiles(repo, group) => (repo, None, Some(group)),
             CommitTarget::OtherCheck(repo, entry) => (repo, Some(entry), None),
             _ => return,
         };
-        let pick = |root: &Path, status: &Status| {
-            let all = paths(status, entry);
-            let held = |path: &PathBuf| {
-                let entry = status.entries.iter().find(|e| e.path == *path);
-                group.is_none_or(|g| {
-                    entry.is_some_and(|e| self.git.commit.other_group_holds(root, g, e))
-                })
-            };
-            all.into_iter().filter(held).collect::<Vec<_>>()
-        };
-        let Some(paths) = self.other_status(repo, pick) else {
+        let Some(root) = self.git.repositories.get(repo).cloned() else {
             return;
         };
-        let commit = &mut self.git.commit;
-        // 整个文件勾上或勾掉，之前按处取消勾选的改动作废。
-        for path in &paths {
-            commit.other_skipped.remove(path);
+        let Some(mut paths) = self.other_status(repo, |root, status| {
+            status
+                .entries
+                .iter()
+                .enumerate()
+                .filter(|(i, e)| {
+                    entry.is_none_or(|n| n == *i)
+                        && group.is_none_or(|g| self.git.commit.other_group_holds(root, g, e))
+                })
+                .map(|(_, e)| e.path.clone())
+                .collect::<Vec<_>>()
+        }) else {
+            return;
+        };
+        let on = !paths.iter().all(|p| self.other_checked(p));
+        if entry.is_some()
+            && paths.first().is_some_and(|p| self.commit_is_selected(p))
+            && self.commit_multi_selected()
+        {
+            paths = self.commit_selection();
         }
-        let checked = &mut commit.other_checked;
-        if paths.iter().all(|path| checked.contains(path)) {
-            checked.retain(|path| !paths.contains(path));
-        } else {
-            checked.extend(paths);
+        self.check_commit_paths(&root, &paths, on);
+    }
+
+    pub(super) fn check_commit_paths(&mut self, root: &Path, paths: &[PathBuf], on: bool) {
+        if self.git.root.as_deref() == Some(root) {
+            return self.set_commit_checked(paths, on);
+        }
+        if self.git.commit.staging() {
+            return self.stage_other_entries(root, |_, e| paths.contains(&e.path), on);
+        }
+        let commit = &mut self.git.commit;
+        for path in paths {
+            commit.other_skipped.remove(path);
+            if on {
+                commit.other_checked.insert(path.clone());
+            } else {
+                commit.other_checked.remove(path);
+            }
         }
         self.request_redraw();
     }
@@ -1200,7 +1135,11 @@ impl Pick {
             Pick::Entry(at) => *at == index,
             Pick::Group(group) => commit.other_group_holds(root, *group, entry),
             Pick::Dir(group, dir) => {
-                entry.path.starts_with(dir) && commit.other_group_holds(root, *group, entry)
+                entry
+                    .path
+                    .strip_prefix(root)
+                    .is_ok_and(|rel| rel.starts_with(dir))
+                    && commit.other_group_holds(root, *group, entry)
             }
         }
     }

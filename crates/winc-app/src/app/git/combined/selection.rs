@@ -42,7 +42,7 @@ impl App {
         };
         let page_scroll = self.combined_scroll();
         let page_max = self.max_scroll_line();
-        let section_max = crate::layout::editor_max_scroll(
+        let section_max = winc_layout::editor_max_scroll(
             view.scroll_rows(),
             (area.h - crate::app::diff::diff_top(view)).max(0.0),
             self.fonts.line_height,

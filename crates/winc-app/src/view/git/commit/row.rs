@@ -436,13 +436,9 @@ fn draw_file_row(
         .flatten()
         .filter(|p| !p.as_os_str().is_empty())
         .map(|p| p.to_string_lossy());
-    // 名字用正文色（删除的文件用次要色），状态是右端一个上色的字母（M、U、D 等）；
-    // 整行名字上色后颜色过多，不易分辨。
-    let change = match (r.staging, group) {
-        (true, Some(CommitGroup::Staged)) => entry.staged.unwrap_or_else(|| entry.shown()),
-        (true, Some(CommitGroup::Changes)) => entry.unstaged.unwrap_or_else(|| entry.shown()),
-        _ => entry.shown(),
-    };
+    let side = r.staging.then_some(group == Some(CommitGroup::Staged));
+    let change = file_change(entry, side);
+    let color = git_color(p, change);
     let letter = change.letter().to_string();
     let letter_w = frame.measure(Font::ui(app.fonts.ui_small), &letter);
     let letter_x = band.right() - END_CENTER - letter_w / 2.0;
@@ -504,11 +500,9 @@ fn draw_file_row(
         if let Some(stat) = &stat {
             stat.draw(app, frame, band, opacity, list);
         }
-        let ink = git_color(p, change);
-        let ink = ink.alpha(ink.a * opacity);
+        let ink = color.alpha(color.a * opacity);
         ui_text_small(frame, app, letter_x, band, &letter, ink, list);
     }
-    let color = file_color(change, p);
     let name_end = if wanted || retracting {
         text_x + view.width
     } else {

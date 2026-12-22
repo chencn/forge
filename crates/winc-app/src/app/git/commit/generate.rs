@@ -14,7 +14,7 @@ use super::compose::PendingScope;
 use super::*;
 use crate::app::NoticeKind;
 use crate::app::lifecycle::notice::NoticeAction;
-use crate::layout::Setting;
+use winc_layout::Setting;
 
 /// 发送给模型参照的最近提交的条数。
 ///
@@ -187,11 +187,14 @@ impl App {
                 return;
             }
         };
-        let language = match winc_i18n::locale() {
-            winc_i18n::Locale::ZhCn => "Simplified Chinese",
-            winc_i18n::Locale::ZhHant => "Traditional Chinese",
-            winc_i18n::Locale::EnUs => "English",
-        };
+        let language = winc_i18n::external_native_name().unwrap_or_else(|| {
+            match winc_i18n::locale() {
+                winc_i18n::Locale::ZhCn => "Simplified Chinese",
+                winc_i18n::Locale::ZhHant => "Traditional Chinese",
+                winc_i18n::Locale::EnUs => "English",
+            }
+            .to_owned()
+        });
         let generating = &mut self.git.commit.generating;
         let id = generating.next;
         generating.next += 1;
@@ -207,7 +210,7 @@ impl App {
                     .map_err(failed)?;
                 let branch = branch.as_deref();
                 let (system, input) =
-                    request(template.as_deref(), language, branch, &subjects, &changes);
+                    request(template.as_deref(), &language, branch, &subjects, &changes);
                 // 以本应用的名称和版本表明客户端；`ai.headers` 中的同名请求头优先。
                 let mut curl = crate::web::ai_curl();
                 curl.args(["--user-agent", &format!("Winc/{}", winc_version::VERSION)]);

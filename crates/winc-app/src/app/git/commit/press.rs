@@ -108,7 +108,7 @@ impl App {
                 self.git.commit.tab = CommitTab::Stash;
                 self.git.commit.stashes.open = true;
             }
-            CommitTarget::Log => self.git_toggle_log(),
+            CommitTarget::Log => self.git_show_log(),
             CommitTarget::Refresh => {
                 self.git.commit.refreshed = Some(Instant::now());
                 self.git_refresh();

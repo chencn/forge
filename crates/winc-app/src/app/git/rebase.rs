@@ -13,7 +13,7 @@ use super::branch::Then;
 use super::form::{FormKind, FormPlan};
 use crate::app::input::context_menu::{MenuCommand, MenuTarget};
 use crate::app::{App, TextField};
-use crate::layout::{DialogLayout, DialogPart, REBASE_PILL_W, REBASE_ROW_H};
+use winc_layout::{DialogLayout, DialogPart, REBASE_PILL_W, REBASE_ROW_H};
 
 /// 列表中的一行。
 #[derive(Debug, Clone, PartialEq, Eq)]

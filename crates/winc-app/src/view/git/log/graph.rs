@@ -157,7 +157,7 @@ pub(in crate::view::git) fn draw_graph_row(
         crate::view::workspace::panel::over(style.bg, band)
     });
     let color = |c: u8, l: u32| {
-        let ink = lane_color(p, c);
+        let ink = p.git_lane(c);
         if faded(l) {
             crate::view::workspace::panel::over(row_bg, ink.alpha(ink.a * GRAPH_FADED))
         } else {

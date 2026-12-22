@@ -235,7 +235,7 @@ impl App {
         }
     }
 
-    /// 在新窗口里打开目录 `path`：已经在某个应用窗口里开着就切过去。
+    /// 在新窗口里打开目录 `path`：已经在某个 winc 窗口里开着就切过去。
     pub(in crate::app) fn open_in_new_window(&mut self, path: &Path) {
         self.new_window(Some(path.to_path_buf()));
     }
