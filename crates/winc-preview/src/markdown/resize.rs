@@ -117,7 +117,11 @@ fn html(
     standalone: bool,
 ) -> Option<(Range<usize>, String)> {
     let raw = &text[tag.clone()];
-    let inner_end = raw.len() - 1 - usize::from(raw[..raw.len() - 1].trim_end().ends_with('/'));
+    let before_gt = &raw[..raw.len() - 1];
+    let inner_end = before_gt
+        .trim_end()
+        .strip_suffix('/')
+        .map_or(before_gt.len(), str::len);
     let inner = &raw[4..inner_end];
     let close = &raw[inner_end..];
     let mut kept = String::new();

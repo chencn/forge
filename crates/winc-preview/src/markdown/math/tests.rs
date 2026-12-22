@@ -44,3 +44,41 @@ fn deep_nesting_stops_and_shows_the_rest_as_is() {
         None
     );
 }
+
+#[test]
+fn blockquote_math_array_position_text_escapes_and_scripted_mathbb() {
+    let md = crate::markdown::parse("> $$\n> a\n> - b\n> $$\n");
+    let crate::markdown::Block::Quote(_, inner) = &md.blocks[0] else {
+        panic!("expected blockquote");
+    };
+    let crate::markdown::Block::Math(tex, _) = &inner[0] else {
+        panic!("expected block math inside blockquote, got {:?}", inner);
+    };
+    assert!(tex.contains("- b"), "{tex}");
+
+    let Node::Grid(grid) = parse(r"\begin{array}[t]{cc} a & b \\ c & d \end{array}") else {
+        panic!("expected array grid");
+    };
+    assert_eq!(grid.align, vec!['c', 'c']);
+    assert_eq!(grid.rows.len(), 2);
+    assert_eq!(
+        grid.rows[0][0],
+        Node::Row(vec![Node::Sym("a".into(), Class::Ord, Font::Italic)])
+    );
+
+    assert_eq!(
+        parse(r"\text{100\% \& \$}"),
+        Node::Sym("100% & $".into(), Class::Ord, Font::Text)
+    );
+
+    let parsed_bb = parse(r"\mathbb{R^n}");
+    let scripted = match &parsed_bb {
+        Node::Row(items) if items.len() == 1 => &items[0],
+        other => other,
+    };
+    let Node::Scripts(base, Some(sup), None) = scripted else {
+        panic!("expected scripted double-struck R, got {parsed_bb:?}");
+    };
+    assert_eq!(**base, Node::Sym("ℝ".into(), Class::Ord, Font::Roman));
+    assert_eq!(**sup, Node::Sym("n".into(), Class::Ord, Font::Italic));
+}

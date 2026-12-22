@@ -183,31 +183,24 @@ fn outer(quote: &str) -> &str {
 ///
 /// `before` 是光标所在的行从行首到光标的文字，`after` 是光标到行尾（不含换行符）的文字，
 /// `next` 是下一行（没有时为 `None`），`above` 从上一行起往上的各行。
-pub fn enter<'a>(
+pub fn enter(
     before: &str,
     after: &str,
     next: Option<&str>,
-    above: impl Iterator<Item = &'a str>,
+    above: impl Iterator<Item = impl AsRef<str>>,
 ) -> Edit {
     let p = parse(before);
     let empty = p.rest.trim().is_empty() && after.trim().is_empty();
     match &p.marker {
         // 空的嵌套项：退到上一层，记号延续上一层的编号。
         Some(m) if empty && !p.indent.is_empty() => {
-            let parent = above.take(LOOKBACK).map(parse).find(|q| {
-                q.marker.is_some()
-                    && depth(q.quote) == depth(p.quote)
-                    && q.indent.len() < p.indent.len()
+            let parent = above.take(LOOKBACK).find_map(|line| {
+                let q = parse(line.as_ref());
+                let marker = q.marker?;
+                (depth(q.quote) == depth(p.quote) && q.indent.len() < p.indent.len())
+                    .then(|| format!("{}{}{}", p.quote, q.indent, marker.next()))
             });
-            let text = match parent {
-                Some(q) => format!(
-                    "{}{}{}",
-                    p.quote,
-                    q.indent,
-                    q.marker.as_ref().map_or_else(|| m.next(), Marker::next)
-                ),
-                None => format!("{}{}", p.quote, m.next()),
-            };
+            let text = parent.unwrap_or_else(|| format!("{}{}", p.quote, m.next()));
             Edit {
                 before: before.len(),
                 after: after.len(),
@@ -303,16 +296,17 @@ pub fn task_box(line: &str) -> Option<(usize, bool)> {
     ))
 }
 
-/// 返回有序列表中新增一项之后，其后同一层各项需要修改的序号。
+/// 返回有序列表中新增一项之后，其后同一层各项需要修改的序号，以及序号位数变化时对应子项
+/// 和续行需要同步增减的缩进。
 ///
 /// `item` 是新增的一项所在的行，`below` 是其后的各行。返回的每一项依次为：行在 `below` 中的
-/// 序号、序号在该行中的范围（字节偏移）、新的序号。子项、续行和空行不改；遇到序号已经正确的
-/// 项、缩进更少的行、不是有序列表项的同层行或分隔符（`.`、`)`）不同的项时停止：分隔符不同
-/// 的是另一个列表。`item` 不是有序列表项时返回空表。
+/// 序号、该行中要替换的字节范围、替换后的文字。遇到序号已经正确的项、缩进更少的行、不是有序
+/// 列表项的同层行或分隔符（`.`、`)`）不同的项时停止：分隔符不同的是另一个列表。`item` 不是
+/// 有序列表项时返回空表。
 pub fn renumber<S: AsRef<str>>(
     item: &str,
     below: impl Iterator<Item = S>,
-) -> Vec<(usize, std::ops::Range<usize>, u64)> {
+) -> Vec<(usize, std::ops::Range<usize>, String)> {
     let p = parse(item);
     let Some((delim, mut next)) = p
         .marker
@@ -322,6 +316,8 @@ pub fn renumber<S: AsRef<str>>(
         return Vec::new();
     };
     let mut changes = Vec::new();
+    // 最近一次重排的同层有序列表项因序号位数增减产生的列宽变化（如 `9.` -> `10.` 为 +1）。
+    let mut indent_delta: isize = 0;
     for (i, line) in below.enumerate() {
         let line = line.as_ref();
         if line.trim().is_empty() {
@@ -336,6 +332,17 @@ pub fn renumber<S: AsRef<str>>(
             None => q.rest.len() - q.rest.trim_start().len(),
         };
         if indent > p.indent.len() {
+            if indent_delta > 0 {
+                let at = q.quote.len();
+                changes.push((i, at..at, " ".repeat(indent_delta as usize)));
+            } else if indent_delta < 0 {
+                let at = q.quote.len();
+                let spaces = line[at..].bytes().take_while(|&b| b == b' ').count();
+                let drop = ((-indent_delta) as usize).min(spaces.saturating_sub(p.indent.len()));
+                if drop > 0 {
+                    changes.push((i, at..at + drop, String::new()));
+                }
+            }
             continue;
         }
         let Some((m, number)) = q
@@ -351,7 +358,10 @@ pub fn renumber<S: AsRef<str>>(
             break;
         }
         let start = q.quote.len() + q.indent.len();
-        changes.push((i, start..start + m.bullet.len() - 1, next));
+        let old_len = m.bullet.len() - 1;
+        let replacement = next.to_string();
+        indent_delta = replacement.len() as isize - old_len as isize;
+        changes.push((i, start..start + old_len, replacement));
     }
     changes
 }
@@ -361,7 +371,7 @@ pub fn renumber<S: AsRef<str>>(
 ///
 /// `line` 是第一处改动所在的行，`above` 是从上一行起向上的各行。返回的每一项是从 `line`
 /// 向上数的行数，0 表示 `line` 本身（它是同层的第一项时）。
-pub fn renumber_from<'a>(line: &str, above: impl Iterator<Item = &'a str>) -> Vec<usize> {
+pub fn renumber_from(line: &str, above: impl Iterator<Item = impl AsRef<str>>) -> Vec<usize> {
     let own = parse(line);
     let quote = depth(own.quote);
     // 越往上只找更外层的项：缩进须小于该值。
@@ -372,6 +382,7 @@ pub fn renumber_from<'a>(line: &str, above: impl Iterator<Item = &'a str>) -> Ve
     let mut first = true;
     let mut found = Vec::new();
     for (i, text) in above.take(LOOKBACK).enumerate() {
+        let text = text.as_ref();
         if text.trim().is_empty() {
             continue;
         }
@@ -419,7 +430,7 @@ pub fn is_empty_top_level_list_marker(before: &str, after: &str) -> bool {
 
 /// 列表项 `below` 与 `above`（从上方最近的非空行起向上的各行）里同一层最近的一项是否属于同一
 /// 个列表：记号同种，中间只隔着上一项的子项、续行和至多一个空行。
-pub fn same_list<'a>(below: &str, above: impl Iterator<Item = &'a str>) -> bool {
+pub fn same_list(below: &str, above: impl Iterator<Item = impl AsRef<str>>) -> bool {
     let target = parse(below);
     let Some(marker) = target.marker.as_ref() else {
         return false;
@@ -427,6 +438,7 @@ pub fn same_list<'a>(below: &str, above: impl Iterator<Item = &'a str>) -> bool 
     let (quote, indent) = (depth(target.quote), target.indent.len());
     let mut blanks = 0;
     for text in above.take(LOOKBACK) {
+        let text = text.as_ref();
         if text.trim().is_empty() {
             blanks += 1;
             if blanks > 1 {
@@ -627,51 +639,51 @@ pub fn backspace(before: &str) -> Option<Edit> {
 /// 调整（第一项没有上一项、已在最外层）时替换为原文。只移动该行，子项和续行不随之移动。
 /// 有序列表项的范围另含序号，按移动后所在的一层重新编排：成为子项时接在同一层的上一项之后，
 /// 没有上一项时从 1 开始；退出一层时接在上一层的那一项之后。
-pub fn shift<'a>(
+pub fn shift(
     line: &str,
-    above: impl Iterator<Item = &'a str>,
+    above: impl Iterator<Item = impl AsRef<str>>,
     outdent: bool,
 ) -> Option<(std::ops::Range<usize>, String)> {
     let p = parse(line);
     let marker = p.marker.as_ref()?;
-    let items: Vec<Prefix<'_>> = above
-        .take(LOOKBACK)
-        .map(parse)
-        .filter(|q| q.marker.is_some() && depth(q.quote) == depth(p.quote))
-        .collect();
-    let (indent, number) = if outdent {
-        // 上一层：向上找到的第一个缩进更少的项，移动后接在它之后。
-        match items.iter().find(|q| q.indent.len() < p.indent.len()) {
-            Some(q) => (
-                q.indent.to_owned(),
-                q.marker.as_ref().and_then(Marker::number).map(|n| n + 1),
-            ),
-            None => (String::new(), None),
+    // 只记录可能成为同层前项的缩进和序号，找到目标层级后停止回看。
+    let mut descendants = Vec::new();
+    let mut indent = if outdent { "" } else { p.indent }.to_owned();
+    let mut number = None;
+    for line in above.take(LOOKBACK) {
+        let q = parse(line.as_ref());
+        let Some(m) = q.marker else { continue };
+        if depth(q.quote) != depth(p.quote) {
+            continue;
         }
-    } else {
-        // 子项的缩进与上一项的内容对齐：`1. ` 之下缩进 3 个空格，`- ` 之下缩进 2 个空格。
-        match items.iter().find(|q| q.indent.len() <= p.indent.len()) {
-            Some(q) if q.indent.len() == p.indent.len() => {
-                let m = q.marker.as_ref()?;
-                let indent = format!("{}{}", q.indent, " ".repeat(m.bullet.len() + m.gap.len()));
-                // 新的一层里已有的上一项：在上一层的那一项之下、缩进相同的项。
-                let sibling = items
-                    .iter()
-                    .take_while(|r| r.indent.len() >= indent.len())
-                    .find(|r| r.indent.len() == indent.len());
-                let number = sibling
-                    .and_then(|r| r.marker.as_ref())
-                    .and_then(Marker::number)
-                    .map_or(1, |n| n + 1);
-                (indent, Some(number))
+        if q.indent.len() < p.indent.len() {
+            if outdent {
+                indent = q.indent.to_owned();
+                number = m.number().map(|n| n + 1);
             }
-            _ => (p.indent.to_owned(), None),
+            break;
         }
-    };
+        if outdent {
+            continue;
+        }
+        if q.indent.len() == p.indent.len() {
+            // 子项与上一项的内容对齐，接续该项下已有的同层编号。
+            indent = format!("{}{}", q.indent, " ".repeat(m.bullet.len() + m.gap.len()));
+            let sibling = descendants
+                .iter()
+                .find(|(width, _)| *width <= indent.len())
+                .filter(|(width, _)| *width == indent.len());
+            number = Some(sibling.and_then(|(_, n)| *n).map_or(1, |n| n + 1));
+            break;
+        }
+        if marker.ordered() {
+            descendants.push((q.indent.len(), m.number()));
+        }
+    }
     let start = p.quote.len();
     let end = start + p.indent.len();
-    match (marker.number(), number) {
-        (Some(_), Some(n)) => {
+    match (marker.ordered(), number) {
+        (true, Some(n)) => {
             let digits = marker.bullet.len() - 1;
             Some((start..end + digits, format!("{indent}{n}")))
         }
@@ -681,11 +693,11 @@ pub fn shift<'a>(
 
 /// 返回在源代码中按回车要做的修改：列表项续一项，引用中下一行继续同一段引用；空的列表项、
 /// 空的引用退出一层（同 [`enter`]）。不在列表项或引用中时返回 `None`，按普通方式换行。
-pub fn source<'a>(
+pub fn source(
     before: &str,
     after: &str,
     next: Option<&str>,
-    above: impl Iterator<Item = &'a str>,
+    above: impl Iterator<Item = impl AsRef<str>>,
 ) -> Option<Edit> {
     let p = parse(before);
     if p.marker.is_none() && p.quote.is_empty() {
@@ -714,10 +726,14 @@ pub fn quote_gap(before: &str, after: &str, prev: Option<&str>) -> bool {
 
 /// 依次读完 `lines`（从文档开头起）之后，是否位于围栏代码块（```` ``` ````、`~~~`）或公式块
 /// （`$$`）之中。引用中的围栏同样计算。
-pub fn inside_fence<'a>(lines: impl Iterator<Item = &'a str>) -> bool {
+pub fn inside_fence(lines: impl Iterator<Item = impl AsRef<str>>) -> bool {
     // 打开的围栏：符号和长度；公式块的符号记为 `$`。
     let mut open: Option<(u8, usize)> = None;
     for line in lines {
+        let line = line.as_ref();
+        if memchr::memchr3(b'`', b'~', b'$', line.as_bytes()).is_none() {
+            continue;
+        }
         let p = parse(line);
         let body = p.rest.trim_start_matches(' ');
         if p.rest.len() - body.len() > 3 {
@@ -726,14 +742,21 @@ pub fn inside_fence<'a>(lines: impl Iterator<Item = &'a str>) -> bool {
         let Some(&first) = body.as_bytes().first() else {
             continue;
         };
-        let run = body.bytes().take_while(|&b| b == first).count();
         match open {
             Some((b'$', _)) if body.trim_end() == "$$" => open = None,
-            Some((c, n)) if c == first && run >= n && body[run..].trim().is_empty() => open = None,
-            Some(_) => {}
-            None if matches!(first, b'`' | b'~') && run >= 3 => open = Some((first, run)),
+            Some((c, n)) if c == first && c != b'$' => {
+                let run = body.bytes().take_while(|&b| b == c).count();
+                if run >= n && body[run..].trim().is_empty() {
+                    open = None;
+                }
+            }
             None if body.trim_end() == "$$" => open = Some((b'$', 2)),
-            None => {}
+            None => {
+                if let Some(info) = winc_core::text::fence::info_at(body) {
+                    open = Some((first, info.start));
+                }
+            }
+            _ => {}
         }
     }
     open.is_some()
@@ -782,11 +805,8 @@ pub fn fence<'a>(
             .any(|l| l.trim_end().ends_with("$$"));
         (!closed).then(|| "$$".to_owned())?
     } else {
-        let c = body.chars().next().filter(|c| matches!(c, '`' | '~'))?;
-        let n = body.chars().take_while(|&x| x == c).count();
-        if n < 3 || (c == '`' && body[n..].contains('`')) {
-            return None;
-        }
+        let n = winc_core::text::fence::info_at(body)?.start;
+        let c = body.chars().next()?;
         let next = below
             .map(strip)
             .find(|l| l.starts_with(&c.to_string().repeat(3)));

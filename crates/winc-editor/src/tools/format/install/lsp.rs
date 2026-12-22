@@ -119,7 +119,7 @@ pub enum LspInstallStatus {
     Available,
     /// 找不到包管理器。
     MissingTool,
-    /// 未确认项目有 TypeScript 服务器依赖的 `tsserver.js`。
+    /// 未确认项目有旧版 TypeScript 服务器依赖的 `tsserver.js`。
     NeedsTypeScript,
 }
 

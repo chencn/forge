@@ -53,6 +53,22 @@ pub fn is_pdf(path: &Path) -> bool {
         .is_some_and(|e| e.eq_ignore_ascii_case("pdf"))
 }
 
+/// 本进程是否在 Windows 上调用过 `Windows.Data.Pdf`；其他平台始终返回 `false`。
+///
+/// Windows 10 上部分显卡驱动在 `Windows.Data.Pdf` 加载后，进程正常退出卸载 DLL
+/// （`ExitProcess` → `DllMain(DLL_PROCESS_DETACH)`）时会触发访问冲突。调用方在完成全部清理后
+/// 可据此以 `TerminateProcess` 结束进程，跳过有缺陷的驱动卸载路径。
+pub fn windows_pdf_used() -> bool {
+    #[cfg(windows)]
+    {
+        win::used()
+    }
+    #[cfg(not(windows))]
+    {
+        false
+    }
+}
+
 /// 读入整个 PDF 文件 `path`，供 [`Document::from_bytes`] 打开。应在后台线程调用。
 ///
 /// # Errors

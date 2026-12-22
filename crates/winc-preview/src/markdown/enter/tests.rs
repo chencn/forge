@@ -62,3 +62,21 @@ fn task_shorthands_become_task_items_on_space() {
     assert_eq!(run("文字 []", ""), None);
     assert_eq!(run("[x]", "(网址)"), None);
 }
+
+#[test]
+fn renumber_shifts_nested_subitems_when_marker_width_changes() {
+    let below = ["9. parent", "   - child 1", "   - child 2"];
+    assert_eq!(
+        renumber("9. inserted", below.iter().copied()),
+        vec![
+            (0, 0..1, "10".into()),
+            (1, 0..0, " ".into()),
+            (2, 0..0, " ".into()),
+        ]
+    );
+    let shrink = ["10. parent", "    - child 1"];
+    assert_eq!(
+        renumber("8. remaining", shrink.iter().copied()),
+        vec![(0, 0..2, "9".into()), (1, 0..1, String::new())]
+    );
+}

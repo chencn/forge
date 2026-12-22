@@ -1,25 +1,27 @@
 //! 运行外部程序：写入标准输入，同时收集标准输出和标准错误；超时或取消时连同它启动的子进程
 //! 一起终止。
 
-use std::io::{self, Read, Write};
+use std::io::{self, Write};
 use std::path::Path;
-use std::process::{Child, Command, ExitStatus, Stdio};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::process::{Command, ExitStatus, Stdio};
+use std::sync::Arc;
 use std::sync::mpsc;
-use std::sync::{Arc, Mutex, PoisonError};
 use std::thread;
 use std::time::{Duration, Instant};
 
 use winc_i18n::t;
 
+mod group;
+mod pipe;
+
+pub use group::Cancel;
+use group::{Group, Registration, spawn};
+use pipe::Pipe;
+
 /// 标准输出、标准错误各自允许收集的最大字节数（64 MiB，取自调参）。
 ///
 /// 任一路超过该值即视为失败（[`RunError::TooLarge`]）并终止进程组，防止失控的程序耗尽内存。
 pub(crate) const MAX_OUTPUT: usize = 64 << 20;
-/// 程序退出后，等待其遗留的子进程释放输出管道的时长（200 毫秒，取自调参）；超时后终止进程组。
-const GRACE: Duration = Duration::from_millis(200);
-/// 启动程序最多尝试的次数（次，取自调参）。
-const SPAWN_TRIES: u32 = 5;
 
 /// 程序的运行结果：退出状态和捕获的输出。
 #[derive(Debug)]
@@ -56,77 +58,6 @@ impl std::fmt::Display for RunError {
     }
 }
 
-/// 用于取消一次运行的句柄。
-///
-/// 取消在程序启动之前也有效：已经取消时不再启动程序，启动途中取消的立即被终止。
-#[derive(Debug, Clone, Default)]
-pub struct Cancel(Arc<Mutex<CancelState>>);
-
-#[derive(Debug, Default)]
-struct CancelState {
-    cancelled: bool,
-    /// 正在运行的程序的进程号；程序自成一个进程组，进程组号与进程号相同。
-    pid: Option<u32>,
-}
-
-impl Cancel {
-    /// 请求取消：标记为已取消，并终止正在运行的进程组。
-    pub fn cancel(&self) {
-        let mut state = self.lock();
-        state.cancelled = true;
-        if let Some(pid) = state.pid {
-            kill_group(pid);
-        }
-    }
-
-    /// 是否已经请求取消。
-    pub fn is_cancelled(&self) -> bool {
-        self.lock().cancelled
-    }
-
-    /// 是否成功登记了刚启动的程序；已经请求取消时，立即终止它的进程组并返回 `false`。
-    fn started(&self, pid: u32) -> bool {
-        let mut state = self.lock();
-        if state.cancelled {
-            kill_group(pid);
-            return false;
-        }
-        state.pid = Some(pid);
-        true
-    }
-
-    /// 清除登记的进程号，此后的取消不再杀进程组。
-    fn finished(&self) {
-        self.lock().pid = None;
-    }
-
-    fn lock(&self) -> std::sync::MutexGuard<'_, CancelState> {
-        self.0.lock().unwrap_or_else(PoisonError::into_inner)
-    }
-}
-
-/// 启动 `command`；程序文件暂时被占用（`ETXTBSY`）时稍等再试，最多试 [`SPAWN_TRIES`] 次。
-///
-/// 启动前去掉 `WSLENV` 中命令上没有设置的变量（见 `wsl::drop_unset`）。
-///
-/// 程序文件刚写完时，同时启动的另一个进程可能在 exec 之前仍继承着它的可写描述符。这种占用
-/// 只持续片刻，不能当作程序无法运行。
-fn spawn(command: &mut Command) -> std::io::Result<Child> {
-    /// Unix 上 `ETXTBSY` 的错误码。
-    const TEXT_BUSY: i32 = 26;
-    crate::wsl::drop_unset(command);
-    let mut tries = 1;
-    loop {
-        match command.spawn() {
-            Err(e) if cfg!(unix) && e.raw_os_error() == Some(TEXT_BUSY) && tries < SPAWN_TRIES => {
-                std::thread::sleep(Duration::from_millis(10 * u64::from(tries)));
-                tries += 1;
-            }
-            result => return result,
-        }
-    }
-}
-
 /// 运行 `command`，最多等待 `timeout`，返回退出状态和捕获的输出。
 ///
 /// 标准输入不继承应用自己的；程序自成一个进程组，超时、取消、输出过多时终止整个进程组。
@@ -158,11 +89,6 @@ pub(crate) fn run_watched(
     cancel: &Cancel,
     watch: Option<Watch>,
 ) -> Result<Output, RunError> {
-    // 已经取消时不启动：启动后再终止的，返回时它在 Windows 上的子进程可能还没退出，
-    // 仍占着工作目录中刚写的文件。
-    if cancel.is_cancelled() {
-        return Err(RunError::Cancelled);
-    }
     if let Some(dir) = command.get_current_dir()
         && winc_backend::is_remote(dir)
     {
@@ -192,9 +118,6 @@ pub(crate) fn run_limited(
     cancel: &Cancel,
     stdout_limit: usize,
 ) -> Result<Output, RunError> {
-    if cancel.is_cancelled() {
-        return Err(RunError::Cancelled);
-    }
     let feed = Feed::Once(input);
     let limits = [Some(stdout_limit), Some(MAX_OUTPUT)];
     let (status, [stdout, stderr]) =
@@ -220,17 +143,10 @@ pub(crate) type StdoutSink = Box<dyn FnMut(&[u8]) -> io::Result<()> + Send>;
 pub(crate) fn run_streaming(
     command: &mut Command,
     stdin_writer: Option<StdinWriter>,
-    mut stdout_sink: StdoutSink,
+    stdout_sink: StdoutSink,
     timeout: Duration,
     cancel: &Cancel,
 ) -> Result<(ExitStatus, Vec<u8>), RunError> {
-    if cancel.is_cancelled() {
-        return Err(RunError::Cancelled);
-    }
-    #[cfg(unix)]
-    std::os::unix::process::CommandExt::process_group(command, 0);
-    #[cfg(windows)]
-    std::os::windows::process::CommandExt::creation_flags(command, 0x0800_0000);
     command
         .stdin(if stdin_writer.is_some() {
             Stdio::piped()
@@ -238,22 +154,9 @@ pub(crate) fn run_streaming(
             Stdio::null()
         })
         .stdout(Stdio::piped());
-    let mut child = spawn(command).map_err(RunError::Spawn)?;
-    let pid = child.id();
+    let (mut child, registration) = spawn(command, cancel)?;
+    let group = &registration.group;
     let deadline = Instant::now() + timeout;
-    let too_large = Arc::new(AtomicBool::new(false));
-
-    if !cancel.started(pid) {
-        let _ = child.wait();
-        return Err(RunError::Cancelled);
-    }
-    struct Finished<'a>(&'a Cancel);
-    impl Drop for Finished<'_> {
-        fn drop(&mut self) {
-            self.0.finished();
-        }
-    }
-    let finished = Finished(cancel);
 
     if let (Some(mut stdin), Some(write_fn)) = (child.stdin.take(), stdin_writer) {
         thread::spawn(move || {
@@ -261,92 +164,27 @@ pub(crate) fn run_streaming(
         });
     }
 
-    let (stdout_tx, stdout_rx) = mpsc::channel::<io::Result<()>>();
-    if let Some(mut pipe) = child.stdout.take() {
+    let (sender, stdout) = mpsc::channel();
+    if let Some(pipe) = child.stdout.take() {
+        let pipe = Pipe::new(pipe, group);
         thread::spawn(move || {
-            let mut buf = vec![0u8; 64 << 10];
-            let res = loop {
-                match pipe.read(&mut buf) {
-                    Ok(0) => break Ok(()),
-                    Ok(n) => {
-                        if let Err(err) = stdout_sink(&buf[..n]) {
-                            kill_group(pid);
-                            break Err(err);
-                        }
-                    }
-                    Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
-                    Err(err) => break Err(err),
-                }
-            };
-            let _ = stdout_tx.send(res);
+            let _ = sender.send(pipe.consume(stdout_sink));
         });
     } else {
-        let _ = stdout_tx.send(Ok(()));
+        let _ = sender.send(Ok(()));
     }
-
-    let (stderr_tx, stderr_rx) = mpsc::channel::<Vec<u8>>();
-    if let Some(pipe) = child.stderr.take() {
-        let too_large = too_large.clone();
-        thread::spawn(move || {
-            let _ = stderr_tx.send(read_capped(pipe, pid, &too_large, None, Some(MAX_OUTPUT)));
-        });
-    } else {
-        let _ = stderr_tx.send(Vec::new());
-    }
-
-    let (exit_tx, exited) = mpsc::channel();
-    thread::spawn(move || {
-        let _ = exit_tx.send(child.wait());
-    });
-
-    let mut status = match exited.recv_timeout(deadline.saturating_duration_since(Instant::now())) {
-        Ok(status) => status.map_err(RunError::Spawn),
-        Err(_) => {
-            kill_group(pid);
-            let _ = exited.recv();
-            Err(RunError::Timeout)
-        }
-    };
-
-    let stdout_res = match stdout_rx.recv_timeout(GRACE) {
-        Ok(res) => res,
-        Err(_) => {
-            kill_group(pid);
-            let left = deadline.saturating_duration_since(Instant::now());
-            stdout_rx.recv_timeout(left.max(GRACE)).unwrap_or_else(|_| {
-                status = Err(RunError::Timeout);
-                Ok(())
-            })
-        }
-    };
-    let stderr = match stderr_rx.recv_timeout(GRACE) {
-        Ok(bytes) => bytes,
-        Err(_) => {
-            kill_group(pid);
-            let left = deadline.saturating_duration_since(Instant::now());
-            stderr_rx.recv_timeout(left.max(GRACE)).unwrap_or_else(|_| {
-                status = Err(RunError::Timeout);
-                Vec::new()
-            })
-        }
-    };
-
-    drop(finished);
-    if cancel.is_cancelled() {
-        return Err(RunError::Cancelled);
-    }
-    if too_large.load(Ordering::Relaxed) {
-        return Err(RunError::TooLarge);
-    }
-    if let Err(err) = stdout_res {
+    let stderr = pipe::capture(child.stderr.take(), group, None, Some(MAX_OUTPUT));
+    let (status, stdout_res, stderr) = registration.finish(child, deadline, Some(stdout), stderr);
+    if !matches!(status, Err(RunError::Cancelled | RunError::TooLarge))
+        && let Some(Err(err)) = stdout_res
+    {
         return Err(if err.kind() == io::ErrorKind::FileTooLarge {
             RunError::TooLarge
         } else {
             RunError::Spawn(err)
         });
     }
-    let status = status?;
-    Ok((status, stderr))
+    Ok((status?, stderr))
 }
 
 /// 交给程序的标准输入。
@@ -368,12 +206,6 @@ fn run_local(
     limits: [Option<usize>; 2],
 ) -> (Result<ExitStatus, RunError>, [Vec<u8>; 2]) {
     let failed = |error| (Err(error), Default::default());
-    #[cfg(unix)]
-    std::os::unix::process::CommandExt::process_group(command, 0);
-    // Windows 上图形程序启动命令行工具时，默认会弹出控制台窗口；`CREATE_NO_WINDOW`（0x0800_0000）
-    // 可避免这一点。
-    #[cfg(windows)]
-    std::os::windows::process::CommandExt::creation_flags(command, 0x0800_0000);
     let (input, held) = match feed {
         Feed::Once(input) => (input, false),
         Feed::Held(input) => (input, true),
@@ -386,114 +218,31 @@ fn run_local(
         Stdio::piped()
     };
     command.stdin(stdin).stdout(Stdio::piped());
-    let mut child = match spawn(command) {
-        Ok(child) => child,
-        Err(error) => return failed(RunError::Spawn(error)),
+    let (mut child, registration) = match spawn(command, cancel) {
+        Ok(pair) => pair,
+        Err(error) => return failed(error),
     };
-    let pid = child.id();
+    let group = &registration.group;
     let deadline = Instant::now() + timeout;
-    let too_large = Arc::new(AtomicBool::new(false));
-
-    if !cancel.started(pid) {
-        let _ = child.wait();
-        return failed(RunError::Cancelled);
-    }
-    // 无论从哪条路径返回（包括等待输出超时而提前返回），都要清除登记的进程号：进程已被回收，
-    // 其号码可能被其他程序复用，之后再取消时不能去杀该进程组。
-    struct Finished<'a>(&'a Cancel);
-    impl Drop for Finished<'_> {
-        fn drop(&mut self) {
-            self.0.finished();
-        }
-    }
-    let finished = Finished(cancel);
 
     // 保持标准输入打开的线程等它断开：这次运行返回时随之断开，线程关闭标准输入后结束。
-    let (_hold, release) = mpsc::channel::<()>();
+    let (_hold, release) = held.then(mpsc::channel::<()>).unzip();
     if let Some(mut stdin) = child.stdin.take() {
         // 输入与每路输出各占一个线程：先写完输入再读输出会互相等待而锁死。
         // 程序没读完输入就退出（报错或根本不读输入）时，写入会失败；忽略该错误，结果以退出状态
         // 为准。
         thread::spawn(move || {
             let _ = stdin.write_all(&input);
-            if held {
+            if let Some(release) = release {
                 let _ = release.recv();
             }
         });
     }
-    let readers: Vec<_> = [
-        child
-            .stdout
-            .take()
-            .map(|p| Box::new(p) as Box<dyn Read + Send>),
-        child
-            .stderr
-            .take()
-            .map(|p| Box::new(p) as Box<dyn Read + Send>),
-    ]
-    .into_iter()
-    .zip(limits)
-    .zip(watch)
-    .map(|((pipe, limit), watch)| {
-        let (sender, receiver) = mpsc::channel();
-        let too_large = too_large.clone();
-        if let Some(pipe) = pipe {
-            thread::spawn(move || {
-                let _ = sender.send(read_capped(pipe, pid, &too_large, watch.as_ref(), limit));
-            });
-        } else {
-            let _ = sender.send(Vec::new());
-        }
-        receiver
-    })
-    .collect();
-
-    let (sender, exited) = mpsc::channel();
-    thread::spawn(move || {
-        let _ = sender.send(child.wait());
-    });
-
-    let status = match exited.recv_timeout(deadline.saturating_duration_since(Instant::now())) {
-        Ok(status) => status,
-        Err(_) => {
-            kill_group(pid);
-            let _ = exited.recv();
-            return collect_after_exit(readers, pid, deadline, Err(RunError::Timeout));
-        }
-    };
-
-    let (mut status, outputs) =
-        collect_after_exit(readers, pid, deadline, status.map_err(RunError::Spawn));
-    drop(finished);
-    if cancel.is_cancelled() {
-        status = Err(RunError::Cancelled);
-    } else if too_large.load(Ordering::Relaxed) {
-        status = Err(RunError::TooLarge);
-    }
-    (status, outputs)
-}
-
-fn collect_after_exit(
-    readers: Vec<mpsc::Receiver<Vec<u8>>>,
-    pid: u32,
-    deadline: Instant,
-    mut status: Result<ExitStatus, RunError>,
-) -> (Result<ExitStatus, RunError>, [Vec<u8>; 2]) {
-    let mut outputs = [Vec::new(), Vec::new()];
-    for (output, receiver) in outputs.iter_mut().zip(readers) {
-        match receiver.recv_timeout(GRACE) {
-            Ok(bytes) => *output = bytes,
-            Err(_) => {
-                kill_group(pid);
-                let left = deadline.saturating_duration_since(Instant::now());
-                match receiver.recv_timeout(left.max(GRACE)) {
-                    Ok(bytes) => *output = bytes,
-                    Err(_) => status = Err(RunError::Timeout),
-                }
-            }
-        }
-    }
-    (status, outputs)
+    let [stdout_watch, stderr_watch] = watch;
+    let stdout = pipe::capture(child.stdout.take(), group, stdout_watch, limits[0]);
+    let stderr = pipe::capture(child.stderr.take(), group, stderr_watch, limits[1]);
+    let (status, stdout, stderr) = registration.finish(child, deadline, Some(stdout), stderr);
+    (status, [stdout.unwrap_or_default(), stderr])
 }
 
 /// 把 `command` 的程序、参数和显式设置的环境变量换成在远端运行的命令，标准输入为 `input`。
@@ -566,12 +315,11 @@ impl Askpass {
             .output()
             .ok()
             .filter(|output| output.status.success())?;
-        let reply = output.stdout;
-        Some(
-            reply
-                .strip_suffix(b"\n")
-                .map_or(reply.clone(), <[u8]>::to_vec),
-        )
+        let mut reply = output.stdout;
+        if reply.last() == Some(&b'\n') {
+            reply.pop();
+        }
+        Some(reply)
     }
 }
 
@@ -626,76 +374,6 @@ fn exit_status(code: Option<i32>) -> ExitStatus {
     {
         use std::os::windows::process::ExitStatusExt;
         ExitStatus::from_raw(code.map_or(1, i32::cast_unsigned))
-    }
-}
-
-/// 读取管道直到关闭，最多读 `limit` 字节，返回已读到的内容。每读到一段先交给 `watch`。
-///
-/// 超过上限时设置 `too_large` 并终止进程组 `pid`。`limit` 为 `None` 时不保留读到的内容，也
-/// 没有上限，返回空。
-fn read_capped(
-    mut pipe: impl Read,
-    pid: u32,
-    too_large: &AtomicBool,
-    watch: Option<&Watch>,
-    limit: Option<usize>,
-) -> Vec<u8> {
-    let mut out = Vec::new();
-    // 每次读 64 KiB，与常见的管道缓冲区大小相当，读满一次的等待即可返回。
-    let mut buffer = vec![0; 64 << 10];
-    loop {
-        match pipe.read(&mut buffer) {
-            Ok(0) => break,
-            Ok(n) => {
-                let data = &buffer[..n];
-                if let Some(limit) = limit {
-                    if out.len() + n > limit {
-                        out.extend_from_slice(&data[..limit - out.len()]);
-                        too_large.store(true, Ordering::Relaxed);
-                        kill_group(pid);
-                        break;
-                    }
-                    out.extend_from_slice(data);
-                }
-                if let Some(watch) = watch {
-                    watch(data);
-                }
-            }
-            Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
-            Err(_) => break,
-        }
-    }
-    out
-}
-
-/// 向进程组 `pid` 发送 `SIGKILL`；进程组已不存在时没有效果。
-#[cfg(unix)]
-// 本文件中唯一的 `unsafe` 是下面对 `libc::kill` 的调用，因此只在此函数上放开 `unsafe_code`。
-#[allow(unsafe_code)]
-fn kill_group(pid: u32) {
-    // SAFETY: `libc::kill` 的参数都是整数，不涉及指针、生命周期或对齐，
-    // 任意参数值都不会造成内存不安全。`-pid` 表示向进程组发信号：程序以 `process_group(0)`
-    // 启动，组号等于它的进程号。进程组不存在时 `kill` 只返回错误，这里忽略返回值。
-    unsafe {
-        libc::kill(-(pid as libc::pid_t), libc::SIGKILL);
-    }
-}
-
-/// 用 `taskkill /T /F` 终止进程 `pid` 及其启动的全部子进程。
-#[cfg(not(unix))]
-fn kill_group(pid: u32) {
-    let mut command = Command::new("taskkill");
-    command
-        .args(["/T", "/F", "/PID", &pid.to_string()])
-        .stdout(Stdio::null())
-        .stderr(Stdio::null());
-    #[cfg(windows)]
-    std::os::windows::process::CommandExt::creation_flags(&mut command, 0x0800_0000);
-    // 不等它结束：取消可以在界面线程上发起。另起线程收回进程，不留下已结束而未收回的子进程。
-    if let Ok(mut child) = command.spawn() {
-        std::thread::spawn(move || {
-            let _ = child.wait();
-        });
     }
 }
 
@@ -839,7 +517,7 @@ pub fn capture_background(
                 (Err(error), _) => error.to_string(),
             };
             let mut last = last.lock().unwrap_or_else(PoisonError::into_inner);
-            let text = String::from_utf8_lossy(last.bytes.make_contiguous());
+            let text = winc_backend::local::decode_console_output(last.bytes.make_contiguous());
             let text = text.trim();
             Some(if text.is_empty() {
                 reason
@@ -876,9 +554,6 @@ pub fn capture_listing(
     timeout: Duration,
     cancel: &Cancel,
 ) -> Vec<u8> {
-    if cancel.is_cancelled() {
-        return Vec::new();
-    }
     command.stderr(Stdio::null());
     let limits = [Some(LISTING_LIMIT), Some(MAX_OUTPUT)];
     let (status, [mut stdout, _]) = run_local(command, feed, timeout, cancel, [None, None], limits);

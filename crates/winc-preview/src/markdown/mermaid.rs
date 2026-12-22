@@ -316,7 +316,14 @@ pub fn parse(source: &str) -> Option<Diagram> {
     Some(match kind {
         "gitGraph" | "gitGraph:" => Diagram::Git(git::parse(args, &rest)?),
         "graph" | "flowchart" | "flowchart-elk" => {
-            Diagram::Flow(flowchart(direction(args.trim()), &rest)?)
+            let trimmed = args.trim();
+            let (head, inline) = trimmed.split_once(';').unwrap_or((trimmed, ""));
+            let mut body = Vec::with_capacity(rest.len() + usize::from(!inline.is_empty()));
+            if !inline.trim().is_empty() {
+                body.push(inline.trim());
+            }
+            body.extend_from_slice(&rest);
+            Diagram::Flow(flowchart(direction(head.trim()), &body)?)
         }
         "stateDiagram" | "stateDiagram-v2" => Diagram::Flow(state(&rest)?),
         "sequenceDiagram" => {
@@ -415,11 +422,71 @@ fn flowchart(dir: Dir, lines: &[&str]) -> Option<Flow> {
         ids: HashMap::new(),
     };
     for line in lines {
-        for statement in line.split(';') {
+        for statement in split_statements(line) {
             b.statement(statement.trim());
         }
     }
     b.finish()
+}
+
+/// 按顶层 `;` 拆分流程图单行中的多条语句：忽略引号、节点括号、边标签 `|...|` 以及 Mermaid
+/// 实体（如 `#lt;`）内部的分号。
+fn split_statements(line: &str) -> Vec<&str> {
+    let bytes = line.as_bytes();
+    let mut parts = Vec::new();
+    let mut start = 0;
+    let mut in_quote = false;
+    let mut in_pipe = false;
+    let mut round = 0_usize;
+    let mut square = 0_usize;
+    let mut curly = 0_usize;
+    let mut i = 0;
+    while i < bytes.len() {
+        let b = bytes[i];
+        if in_quote {
+            if b == b'\\' && i + 1 < bytes.len() {
+                i += 2;
+                continue;
+            }
+            if b == b'"' {
+                in_quote = false;
+            }
+            i += 1;
+            continue;
+        }
+        match b {
+            b'"' => in_quote = true,
+            b'|' if round == 0 && square == 0 && curly == 0 => in_pipe = !in_pipe,
+            b'(' if !in_pipe => round += 1,
+            b')' if !in_pipe => round = round.saturating_sub(1),
+            b'[' if !in_pipe => square += 1,
+            b']' if !in_pipe => square = square.saturating_sub(1),
+            b'{' if !in_pipe => curly += 1,
+            b'}' if !in_pipe => curly = curly.saturating_sub(1),
+            b';' if !in_pipe
+                && round == 0
+                && square == 0
+                && curly == 0
+                && !closes_entity(&line[start..i]) =>
+            {
+                parts.push(&line[start..i]);
+                start = i + 1;
+            }
+            _ => {}
+        }
+        i += 1;
+    }
+    parts.push(&line[start..]);
+    parts
+}
+
+/// `before` 末尾是否紧接 Mermaid 实体前缀（`#lt`、`#amp`、`#123` 等），使随后的 `;` 属于实体。
+fn closes_entity(before: &str) -> bool {
+    let Some(hash) = before.rfind('#') else {
+        return false;
+    };
+    let tail = &before[hash + 1..];
+    !tail.is_empty() && tail.len() <= 10 && tail.bytes().all(|b| b.is_ascii_alphanumeric())
 }
 
 struct FlowBuilder {
@@ -690,7 +757,7 @@ fn edge(s: &str) -> Option<(Edge, &str)> {
             line,
             head,
             tail,
-            span: dashes.saturating_sub(2).max(1),
+            span: dashes.saturating_sub(2).clamp(1, 16),
         },
         rest,
     ))

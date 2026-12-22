@@ -18,6 +18,17 @@ use super::{Block, Inline, Run, SourceMap, Style, emphasis, parse};
 /// 光标的原文位置。
 /// 对照以 `text` 的开头为准（`Inline::source` 为 0）；原文已不是段落时逐字显示，不带样式。
 pub fn reveal(text: &str, caret: Option<usize>, insert: Option<&str>) -> Block {
+    reveal_with_defs(text, caret, insert, "")
+}
+
+/// 同 [`reveal`]，额外附加文档的链接引用定义 `link_defs`，使光标进入含引用式链接或图片的
+/// 段落时仍能保持未接触元素的链接与图片样式。
+pub fn reveal_with_defs(
+    text: &str,
+    caret: Option<usize>,
+    insert: Option<&str>,
+    link_defs: &str,
+) -> Block {
     let lines = Lines::strip(text);
     let plain = &lines.plain;
     // 去掉引用标记后没有内容（只输入了 `>`）：逐字显示原文，光标仍有位置可落。
@@ -49,14 +60,22 @@ pub fn reveal(text: &str, caret: Option<usize>, insert: Option<&str>) -> Block {
             ..Inline::default()
         });
     }
-    let parsed = parse(plain);
+    let combined;
+    let input = if link_defs.is_empty() {
+        plain.as_str()
+    } else {
+        combined = format!("{plain}\n\n{link_defs}");
+        combined.as_str()
+    };
+    let parsed = parse(input);
     let (heading, inline) = match parsed.blocks.as_slice() {
         [Block::Paragraph(inline)] => (None, inline),
         [Block::Heading(level, inline)] => (Some(*level), inline),
         _ => return Block::Paragraph(lines.verbatim()),
     };
     let base = parsed.ranges.first().map_or(0, |r| r.start) + inline.source;
-    let elements = elements(plain);
+    let mut elements = elements(input);
+    elements.retain(|r| r.end <= plain.len());
     let mut out = Out {
         insert: caret.zip(insert).map(|(at, text)| (at, text.to_owned())),
         ..Out::default()

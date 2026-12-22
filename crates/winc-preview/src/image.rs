@@ -17,6 +17,7 @@ mod animation;
 pub use animation::Gif;
 #[cfg(target_os = "macos")]
 mod imageio;
+mod resample;
 
 /// 解码后保留的图片最大边长（像素）。
 ///
@@ -29,7 +30,7 @@ const FULL: u32 = u32::MAX;
 /// 超过时不解码：按 RGBA8 计算，解码结果约需 400 MB（1 亿像素 × 4 字节）。
 pub(crate) const PIXELS_MAX: u64 = 100_000_000;
 /// 允许读取的图片文件大小上限（字节，256 MiB），超过时拒绝读取。
-pub(crate) const FILE_MAX: u64 = 256 << 20;
+pub const FILE_MAX: u64 = 256 << 20;
 /// 允许解码的 `data:image/...` 内联图片最大字节数（20 MiB）。
 const DATA_URL_MAX: usize = 20 << 20;
 
@@ -233,9 +234,12 @@ pub struct Picture {
 
 impl Picture {
     /// 渲染为 `width` × `height` 像素的位图。
+    ///
+    /// 位图缩小幅度不足一半时用 Catmull-Rom 滤波，其余情况同 [`resize`]。
     pub fn render(&self, width: u32, height: u32) -> Pixels {
         match &self.source {
-            Source::Raster(pixels) => resize(pixels, width, height),
+            Source::Raster(pixels) => resample::downscaled(pixels, width, height)
+                .unwrap_or_else(|| resize(pixels, width, height)),
             Source::Vector(drawing) => drawing.render(width, height),
         }
     }
@@ -972,7 +976,7 @@ fn decode_bmp(bytes: &[u8]) -> Result<Pixels, String> {
 fn decode_dib(dib: &[u8], pixels_at: Option<usize>, icon: bool) -> Result<Pixels, String> {
     let header = u32_at(dib, 0)? as usize;
     let (width, raw_height, bits, compression, colors_used) = if header == 12 {
-        // OS/2 的较短信息头（12 字节）。
+        // OS/2 的旧版信息头（12 字节）。
         let (w, h) = (u16_at(dib, 4)?, u16_at(dib, 6)?);
         (i32::from(w), i32::from(h), u16_at(dib, 10)?, 0, 0)
     } else if header >= 40 {

@@ -2,7 +2,7 @@
 //!
 //! 服务进程由 `ssh` 直接启动，它的环境不经过用户的登录脚本，`PATH` 里通常没有用户自己安装的
 //! 工具（`~/.cargo/bin`、版本管理器的目录）。在远端运行用户的工具之前，先向登录 shell 问出
-//! 它的 `PATH`；每台主机只问一次。
+//! 它的 `PATH`，同时读取只有交互式 shell 才读的脚本。每台主机只问一次。
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -19,10 +19,19 @@ const TIMEOUT: Duration = Duration::from_secs(5);
 /// 输出中标出 `PATH` 的一行的前缀：登录脚本可能先输出别的内容。
 const MARK: &str = "winc-path:";
 
-/// 让用户的登录 shell 输出它的 `PATH`。由 `sh` 运行；内层的命令交给用户的 shell 解释，写法
-/// 只用各种 shell 共有的部分。不接受 `-l` 与 `-c` 同用的 shell 改为不带 `-l` 再问一次。
+/// 让用户的交互式登录 shell 输出它的 `PATH`，`~/.zshrc` 这类只有交互式 shell 才读的脚本也会
+/// 生效。由 `sh` 运行，内层的命令交给用户的 shell 解释，写法只用各种 shell 共有的部分。标准
+/// 错误丢弃，因为没有终端的交互式 shell 会报告无法控制作业。
+const ASK_INTERACTIVE: &str = r#"s=${SHELL:-sh}; c='printf "\nwinc-path:%s\n" "$PATH"'
+"$s" -i -l -c "$c" 2>/dev/null"#;
+
+/// 让用户的登录 shell 输出它的 `PATH`，不读只有交互式 shell 才读的脚本。由 `sh` 运行，写法同
+/// [`ASK_INTERACTIVE`]。不接受 `-l` 与 `-c` 同用的 shell 改为不带 `-l` 再问一次。
 const ASK: &str = r#"s=${SHELL:-sh}; c='printf "\nwinc-path:%s\n" "$PATH"'
 "$s" -l -c "$c" 2>/dev/null || "$s" -c "$c""#;
+
+/// 告知用户的启动脚本正在解析环境的变量，脚本可以据此跳过无关的工作。
+const RESOLVING: &str = "WINC_RESOLVING_ENVIRONMENT";
 
 /// 各台主机登录 shell 的 `PATH`；问不出来的记为 `None`，不反复再问。
 static PATHS: Mutex<Option<HashMap<Target, Option<String>>>> = Mutex::new(None);
@@ -51,7 +60,10 @@ fn ask(dir: &Path, exec: &Exec) -> Option<String> {
 }
 
 /// 返回 `dir` 所在的远端主机上用户登录 shell 的 `PATH`；`dir` 不在远端或问不出来时返回
-/// `None`，这时命令沿用服务进程的环境。第一次调用要等远端应答，在后台线程上调用。
+/// `None`，这时命令沿用服务进程的环境。
+///
+/// 先以交互式登录 shell 询问，得不到 `PATH`（非零退出、超时或没有输出标记行）时改以登录 shell
+/// 询问。每次询问各有自己的时限。第一次调用要等远端应答，在后台线程上调用。
 pub fn login_path(dir: &Path) -> Option<String> {
     let at = winc_backend::locate(dir)?;
     // Windows 主机上服务进程经 `ssh` 在用户的登录会话中启动，环境中已是用户的 `PATH`。
@@ -65,16 +77,22 @@ pub fn login_path(dir: &Path) -> Option<String> {
         return path;
     }
     let root = winc_backend::virtual_path(&at.target, b"/");
-    let output = ask(&root, &Exec::new("sh").arg("-c").arg(ASK));
-    let path = output.and_then(|output| {
-        let line = output.lines().rev().find_map(|l| l.strip_prefix(MARK))?;
-        (!line.is_empty()).then(|| line.to_owned())
-    });
+    let query = |script| Exec::new("sh").arg("-c").arg(script).env(RESOLVING, "1");
+    let path =
+        marked_path(&root, &query(ASK_INTERACTIVE)).or_else(|| marked_path(&root, &query(ASK)));
     let mut paths = PATHS.lock().unwrap_or_else(PoisonError::into_inner);
     paths
         .get_or_insert_default()
         .insert(at.target, path.clone());
     path
+}
+
+/// 在 `dir` 所在的主机上运行 `exec`，返回输出中以 [`MARK`] 标出的 `PATH`。失败或没有标记行时
+/// 返回 `None`。
+fn marked_path(dir: &Path, exec: &Exec) -> Option<String> {
+    let output = ask(dir, exec)?;
+    let line = output.lines().rev().find_map(|l| l.strip_prefix(MARK))?;
+    (!line.is_empty()).then(|| line.to_owned())
 }
 
 /// 忘记记下的远端主机 `target` 的登录 shell `PATH`，下一次 [`login_path`] 重新询问。
@@ -181,6 +199,23 @@ pub fn home_dir(dir: &Path) -> Option<PathBuf> {
         }
     };
     Some(winc_backend::virtual_path(&at.target, &home?))
+}
+
+/// 返回虚拟路径 `path` 在其所在的远端主机上解析符号链接后的路径（虚拟路径）。`path` 不在远端、
+/// 主机是 Windows 或解析失败时返回 `None`。要等远端应答，在后台线程上调用。
+pub fn real_path(path: &Path) -> Option<PathBuf> {
+    let at = winc_backend::locate(path)?;
+    if on_windows(&at.target) {
+        return None;
+    }
+    let root = winc_backend::virtual_path(&at.target, b"/");
+    let output = ask(
+        &root,
+        &Exec::new("readlink").arg("-f").arg("--").arg(&at.path),
+    )?;
+    let real = output.trim_end_matches(['\r', '\n']);
+    real.starts_with('/')
+        .then(|| winc_backend::virtual_path(&at.target, real.as_bytes()))
 }
 
 /// 返回 `dir` 所在的 Windows 远端主机上服务进程的环境变量，名字换成大写；`dir` 不在远端或

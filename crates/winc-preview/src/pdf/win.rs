@@ -6,6 +6,7 @@
 //! （`join`），首次调用时 `windows-core` 为该线程初始化多线程单元（MTA）。
 
 use std::path::Path;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use winc_i18n::t;
 use windows::Data::Pdf::{PdfDocument, PdfPageRenderOptions};
@@ -22,6 +23,14 @@ use crate::image::Pixels;
 
 /// 设备无关像素（DIP，1/96 英寸）换成点（1/72 英寸）的比例。
 const POINTS_PER_DIP: f64 = 72.0 / 96.0;
+
+/// 本进程是否调用过 `Windows.Data.Pdf`。
+static USED: AtomicBool = AtomicBool::new(false);
+
+/// 本进程是否调用过 `Windows.Data.Pdf`。
+pub(super) fn used() -> bool {
+    USED.load(Ordering::Acquire)
+}
 
 /// 打开失败时给用户看的原因；系统给出的错误码对用户没有意义，统一说明为无效的 PDF。
 fn invalid(_: windows::core::Error) -> String {
@@ -45,6 +54,7 @@ impl Document {
         let file = StorageFile::GetFileFromPathAsync(&HSTRING::from(path))
             .and_then(|op| op.join())
             .map_err(|e| e.message())?;
+        USED.store(true, Ordering::Release);
         let doc = PdfDocument::LoadFromFileAsync(&file)
             .and_then(|op| op.join())
             .map_err(invalid)?;
@@ -61,6 +71,7 @@ impl Document {
             .and_then(|op| op.join())
             .map_err(invalid)?;
         stream.Seek(0).map_err(invalid)?;
+        USED.store(true, Ordering::Release);
         let doc = PdfDocument::LoadFromStreamAsync(&stream)
             .and_then(|op| op.join())
             .map_err(invalid)?;

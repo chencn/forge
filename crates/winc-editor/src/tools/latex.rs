@@ -623,7 +623,7 @@ pub fn compile(
     let log = std::fs::read(&job.log).unwrap_or_default();
     let mut problems = problems(&String::from_utf8_lossy(&log), &job.dir);
     // 日志没写文件时取标准错误里的 `error: 文件:行: 信息`。
-    let stderr = String::from_utf8_lossy(&output.stderr);
+    let stderr = winc_backend::local::decode_console_output(&output.stderr);
     let mut named: Vec<Problem> = Vec::new();
     for found in (stderr.lines())
         .filter_map(|l| l.strip_prefix("error: "))
@@ -646,9 +646,8 @@ pub fn compile(
     // `latexmk` 没有改写 PDF 时，成功即可显示。
     let pdf = job.pdf.exists() && (output.status.success() || fresh);
     let failure = (!output.status.success() && problems.is_empty()).then(|| {
-        let text = String::from_utf8_lossy(&output.stderr);
-        let stdout = String::from_utf8_lossy(&output.stdout);
-        let last = text
+        let stdout = winc_backend::local::decode_console_output(&output.stdout);
+        let last = stderr
             .lines()
             .chain(stdout.lines())
             .rev()

@@ -16,6 +16,7 @@ use winc_lsp::{Control, Exit, Launch, Spawned};
 
 use super::{
     Error, ErrorKind, LspCheck, Resolved, Shell, VersionCheck, names_a_path, split_command,
+    typescript,
 };
 use crate::tools::{remote_env, wsl};
 
@@ -155,7 +156,8 @@ impl Shell {
     /// 时按内置顺序查找参与自动选择的服务器。返回程序在那台主机上的路径和参数。
     ///
     /// 本机按格式化工具的登录环境查找（见 [`Shell::lsp_command`]）；发行版和远端按用户登录 shell
-    /// 的 `PATH` 查找。要等待查询，应在后台线程调用。
+    /// 的 `PATH` 查找。未配置命令时三处的选取规则相同：typescript-language-server 找不到
+    /// `tsserver.js` 时跳过，改用 TypeScript 7 的原生服务器。要等待查询，应在后台线程调用。
     ///
     /// # Errors
     ///
@@ -312,9 +314,16 @@ fn local_bin_program(
 /// 那台主机无法查询（连接中断、超时，或取不到主目录）时返回 `Ok(None)`。要等待查询，应在后台
 /// 线程调用。
 ///
+/// 未配置命令时的选取规则同本机（见 [`Shell::lsp_program`]）：依次取第一个已安装、能够使用且
+/// 不在 `failed` 中的候选，候选为参与自动选择的服务器，其后是 TypeScript 7 的原生服务器。
+/// typescript-language-server 找不到 `tsserver.js` 时跳过，原生服务器只接受确认属于 TypeScript
+/// 7 的程序，项目安装的优先于 `PATH` 中的。能否使用要逐个到那台主机上检查，按顺序检查到第一个
+/// 可用的为止。
+///
 /// # Errors
 ///
-/// 命令无法解析，或查询后确认找不到程序时返回错误，说明按当前界面语言写出。
+/// 命令无法解析，或查询后确认找不到程序时返回错误，说明按当前界面语言写出。跳过了
+/// typescript-language-server 且没有别的可用服务器时返回 [`ErrorKind::Unsupported`]。
 fn resolve_at(
     place: &LspPlace,
     root: &Path,
@@ -343,6 +352,7 @@ fn resolve_at(
             }]
         }
         None => (winc_lsp::auto_servers(language))
+            .chain(native_server(language))
             .map(|server| Resolved {
                 program: PathBuf::from(server.name),
                 args: server.args.iter().map(|&arg| arg.to_owned()).collect(),
@@ -386,6 +396,10 @@ fn resolve_at(
     let Some(found) = found else {
         return Ok(None);
     };
+    if configured.is_none() {
+        let candidates = found.into_iter().zip(candidates);
+        return pick_auto(place, root, candidates, failed, &names).map(Some);
+    }
     let installed: Vec<Resolved> = (found.into_iter().zip(candidates))
         .filter_map(|(program, candidate)| {
             Some(Resolved {
@@ -401,6 +415,61 @@ fn resolve_at(
     (installed.into_iter().nth(at))
         .map(Some)
         .ok_or_else(|| place.missing(&names.join(", ")))
+}
+
+/// 返回 `language` 的 TypeScript 7 原生服务器，该语言没有时为 `None`。
+fn native_server(language: &str) -> Option<&'static winc_lsp::Server> {
+    winc_lsp::servers_for(language).find(|server| server.name == winc_lsp::TYPESCRIPT_NATIVE)
+}
+
+/// 从按优先顺序排列的候选 `candidates`（附查找到的程序）中选出自动选择的服务器，规则见
+/// [`resolve_at`]。`names` 为各候选的程序名，用于说明找不到的程序。
+///
+/// 按顺序检查，取第一个可用且不在 `failed` 中的候选。可用的候选都在 `failed` 中时取其中的
+/// 第一个。
+fn pick_auto(
+    place: &LspPlace,
+    root: &Path,
+    candidates: impl Iterator<Item = (Option<PathBuf>, Resolved)>,
+    failed: &[PathBuf],
+    names: &[String],
+) -> io::Result<Resolved> {
+    let (mut skipped, mut first_failed) = (false, None);
+    for (program, candidate) in candidates {
+        let name = candidate.server.map_or("", |server| server.name);
+        let local = |program: &Path| lsp_local_path(root, program);
+        let program = match name {
+            winc_lsp::TYPESCRIPT_NATIVE => {
+                let project = local_bin_program(
+                    root,
+                    winc_lsp::TYPESCRIPT_NATIVE,
+                    &["node_modules/.bin".to_owned()],
+                )
+                .map(|(program, _)| program);
+                let native = |program: &PathBuf| typescript::is_native(&local(program));
+                project.filter(native).or_else(|| program.filter(native))
+            }
+            winc_lsp::TYPESCRIPT_SERVER => program.filter(|program| {
+                let usable = typescript::tsserver_usable(root, &local(program));
+                skipped |= !usable;
+                usable
+            }),
+            _ => program,
+        };
+        let Some(program) = program else { continue };
+        let candidate = Resolved {
+            program,
+            ..candidate
+        };
+        if !failed.contains(&candidate.program) {
+            return Ok(candidate);
+        }
+        first_failed.get_or_insert(candidate);
+    }
+    first_failed.ok_or_else(|| match skipped {
+        true => Error::new(ErrorKind::Unsupported, t!("lsp-typescript-no-tsserver")),
+        false => place.missing(&names.join(", ")),
+    })
 }
 
 /// 检查发行版或远端主机 `place`（项目根目录 `root` 所在）上 `language` 的服务器命令，见

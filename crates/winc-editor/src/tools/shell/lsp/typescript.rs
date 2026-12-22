@@ -2,9 +2,10 @@
 //! `lib/tsserver.js`，TypeScript 7 的包中已没有该文件，改由包中的 `tsc` 以 `--lsp --stdio` 提供
 //! 语言服务器。
 //!
-//! 这里只检查文件，不启动进程。判断 typescript-language-server 能否使用时模仿它查找 TypeScript
-//! 的顺序：先从项目根目录向上找项目安装的，再按 Node 的模块解析从它自己的安装位置向上找。只在
-//! 确认找到的 TypeScript 都没有 `tsserver.js` 时才认为它无法使用，安装方式无法识别时按能使用处理。
+//! 这里只检查文件，不启动进程，远端主机上另外运行 `readlink` 解析符号链接。判断
+//! typescript-language-server 能否使用时模仿它查找 TypeScript 的顺序：先从项目根目录向上找
+//! 项目安装的，再按 Node 的模块解析从它自己的安装位置向上找。只在确认找到的 TypeScript 都没有
+//! `tsserver.js` 时才认为它无法使用，安装方式无法识别时按能使用处理。
 
 use std::path::{Path, PathBuf};
 
@@ -12,6 +13,7 @@ use winc_backend::fs;
 use winc_lsp::{TYPESCRIPT_NATIVE, TYPESCRIPT_SERVER};
 
 use super::super::{Shell, file_names, is_executable};
+use crate::tools::remote_env;
 
 /// typescript-language-server 在各级目录中查找 TypeScript 的位置（包的 `lib` 目录），按它的
 /// 查找顺序排列：npm 安装的包，以及 Yarn 与 pnpm 为编辑器生成的适配目录。
@@ -56,19 +58,25 @@ pub(super) fn tsserver_usable(root: &Path, server: &Path) -> bool {
     typescript.is_some_and(|dir| fs::is_file(dir.join("lib/tsserver.js")))
 }
 
+/// 返回 `path` 解析符号链接后的路径：远端路径在远端主机上解析，其余路径在本机解析。
+fn real_path(path: &Path) -> Option<PathBuf> {
+    match winc_backend::is_remote(path) {
+        true => remote_env::real_path(path),
+        false => winc_config::files::canonicalize(path).ok(),
+    }
+}
+
 /// 返回程序 `server` 所属的 typescript-language-server 包目录，无法识别时返回 `None`。
 ///
 /// 依次检查程序解析符号链接后所在的包（npm 在 Unix 上把程序链接到包内），以及程序目录下的
 /// `node_modules`（npm 在 Windows 上放置启动脚本的方式）。
 fn server_package(server: &Path) -> Option<PathBuf> {
-    let linked = winc_config::files::canonicalize(server)
-        .ok()
-        .and_then(|real| {
-            let found = real
-                .ancestors()
-                .find(|dir| dir.ends_with(TYPESCRIPT_SERVER));
-            found.map(Path::to_path_buf)
-        });
+    let linked = real_path(server).and_then(|real| {
+        let found = real
+            .ancestors()
+            .find(|dir| dir.ends_with(TYPESCRIPT_SERVER));
+        found.map(Path::to_path_buf)
+    });
     let beside = (server.parent()).map(|dir| dir.join("node_modules").join(TYPESCRIPT_SERVER));
     [linked, beside]
         .into_iter()
@@ -82,7 +90,7 @@ fn server_package(server: &Path) -> Option<PathBuf> {
 /// （npm 在 Windows 上全局安装的方式），以及程序位于项目的 `node_modules/.bin` 时旁边的
 /// `typescript`。
 fn typescript_package(tsc: &Path) -> Option<PathBuf> {
-    let linked = winc_config::files::canonicalize(tsc).ok().and_then(|real| {
+    let linked = real_path(tsc).and_then(|real| {
         let bin = real.parent().filter(|dir| dir.ends_with("bin"))?;
         bin.parent().map(Path::to_path_buf)
     });
@@ -98,14 +106,14 @@ fn typescript_package(tsc: &Path) -> Option<PathBuf> {
 }
 
 /// 程序 `tsc` 是否为 TypeScript 7 的原生程序：所属的 typescript 包中没有 `lib/tsserver.js`。
-fn is_native(tsc: &Path) -> bool {
+pub(super) fn is_native(tsc: &Path) -> bool {
     typescript_package(tsc).is_some_and(|package| !fs::exists(package.join("lib/tsserver.js")))
 }
 
 /// 查找根目录为 `root` 的项目可用的 TypeScript 7 原生服务器程序。
 ///
 /// 先取项目安装的 TypeScript（与 typescript-language-server 查找的是同一个）旁的
-/// `node_modules/.bin/tsc`，再在 `PATH` 中查找。只接受确认属于 TypeScript 7 的程序：不满足该版本的
+/// `node_modules/.bin/tsc`，再在 `PATH` 中查找。只接受确认属于 TypeScript 7 的程序：旧版本的
 /// `tsc` 不能作为服务器运行。会访问磁盘，应在后台线程调用。
 pub(super) fn native_program(shell: &Shell, root: &Path) -> Option<PathBuf> {
     let project = project_lib(root)
