@@ -97,3 +97,33 @@ fn renaming_a_split_terminal_survives_repainting_the_other_pane() {
     assert_eq!(titles, [Some("session"), Some("server")]);
     std::fs::remove_dir_all(dir).unwrap();
 }
+
+/// Forge 保留项：终端（运行同走终端标题栏）作为编辑区标签时，「移至面板」与收起
+/// 只在它自己的标题栏出现一组，标签栏右端不再重复放恢复图标。
+#[test]
+fn terminal_editor_tab_has_single_return_button_in_its_header() {
+    use crate::app::terminal::HeaderHit;
+
+    let (mut app, dir, _file) = terminal_app("terminal-editor-single-return");
+    app.move_terminal_to_editor();
+    paint(&mut app);
+    assert!(
+        app.editor.active().is_some_and(|doc| doc.terminal),
+        "当前编辑区标签应是终端"
+    );
+    assert_eq!(
+        (app.layout.terminal_return.w, app.layout.terminal_return.h),
+        (0.0, 0.0),
+        "标签栏右端不应再有移至面板按钮"
+    );
+    for hit in [HeaderHit::Panel, HeaderHit::Hide] {
+        let count = app
+            .hits
+            .terminal
+            .iter()
+            .filter(|(_, h)| *h == hit)
+            .count();
+        assert_eq!(count, 1, "{hit:?} 应恰出现一次，不重复");
+    }
+    std::fs::remove_dir_all(dir).unwrap();
+}

@@ -158,25 +158,10 @@ impl App {
         self.place_minimap();
     }
 
-    /// 当前标签是终端或日志时，在标签栏右端留出「移至面板」按钮；终端自己的标签栏不绘制。
+    /// 当前标签是终端、运行或日志时，编辑区里它自己的工具窗口标题栏已经有「移至面板」
+    /// 与收起按钮，标签栏右端不再重复放一个「移至面板」按钮。
     fn place_terminal_return(&mut self) {
-        let l = &mut self.layout;
-        l.terminal_return = Rect::default();
-        let movable = self
-            .editor
-            .active()
-            .is_some_and(|doc| doc.terminal || doc.log.is_some());
-        if !movable || l.tabs.w < BUTTON * 3.0 {
-            return;
-        }
-        let bar = l.tabs;
-        l.terminal_return = Rect::new(
-            bar.right() - BUTTON,
-            bar.y + (bar.h - BUTTON) / 2.0,
-            BUTTON,
-            BUTTON,
-        );
-        l.tabs.w -= BUTTON + TAB_GAP;
+        self.layout.terminal_return = Rect::default();
     }
 
     /// 当前文件能预览（SVG）时，在标签栏右端留出「源代码 / 分栏 / 预览」三个按钮，标签栏

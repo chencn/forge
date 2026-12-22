@@ -105,7 +105,6 @@ fn git_panel_header_has_only_hide_and_to_editor() {
         .filter(|hit| matches!(hit, PanelHit::Hide | PanelHit::ToEditor | PanelHit::ToPanel))
         .collect();
     hits.sort_by_key(|hit| format!("{hit:?}"));
-    hits.dedup();
     assert_eq!(
         hits,
         vec![PanelHit::Hide, PanelHit::ToEditor],
@@ -130,11 +129,16 @@ fn git_panel_header_has_only_hide_and_to_editor() {
         .filter(|hit| matches!(hit, PanelHit::Hide | PanelHit::ToEditor | PanelHit::ToPanel))
         .collect();
     hits.sort_by_key(|hit| format!("{hit:?}"));
-    hits.dedup();
     assert_eq!(
         hits,
         vec![PanelHit::Hide, PanelHit::ToPanel],
-        "编辑区模式标题栏按钮应恰为收起与移至面板"
+        "编辑区模式标题栏按钮应恰为收起与移至面板，各一个不重复"
+    );
+    // 标签栏右端不再重复放「移至面板」：恢复图标只在标题栏出现一处。
+    assert_eq!(
+        (app.layout.terminal_return.w, app.layout.terminal_return.h),
+        (0.0, 0.0),
+        "标签栏右端不应再有移至面板按钮"
     );
 
     // 还原：移回底部面板。
