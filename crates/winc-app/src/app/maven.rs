@@ -176,10 +176,6 @@ impl App {
         if !self.maven.open || !self.maven.visible() {
             return;
         }
-        // 最大化的底部面板铺满整个宽度、盖在侧栏上面：右侧面板这时也一并让开。
-        if self.git.panel.full && self.git_panel_shown() {
-            return;
-        }
         let gap = crate::theme::ISLAND_GAP;
         let l = &mut self.layout;
         // 保持编辑区的最小宽度，窗口变窄时工具窗口随之收窄，而不是整块消失。

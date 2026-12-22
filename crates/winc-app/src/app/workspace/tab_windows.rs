@@ -187,9 +187,6 @@ impl App {
             self.editor.adopt_document(document);
         }
         self.make_room_for_editor();
-        if self.git.panel.full {
-            self.toggle_git_panel_full();
-        }
         self.set_focus(Focus::Editor);
         self.load_active_in_background();
         self.lsp_documents_changed();

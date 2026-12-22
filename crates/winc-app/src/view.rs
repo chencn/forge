@@ -479,21 +479,13 @@ pub fn draw(app: &mut App, frame: &mut Frame<'_>) {
         round_editor_corners(app, frame);
     }
     terminal::draw_terminal(app, frame);
-    // 最大化的 Git 面板盖在侧栏和编辑区上面：两者的圆角先修整好，面板再画在上面。
-    let git_full = app.git.panel.full && app.git_panel_shown();
-    if git_full {
-        round_editor_corners(app, frame);
-        if layout.sidebar.right() > 0.0 {
-            round_island(app, frame, layout.sidebar);
-        }
-    }
     git::panel::draw_git_panel(app, frame);
     maven::draw_maven(app, frame);
     // 侧栏开关和窗口按钮画在终端之上：面板在右边、最大化且侧栏收起时伸到它们下面。
     draw_sidebar_button(app, frame);
     draw_window_controls(app, frame);
     draw_status(app, frame);
-    draw_island_corners(app, frame, !covered && !git_full, !git_full);
+    draw_island_corners(app, frame, !covered, true);
     draw_file_drop(app, frame);
     draw_tree_overflow_closing(app, frame);
     draw_tree_overflow(app, frame);

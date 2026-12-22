@@ -997,13 +997,6 @@ impl App {
                 let size = self.layout.git_panel.h;
                 self.pointer.drag = Drag::GitPanelDivider { start: y, size };
             }
-            Target::GitPanel(PanelHit::Body)
-                if self.click_count(x, y) == 2
-                    && y < self.layout.git_panel.y + crate::app::git::panel::PANEL_HEADER =>
-            {
-                // 原来的「最大化 Git 面板」按钮让位给「作为页签显示」，功能保留在标题栏双击。
-                self.toggle_git_panel_full();
-            }
             Target::GitPanel(hit) => self.press_git_panel(hit),
             Target::TerminalDivider(dock) => {
                 // 最大化、还原途中按下时停在终点，从当前大小开始拖。

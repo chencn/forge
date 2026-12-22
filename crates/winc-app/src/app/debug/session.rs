@@ -923,9 +923,6 @@ impl App {
                 return;
             }
             app.make_room_for_editor();
-            if app.git.panel.full && app.git_panel_shown() {
-                app.toggle_git_panel_full();
-            }
             app.jump_to(line, 0, 0);
             if let Some(session) = app.debug.focused_mut() {
                 session.at = Some((path, line));

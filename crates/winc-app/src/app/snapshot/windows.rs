@@ -374,14 +374,12 @@ fn move_tabs_skips_closing_or_busy_target_and_provisional_docs() {
         winc.app(a).editor.active().unwrap()
     ));
 
-    // 目标窗口恢复空闲后正常接收标签，且若 Git 面板处于最大化会先恢复编辑区可见（P2）。
+    // 目标窗口恢复空闲后正常接收标签（P2）。
     winc.app(c).search_dialog.open = false;
     winc.app(c).config.git_enabled = Some(true);
     winc.app(c).git.panel.open = true;
-    winc.app(c).git.panel.full = true;
     winc.move_tabs(a, c, tabs);
     assert!(winc.app(a).editor.document(draft).is_none());
-    assert!(!winc.app(c).git.panel.full);
     assert_eq!(
         winc.app(c)
             .editor

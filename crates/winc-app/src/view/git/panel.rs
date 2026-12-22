@@ -76,11 +76,12 @@ pub(in crate::view) fn draw_editor_header(app: &mut App, frame: &mut Frame<'_>, 
         let rect = slot(i);
         let on = app.pointer.hover == Hover::GitPanel(hit);
         draw_button(frame, p, rect, header, on, false);
-        let color = if on { p.text } else { p.text_muted };
+        let color = if on { p.text } else { forge_secondary(p) };
         let c = center(rect);
         match hit {
-            PanelHit::Hide => icons::collapse(frame, c, icons::Direction::Down, color, header),
-            _ => icons::panel(frame, c, false, color, header),
+            // 与终端/运行编辑区页签一致：收起 Minus、移至面板 PanelBottom。
+            PanelHit::Hide => icons::forge::minus(frame, c, 15.0, color, header),
+            _ => icons::forge::panel_bottom(frame, c, 15.0, color, header),
         }
         hits.push((rect, hit));
     }
@@ -103,9 +104,8 @@ pub(in crate::view) fn draw_editor_header(app: &mut App, frame: &mut Frame<'_>, 
     }
 }
 
-/// 绘制标题行右端的按钮：「作为页签显示」（移到编辑器）和隐藏；与终端/运行标题栏一致。面板
-/// 铺满（`git.panel.full`）不占标题行按钮，入口是双击标题行空白处。返回最左一个按钮左边的
-/// 横坐标。
+/// 绘制标题行右端的按钮：「作为页签显示」（移到编辑器，即终端/运行的「最大化」语义）和
+/// 隐藏；图标与终端/运行标题栏一致。没有面板全局铺满。返回最左一个按钮左边的横坐标。
 fn draw_buttons(
     app: &App,
     frame: &mut Frame<'_>,
@@ -123,11 +123,13 @@ fn draw_buttons(
         let rect = slot(i);
         let on = app.pointer.hover == Hover::GitPanel(hit);
         draw_button(frame, p, rect, header, on, false);
-        let color = if on { p.text } else { p.text_muted };
+        let color = if on { p.text } else { forge_secondary(p) };
         let c = center(rect);
         match hit {
-            PanelHit::Hide => icons::collapse(frame, c, icons::Direction::Down, color, header),
-            _ => icons::expand(frame, c, color, header),
+            // 与终端/运行标题行一致：收起 Minus、「最大化」=作为编辑区页签显示 Maximize2，
+            // 不是面板全局铺满。
+            PanelHit::Hide => icons::forge::minus(frame, c, 15.0, color, header),
+            _ => icons::forge::maximize_2(frame, c, 15.0, color, header),
         }
         hits.push((rect, hit));
     }

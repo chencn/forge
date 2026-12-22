@@ -1,5 +1,6 @@
 //! Git 面板：窗口底部、侧栏和编辑区下方的一张卡片，显示日志和文件历史；标题行列出各个日志，
-//! 右端是「移至编辑区」和隐藏，铺满面板不占标题行按钮（双击标题行空白处切换）。
+//! 右端是「移至编辑区」（与终端/运行相同的「最大化」=作为编辑区标签）和隐藏；
+//! 没有面板全局铺满，双击标题行与终端/运行一样无特殊动作。
 //!
 //! 日志文档只在一处：面板模式（默认）下全部在面板中，编辑区没有日志标签；编辑区模式下全部是编辑区
 //! 的标签。两种模式之间整体移动，同一时刻只绘制一个日志，日志视图的状态（`LogState`）因此共用一份。
@@ -57,8 +58,6 @@ pub(crate) struct GitPanel {
     pub(crate) open: bool,
     /// 拖动后的高度（逻辑像素）；`None` 是默认高度。
     pub(crate) height: Option<f32>,
-    /// 是否最大化：铺满顶栏以下的部分，盖在侧栏和编辑区上面。
-    pub(crate) full: bool,
     /// 显示、隐藏的过渡：开始时露出的比例（0 到 1）和时钟；不在过渡中时为 `None`。
     pub(crate) motion: Option<(f32, Clock)>,
 }
@@ -72,7 +71,6 @@ impl Default for GitPanel {
             at: 0,
             open: false,
             height: None,
-            full: false,
             motion: None,
         }
     }
@@ -294,10 +292,6 @@ impl App {
     pub(in crate::app) fn hide_git_panel(&mut self) {
         self.git.log.refs_popover = None;
         self.set_git_panel_open(false);
-        // 最大化的面板直接收起：先还原再滑下去会多一次跳动。
-        if std::mem::take(&mut self.git.panel.full) {
-            self.git.panel.motion = None;
-        }
         if matches!(
             self.focus,
             Focus::GitPanel | Focus::LogFilter | Focus::LogBranchSearch
@@ -311,12 +305,11 @@ impl App {
     /// 打开其他底部工具窗口（终端/运行）前立即收起 Git 面板：不播放滑出过渡，避免两个
     /// 底部工具窗口在切换时同框。日志、高度和焦点状态保留；调用方随后会重新排版和重画。
     pub(in crate::app) fn dismiss_git_panel_for_bottom(&mut self) {
-        if !self.git.panel.open && self.git.panel.motion.is_none() && !self.git.panel.full {
+        if !self.git.panel.open && self.git.panel.motion.is_none() {
             return;
         }
         self.git.log.refs_popover = None;
         self.set_git_panel_open(false);
-        self.git.panel.full = false;
         self.git.panel.motion = None;
         if matches!(
             self.focus,
@@ -394,7 +387,6 @@ impl App {
         self.git.panel.at = 0;
         self.git.panel.open = false;
         self.git.panel.motion = None;
-        self.git.panel.full = false;
         self.settle_log_placement();
     }
 
@@ -459,7 +451,6 @@ impl App {
         let panel = &mut self.git.panel;
         panel.docked = false;
         panel.motion = None;
-        panel.full = false;
         panel.at = 0;
         for doc in docs {
             self.editor.insert_document(doc);
@@ -593,14 +584,6 @@ impl App {
         self.clamp_log_scroll();
     }
 
-    /// 最大化或还原面板。
-    pub(in crate::app) fn toggle_git_panel_full(&mut self) {
-        self.git.log.refs_popover = None;
-        self.git.panel.full = !self.git.panel.full;
-        self.relayout();
-        self.request_redraw();
-    }
-
     /// 拖动面板上沿：把面板的高度改为 `wanted`（逻辑像素），限制在最矮和编辑区最少保留的高度
     /// 之间；记录的高度与排出的高度一致。
     pub(in crate::app) fn drag_git_panel(&mut self, wanted: f32) {
@@ -619,8 +602,8 @@ impl App {
         self.request_redraw();
     }
 
-    /// 排版时放置面板：占窗口底部的整个宽度（侧栏和编辑区下方），侧栏和编辑区随之变矮；最大化
-    /// 时铺满顶栏以下的部分，盖在侧栏和编辑区上面。编辑区放不下最矮的面板时不显示。显示、隐藏的
+    /// 排版时放置面板：占窗口底部的整个宽度（侧栏和编辑区下方），侧栏和编辑区随之变矮。
+    /// 「最大化」是移至编辑区成为标签，不做面板全局铺满。编辑区放不下最矮的面板时不显示。显示、隐藏的
     /// 过渡中面板整个从状态栏后面滑上来、滑下去，侧栏和编辑区随露出的高度伸缩。
     ///
     /// 在排好侧栏和编辑区之后、放置终端面板之前调用：终端面板从变矮的编辑区中划出。
@@ -630,7 +613,6 @@ impl App {
             let panel = &self.git.panel;
             panel.docked && share > 0.0 && !panel.docs.is_empty()
         };
-        let full = self.git.panel.full;
         let height = self.git.panel.height.unwrap_or(DEFAULT_HEIGHT);
         let l = &mut self.layout;
         l.git_panel = Rect::default();
@@ -642,11 +624,6 @@ impl App {
         // 右侧留 `ISLAND_MARGIN`。
         let (left, right) = (RAIL_W + ISLAND_MARGIN, l.window.right() - ISLAND_MARGIN);
         let bottom = l.editor.bottom();
-        if full {
-            let top = l.top_bar.bottom();
-            l.git_panel = Rect::new(left, top, right - left, bottom - top);
-            return;
-        }
         let room = l.editor.h - EDITOR_MIN - ISLAND_GAP;
         if room < MIN_HEIGHT {
             return;

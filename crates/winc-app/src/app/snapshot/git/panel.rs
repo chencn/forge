@@ -88,8 +88,9 @@ fn the_wheel_over_the_toolbar_branch_picker_scrolls_the_picker() {
     let _ = std::fs::remove_dir_all(&root);
 }
 
-/// Forge 保留项：Git 面板标题行只有「隐藏、移至编辑区」两个按钮，
-/// 不引入上游的面板内铺满按钮（两个箭头图标并排像两个最大化）。
+/// Forge 保留项：Git 面板标题行只有「收起、移至编辑区」两个按钮（图标与终端/运行
+/// 一致：Minus、Maximize2）；「最大化」=作为编辑区标签显示，不是面板全局铺满，
+/// 编辑区模式下可移回面板。不引入上游的面板内铺满按钮。
 #[test]
 fn git_panel_header_has_only_hide_and_to_editor() {
     let Some((mut app, root)) = panel_app("git-panel-header-buttons", false) else {
@@ -108,7 +109,38 @@ fn git_panel_header_has_only_hide_and_to_editor() {
     assert_eq!(
         hits,
         vec![PanelHit::Hide, PanelHit::ToEditor],
-        "Git 面板标题行按钮应恰为隐藏与移至编辑区"
+        "Git 面板标题行按钮应恰为收起与移至编辑区"
     );
+
+    // 「最大化」：日志成为编辑区标签（像代码文件一样是标签页中的一项），面板关闭。
+    app.press_git_panel(PanelHit::ToEditor);
+    paint(&mut app);
+    assert!(!app.git.panel.docked, "最大化后应是编辑区模式");
+    assert!(!app.git.panel.open, "最大化后底部面板应关闭");
+    assert!(
+        app.editor.active().is_some_and(|doc| doc.log.is_some()),
+        "当前编辑区标签应是 Git 日志"
+    );
+    // 编辑区模式标题栏：收起与移至面板（与终端/运行页签一致）。
+    let mut hits: Vec<PanelHit> = app
+        .hits
+        .git_panel
+        .iter()
+        .map(|(_, hit)| *hit)
+        .filter(|hit| matches!(hit, PanelHit::Hide | PanelHit::ToEditor | PanelHit::ToPanel))
+        .collect();
+    hits.sort_by_key(|hit| format!("{hit:?}"));
+    hits.dedup();
+    assert_eq!(
+        hits,
+        vec![PanelHit::Hide, PanelHit::ToPanel],
+        "编辑区模式标题栏按钮应恰为收起与移至面板"
+    );
+
+    // 还原：移回底部面板。
+    app.press_git_panel(PanelHit::ToPanel);
+    paint(&mut app);
+    assert!(app.git.panel.docked, "还原后应回到面板模式");
+    assert!(app.git.panel.open, "还原后底部面板应显示");
     let _ = std::fs::remove_dir_all(&root);
 }

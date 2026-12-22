@@ -1,7 +1,7 @@
 //! 面板中的文件历史：选中提交时在预览标签里显示该文件的改动，差异里的上一个、下一个切换到相邻
 //! 的提交。
 //!
-//! 只在面板模式且未最大化时：预览打开在可见的编辑区，不盖住提交列表。其余情形回车或双击打开。
+//! 只在面板模式时：预览打开在可见的编辑区，不盖住提交列表。其余情形回车或双击打开。
 
 use super::*;
 
@@ -9,7 +9,6 @@ impl App {
     /// 当前日志是否为可以随选中提交预览的文件历史。
     fn follows_history(&self) -> bool {
         self.git.panel.docked
-            && !self.git.panel.full
             && self.log_view().is_some_and(|view| {
                 view.query.path.is_some() && view.compare.is_none() && !view.multi_selected()
             })

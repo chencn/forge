@@ -293,8 +293,7 @@ impl App {
         };
         let in_terminal = self.focus.in_terminal();
         let in_editor = self.focus == Focus::Editor;
-        let covered = self.terminal.fullscreen_dock().is_some()
-            || (self.git.panel.full && self.git_panel_shown());
+        let covered = self.terminal.fullscreen_dock().is_some();
         let right = Dock::ALL
             .into_iter()
             .find(|&dock| self.dock_right(dock) && self.terminal.dock_visible(dock));
