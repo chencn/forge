@@ -47,12 +47,14 @@ pub const REMOTE_INSTALL: &str = concat!(
 /// 随机数，脚本报告命令行时附带它。
 pub const REMOTE_NONCE: &str = "@WINC_NONCE@";
 
-/// `sh -c` 的参数依次为脚本目录、提示符开关、Python 环境开关、指定的 shell、远端打开开关
-/// 和随机数。随机数必须放在最后，以免辅助进程误替换目录或程序名中的相同记号。
+/// `sh -c` 的参数依次为脚本目录、提示符开关、Python 环境（开关或环境的目录）、指定的
+/// shell、远端打开开关和随机数。随机数必须放在最后，以免辅助进程误替换目录或程序名中的相同记号。
 const REMOTE_START: &str = concat!(
     r#"[ -n "$4" ] && export SHELL=$4; d=$1; "#,
     r#"[ -r "$d/wsl.sh" ] && "#,
-    r#"{ [ "$2" = 0 ] && export WINC_PROMPT=0; [ "$3" = 0 ] && export WINC_PYTHON=0; "#,
+    r#"{ [ "$2" = 0 ] && export WINC_PROMPT=0; "#,
+    r#"case $3 in 0) export WINC_PYTHON=0 ;; 1) ;; "#,
+    r#""~"*) export WINC_PYTHON_ENV="$HOME${3#"~"}" ;; *) export WINC_PYTHON_ENV="$3" ;; esac; "#,
     r#"WINC_NONCE=$6 WINC_REMOTE_OPEN=$5 exec sh "$d/wsl.sh" "$d"; }; "#,
     r#"exec "${SHELL:-/bin/sh}" -l"#,
 );
@@ -79,17 +81,19 @@ pub fn remote() -> impl Iterator<Item = (&'static str, Cow<'static, str>)> {
 }
 
 /// 返回在远端启动带集成的登录 shell 的命令，接在 `cd '目录' &&` 之后交给 `ssh`；`prompt` 为
-/// 假时不换提示符，`python` 为假时不加载 Python 环境，`shell` 是要启动的 shell 在那台主机上
+/// 假时不换提示符，`python` 为 `0` 时不加载 Python 环境、为 `1` 时加载启动目录中的，其他值是
+/// 要加载的环境在那台主机上的目录（`~/` 开头的从主目录算起），`shell` 是要启动的 shell 在那台主机上
 /// 的路径（`None` 是用户的登录 shell），`remote_open` 控制是否提供远端打开命令，`dir` 是
 /// [`REMOTE_INSTALL`] 返回的脚本目录。[`REMOTE_NONCE`] 由辅助进程替换。
 pub fn remote_command(
     prompt: bool,
-    python: bool,
+    python: &str,
     shell: Option<&str>,
     remote_open: bool,
     dir: &str,
 ) -> String {
-    let (prompt, python) = (u8::from(prompt), u8::from(python));
+    let prompt = u8::from(prompt);
+    let python = single_quoted(python);
     let shell = single_quoted(shell.unwrap_or_default());
     let remote_open = u8::from(remote_open);
     let dir = single_quoted(dir);
@@ -111,11 +115,12 @@ mod tests {
     fn the_remote_command_survives_any_login_shell() {
         // 整个脚本包在单引号里：其中不能有单引号；`!` 在 tcsh 的单引号里仍然引出历史。
         assert!(!REMOTE_START.contains(['\'', '!', '\n']));
-        let command = remote_command(false, true, None, true, "/srv/shell");
-        assert!(command.ends_with("' winc '/srv/shell' 0 1 '' 1 @WINC_NONCE@"));
-        let chosen = remote_command(true, false, Some("/it's/fish"), false, "/it's/@WINC_NONCE@");
+        let command = remote_command(false, "1", None, true, "/srv/shell");
+        assert!(command.ends_with("' winc '/srv/shell' 0 '1' '' 1 @WINC_NONCE@"));
+        let chosen = remote_command(true, "0", Some("/it's/fish"), false, "/it's/@WINC_NONCE@");
         assert!(
-            chosen.ends_with(r"' winc '/it'\''s/@WINC_NONCE@' 1 0 '/it'\''s/fish' 0 @WINC_NONCE@")
+            chosen
+                .ends_with(r"' winc '/it'\''s/@WINC_NONCE@' 1 '0' '/it'\''s/fish' 0 @WINC_NONCE@")
         );
         let names: Vec<_> = remote().map(|(name, _)| name).collect();
         assert!(names.contains(&"wsl.sh") && names.contains(&"zsh/.zshenv"));

@@ -363,7 +363,7 @@ fn only_ssh_shells_offer_winc_and_send_ordered_open_requests() {
         assert_eq!(wsl.run(has_function).exit, Some(1), "WSL 启动脚本 {shell}");
         drop(wsl);
 
-        let start_ssh = |open| start(remote_command(false, false, Some(&program), open, deployed));
+        let start_ssh = |open| start(remote_command(false, "0", Some(&program), open, deployed));
         let mut ssh_without_open = start_ssh(false);
         assert_eq!(
             ssh_without_open.run(has_function).exit,

@@ -92,7 +92,9 @@ pub fn read_project(path: &Path) -> Result<Vec<ProjectFolder>, ProjectError> {
     let dir = path.parent().unwrap_or(Path::new(""));
     let folders = match kind {
         ProjectKind::Idea => foreign::parse_ipr(&text, dir),
-        ProjectKind::Forge | ProjectKind::VsCode | ProjectKind::Sublime => parse_project(&text, dir),
+        ProjectKind::Forge | ProjectKind::VsCode | ProjectKind::Sublime => {
+            parse_project(&text, dir)
+        }
     };
     folders.ok_or(ProjectError::Invalid)
 }

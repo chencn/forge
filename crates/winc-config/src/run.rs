@@ -20,8 +20,8 @@ mod draft;
 pub use debug::DebugConfig;
 use debug::debug_config;
 pub(crate) use debug::{DEBUG, DEBUG_FIELDS};
-use detect::{detect_commands, detect_configs};
 pub use detect::python_tool;
+use detect::{detect_commands, detect_configs};
 pub use draft::{DebugDraft, add_debug_config, debug_draft, drafts_debug};
 
 /// 一个运行配置。

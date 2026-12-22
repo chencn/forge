@@ -41,7 +41,10 @@ fn unsafe_names_are_skipped() {
         ["npm run ok"]
     );
     let makefile = "a b:\n\ttrue\n`evil`:\n\ttrue\nfine:\n\ttrue\n";
-    assert_eq!(commands_in("unsafe-make", &[("Makefile", makefile)]), ["make"]);
+    assert_eq!(
+        commands_in("unsafe-make", &[("Makefile", makefile)]),
+        ["make"]
+    );
     assert!(safe_component("api:check"));
     assert!(!safe_component(""));
 }
@@ -72,9 +75,14 @@ fn detects_forge_languages_and_scenarios() {
     );
     let configs = detect_configs(&root);
     assert!(
-        configs.iter().any(|c| c.name == "demo [spring-boot:run]" && c.command == "mvn spring-boot:run"),
+        configs
+            .iter()
+            .any(|c| c.name == "demo [spring-boot:run]" && c.command == "mvn spring-boot:run"),
         "{:?}",
-        configs.iter().map(|c| (&c.name, &c.command)).collect::<Vec<_>>()
+        configs
+            .iter()
+            .map(|c| (&c.name, &c.command))
+            .collect::<Vec<_>>()
     );
     std::fs::remove_dir_all(&root).unwrap();
 
@@ -87,7 +95,10 @@ fn detects_forge_languages_and_scenarios() {
     let root = temporary("bare-java");
     write_files(
         &root,
-        &[("App.java", "public class App { public static void main(String[] args) {} }")],
+        &[(
+            "App.java",
+            "public class App { public static void main(String[] args) {} }",
+        )],
     );
     let configs = detect_configs(&root);
     assert_eq!(configs[0].command, "java App.java");

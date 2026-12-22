@@ -33,9 +33,9 @@ winc-vim = { path = "crates/winc-vim" }
 winc-watch = { path = "crates/winc-watch" }
 
 # CPUI 的渲染层：文字整形、字形光栅化和 CPU 合成。
-cpui-render = "0.3.0"
+cpui-render = "0.4.3"
 # CPUI 的图标集：零依赖的线性图标几何数据。
-cpui-icons = "0.3.0"
+cpui-icons = "0.4.1"
 
 # 只把 LF、CR、CRLF 当换行。默认的 `unicode_lines` 还认 VT、FF、U+0085、U+2028、U+2029，
 # 行号会和编译器、git、grep 报的对不上（C 和 Python 源码里常见分页符 FF）。

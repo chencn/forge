@@ -42,10 +42,10 @@ pub use run::{
 pub use state::writer as state_writer;
 pub use state::{
     ApprovalKey, AuxKind, AuxPanel, AuxSearch, AuxSession, BADGE_COLORS, Changelist,
-    ChangelistNameError, DEFAULT_BOTTOM_PANEL_HEIGHT, FilePlace, LspState, MAX_COMMIT_MESSAGES, MAX_PLACES,
-    MAX_PLUGIN_INPUT_PROJECTS, MAX_RECENT, MAX_RECENT_FILES, MAX_SESSIONS, PaneNode, PluginSource,
-    PluginUpdate, RECENT_IN_MENU, RegistrySource, RegistryStatus, RepoChangelists, Session,
-    SessionPane, SessionPanes, SessionRepositories, State, Tab, TerminalEditor, TerminalGroup,
-    TerminalSession, WindowFrame, state_path, terminal_outputs_dir,
+    ChangelistNameError, DEFAULT_BOTTOM_PANEL_HEIGHT, FilePlace, LspState, MAX_COMMIT_MESSAGES,
+    MAX_PLACES, MAX_PLUGIN_INPUT_PROJECTS, MAX_RECENT, MAX_RECENT_FILES, MAX_SESSIONS, PaneNode,
+    PluginSource, PluginUpdate, RECENT_IN_MENU, RegistrySource, RegistryStatus, RepoChangelists,
+    Session, SessionPane, SessionPanes, SessionRepositories, State, Tab, TerminalEditor,
+    TerminalGroup, TerminalSession, WindowFrame, state_path, terminal_outputs_dir,
 };
 pub use version::compare_versions;

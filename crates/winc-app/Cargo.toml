@@ -14,18 +14,18 @@ winc-backend.workspace = true
 winc-config.workspace = true
 winc-core.workspace = true
 winc-syntax.workspace = true
-winc-theme.workspace = true
-winc-keymap.workspace = true
-winc-layout.workspace = true
 cpui-render.workspace = true
 cpui-icons.workspace = true
 winc-editor.workspace = true
 winc-lsp.workspace = true
 winc-preview.workspace = true
+winc-theme.workspace = true
 winc-typeset.workspace = true
 winc-vim.workspace = true
 winc-pty.workspace = true
 winc-i18n.workspace = true
+winc-keymap.workspace = true
+winc-layout.workspace = true
 winc-version.workspace = true
 winit.workspace = true
 ropey.workspace = true
@@ -60,9 +60,14 @@ security-framework = { version = "2.11", default-features = false }
 zbus = { version = "5.19", default-features = false, features = ["async-io", "blocking-api"] }
 wayland-backend = { version = "0.3", features = ["client_system"] }
 wayland-client = "0.31"
-wayland-protocols = { version = "0.32", features = ["client", "staging"] }
+wayland-protocols = { version = "0.32", features = ["client", "staging", "unstable"] }
 # X11 上拖文件进来时查询鼠标位置（`XQueryPointer`，见 x11.rs）；winit 已引入，不增加依赖。
 x11-dl = "2.21"
+# X11 上直接通过 XIM 协议定位输入法候选窗（绕过旧版 libX11 忽略 `XNSpotLocation` 的缺陷，见 x11/xim.rs）。
+x11rb = { version = "0.13", default-features = false }
+zed-xim = { version = "0.4.0-zed", default-features = false, features = ["x11rb-client"] }
+# 安全解码 X11 COMPOUND_TEXT（GB2312、JIS X 0208、KS X 1001 等），避免 zed-xim panic；已是工作区依赖。
+encoding_rs.workspace = true
 # 解码窗口图标 `winc.ico` 里的 256 像素 PNG（见 `lifecycle/window_icon.rs`）；已是工作区依赖。
 png.workspace = true
 # Wayland 会话：通过 data-control 协议（ext 或 wlr）直接读写 Wayland 剪贴板。不开时 arboard 只走
@@ -74,8 +79,6 @@ arboard = { workspace = true, features = ["wayland-data-control"] }
 # 回收站（`SHFileOperationW`）、滚轮设置（`SystemParametersInfoW`）等系统接口；版本与 `rfd` 保持
 # 一致，避免重复链接同一个库。
 [target.'cfg(windows)'.dependencies]
-# 资源里取不到图标时解码内嵌的 `winc.ico`（PNG 项），见 `lifecycle/window_icon.rs`。
-png.workspace = true
 rfd = { version = "0.15", default-features = false }
 # 跳转列表、快捷方式图标、拖出文件等 COM 接口；版本与 winc-preview 保持一致。
 windows = { version = "0.62", default-features = false, features = [

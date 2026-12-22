@@ -180,7 +180,9 @@ struct Found {
 /// 按字面模式取正则，编译一次复用。
 fn regex(pattern: &str) -> Option<Regex> {
     fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
-        mutex.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+        mutex
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
     }
     static CACHE: OnceLock<Mutex<HashMap<String, Regex>>> = OnceLock::new();
     let cache = CACHE.get_or_init(|| Mutex::new(HashMap::new()));
@@ -265,7 +267,8 @@ fn object_keys_in_order(text: &str, parent: &str) -> Vec<String> {
 }
 
 fn strip_first(text: &str, pattern: &str) -> String {
-    let Some(found) = regex(pattern).and_then(|re| re.find(text).map(|m| (m.start(), m.end()))) else {
+    let Some(found) = regex(pattern).and_then(|re| re.find(text).map(|m| (m.start(), m.end())))
+    else {
         return text.to_string();
     };
     let mut out = String::with_capacity(text.len());
@@ -334,11 +337,7 @@ fn safe_component(s: &str) -> bool {
     let allowed = s
         .chars()
         .all(|ch| ch.is_alphanumeric() || matches!(ch, '_' | '-' | '.' | '/' | '@' | ':'));
-    allowed
-        && !s.starts_with('-')
-        && s != "."
-        && s != ".."
-        && !s.split('/').any(|seg| seg == "..")
+    allowed && !s.starts_with('-') && s != "." && s != ".." && !s.split('/').any(|seg| seg == "..")
 }
 
 fn mentions_word(text: &str, name: &str) -> bool {
@@ -347,7 +346,10 @@ fn mentions_word(text: &str, name: &str) -> bool {
     while let Some(offset) = text[from..].find(name) {
         let start = from + offset;
         let end = start + name.len();
-        let before_free = text[..start].chars().next_back().is_none_or(|ch| !word_char(ch));
+        let before_free = text[..start]
+            .chars()
+            .next_back()
+            .is_none_or(|ch| !word_char(ch));
         let after_free = text[end..].chars().next().is_none_or(|ch| !word_char(ch));
         if before_free && after_free {
             return true;
@@ -372,7 +374,6 @@ fn has_file(dir: &Path, name: &str) -> bool {
         .map(|meta| meta.is_file())
         .unwrap_or(false)
 }
-
 
 fn is_file(path: &Path) -> bool {
     winc_backend::fs::metadata(path)
@@ -564,7 +565,10 @@ fn toml_tables(text: &str) -> Vec<(String, Vec<(String, String)>)> {
         if key.is_empty() || out.is_empty() {
             continue;
         }
-        let value = value.trim().trim_matches(|ch| ch == '"' || ch == '\'').to_string();
+        let value = value
+            .trim()
+            .trim_matches(|ch| ch == '"' || ch == '\'')
+            .to_string();
         if let Some((_, entries)) = out.last_mut() {
             entries.push((key.to_string(), value));
         }
@@ -572,7 +576,11 @@ fn toml_tables(text: &str) -> Vec<(String, Vec<(String, String)>)> {
     out
 }
 
-fn toml_value(tables: &[(String, Vec<(String, String)>)], table: &str, key: &str) -> Option<String> {
+fn toml_value(
+    tables: &[(String, Vec<(String, String)>)],
+    table: &str,
+    key: &str,
+) -> Option<String> {
     tables
         .iter()
         .find(|(name, _)| name == table)
@@ -704,13 +712,7 @@ impl Detector {
         rel_path(&self.root, dir)
     }
 
-    fn push(
-        &mut self,
-        kind: Kind,
-        name: String,
-        command: String,
-        cwd: &Path,
-    ) {
+    fn push(&mut self, kind: Kind, name: String, command: String, cwd: &Path) {
         let working_dir = self.workdir(cwd);
         let cwd_value = (working_dir != "." && !working_dir.is_empty()).then_some(working_dir);
         self.configs.push(Found {
@@ -729,12 +731,7 @@ impl Detector {
     /// 「一个工程就一条起跑命令」那几族共用这一口。
     fn push_simple(&mut self, kind: Kind, dir: &Path, goal: &str, command: String) {
         self.owned.push(dir.to_path_buf());
-        self.push(
-            kind,
-            format!("{} [{goal}]", dir_name(dir)),
-            command,
-            dir,
-        );
+        self.push(kind, format!("{} [{goal}]", dir_name(dir)), command, dir);
     }
 
     /// 工程自带的 Maven 包装脚本；没有时返回 None。返回（包装脚本所在目录，调用写法，模块相对该目录的命令行参数前缀）。
@@ -913,19 +910,18 @@ impl Detector {
         let spring = text.contains("spring-boot-maven-plugin");
         let declared_main = capture(&text, r"(?s)<mainClass>\s*([^<]+?)\s*</mainClass>");
         let (tool_dir, invoke, location) = self.maven_tool(dir);
-        let classes = if aggregator { Vec::new() } else { self.main_classes(dir) };
+        let classes = if aggregator {
+            Vec::new()
+        } else {
+            self.main_classes(dir)
+        };
         let (goals, kind) = if !aggregator && spring {
             ("spring-boot:run", Kind::Spring)
         } else {
             ("clean package", Kind::Maven)
         };
         let command = line(&[&invoke, &location, goals]);
-        self.push(
-            kind,
-            format!("{artifact} [{goals}]"),
-            command,
-            &tool_dir,
-        );
+        self.push(kind, format!("{artifact} [{goals}]"), command, &tool_dir);
         if aggregator {
             return;
         }
@@ -1003,7 +999,11 @@ impl Detector {
             (false, false) if java_like => Some(("build", Kind::Gradle)),
             (false, false) => None,
         };
-        let classes = if java_like { self.main_classes(dir) } else { Vec::new() };
+        let classes = if java_like {
+            self.main_classes(dir)
+        } else {
+            Vec::new()
+        };
         if let Some((goal, kind)) = goal {
             let command = line(&[&invoke, &location, goal]);
             self.push(kind, format!("{module} [{goal}]"), command, &tool_dir);
@@ -1265,10 +1265,7 @@ impl Detector {
             .map(|file| ("streamlit run".to_string(), format!("streamlit run {file}")))
         } else if deps.contains("flask") {
             match self.source_where(dir, "py", |text| text.to_lowercase().contains("flask(")) {
-                Some(file) => Some((
-                    "flask run".to_string(),
-                    format!("flask --app {file} run"),
-                )),
+                Some(file) => Some(("flask run".to_string(), format!("flask --app {file} run"))),
                 None => Some(("flask run".to_string(), "flask run".to_string())),
             }
         } else {
@@ -1358,9 +1355,11 @@ impl Detector {
         let parsed = Json::parse_jsonc(&text).map(|(value, _)| value);
         let keys = parsed
             .and_then(|value| value.as_object().and_then(|o| o.get("scripts").cloned()))
-            .and_then(|scripts| scripts.as_object().map(|scripts| {
-                scripts.keys().cloned().collect::<Vec<String>>()
-            }));
+            .and_then(|scripts| {
+                scripts
+                    .as_object()
+                    .map(|scripts| scripts.keys().cloned().collect::<Vec<String>>())
+            });
         if let Some(keys) = keys {
             for name in ["serve", "start", "dev", "watch", "run"] {
                 if keys.iter().any(|key| key == name) {
@@ -1402,12 +1401,7 @@ impl Detector {
         } else if has_file(dir, "config.ru") {
             self.push_simple(Kind::Ruby, dir, "rackup", "bundle exec rackup".into());
         } else if let Some(file) = self.source_where(dir, "rb", |text| text.contains("Sinatra")) {
-            self.push_simple(
-                Kind::Ruby,
-                dir,
-                "ruby",
-                format!("bundle exec ruby {file}"),
-            );
+            self.push_simple(Kind::Ruby, dir, "ruby", format!("bundle exec ruby {file}"));
         }
     }
 
@@ -1512,12 +1506,7 @@ impl Detector {
             if !safe_component(&name) {
                 continue;
             }
-            self.push(
-                Kind::Deno,
-                name.clone(),
-                format!("deno task {name}"),
-                dir,
-            );
+            self.push(Kind::Deno, name.clone(), format!("deno task {name}"), dir);
         }
     }
 
@@ -1559,12 +1548,7 @@ impl Detector {
         }
         for name in ["src/main.jl", "main.jl"] {
             if has_file(dir, name) {
-                self.push_simple(
-                    Kind::Julia,
-                    dir,
-                    name,
-                    format!("julia --project=. {name}"),
-                );
+                self.push_simple(Kind::Julia, dir, name, format!("julia --project=. {name}"));
                 return;
             }
         }
@@ -1616,12 +1600,7 @@ impl Detector {
             } else {
                 format!("swift run {target}")
             };
-            self.push(
-                Kind::Swift,
-                format!("{target} [swift run]"),
-                command,
-                dir,
-            );
+            self.push(Kind::Swift, format!("{target} [swift run]"), command, dir);
         }
     }
 
@@ -1674,9 +1653,11 @@ fn detect_all(root: &Path) -> Vec<Found> {
         detector.bare_shell();
     }
     detector.configs.sort_by(|a, b| {
-        kind_rank(a.kind)
-            .cmp(&kind_rank(b.kind))
-            .then_with(|| a.working_dir.to_lowercase().cmp(&b.working_dir.to_lowercase()))
+        kind_rank(a.kind).cmp(&kind_rank(b.kind)).then_with(|| {
+            a.working_dir
+                .to_lowercase()
+                .cmp(&b.working_dir.to_lowercase())
+        })
     });
     detector.configs
 }
