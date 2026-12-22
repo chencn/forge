@@ -109,8 +109,8 @@ fn convert(
     let grammar = language.limn.expect("缺少词法规则")();
     let markup = markup::embeds(language) || language.id == "xml";
     let regex_flags: &[u8] = match grammar.name() {
-        "js" | "jsx" | "ts" | "tsx" | "arkts" | "html" | "astro" | "vue" | "svelte" | "svg"
-        | "wxml" | "liquid" | "nunjucks" | "jinja" | "handlebars" | "mdx" => b"dgimsuvy",
+        "js" | "jsx" | "ts" | "tsx" | "arkts" | "html" | "astro" | "vue" | "svelte" | "angular"
+        | "svg" | "wxml" | "liquid" | "nunjucks" | "jinja" | "handlebars" | "mdx" => b"dgimsuvy",
         "rb" => b"imxouesn",
         _ => b"",
     };
@@ -347,7 +347,8 @@ fn language_color(language: &Language, token: &str, kind: L) -> Option<TokenKind
 
 pub(crate) fn color(kind: L) -> Option<TokenKind> {
     Some(match kind {
-        L::Plain | L::Operator | L::Punctuation => return None,
+        L::Plain | L::Punctuation => return None,
+        L::Operator => TokenKind::Operator,
         L::Keyword => TokenKind::Keyword,
         L::Type => TokenKind::Type,
         L::Constant => TokenKind::Builtin,

@@ -112,6 +112,7 @@ pub(super) static LANGUAGES: &[&Language] = &[
     &VUE,
     &SVELTE,
     &ASTRO,
+    &ANGULAR,
     &LIQUID,
     &NUNJUCKS,
     &JINJA,

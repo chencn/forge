@@ -2,6 +2,20 @@
 
 use crate::lang::Language;
 
+/// `fish` 的元数据。
+pub(in crate::lang) static FISH: Language = Language {
+    id: "fish",
+    name: "Fish",
+    extensions: &["fish"],
+    interpreters: &["fish"],
+    limn: Some(limn::lang::fish),
+    line_comments: &["#"],
+    single_quote_string: true,
+    backtick_string: true,
+    indent_after: &['{'],
+    ..crate::lang::DEFAULT
+};
+
 /// `fortran` 的元数据。
 pub(in crate::lang) static FORTRAN: Language = Language {
     id: "fortran",
@@ -477,20 +491,6 @@ pub(in crate::lang) static LIQUID: Language = Language {
     name_chars: &['-'],
     indent_after: &['{'],
     tag_indent: true,
-    indent_unit: "  ",
-    ..crate::lang::DEFAULT
-};
-
-/// `llvm` 的元数据。
-pub(in crate::lang) static LLVM: Language = Language {
-    id: "llvm",
-    name: "LLVM IR",
-    extensions: &["ll"],
-    limn: Some(limn::lang::llvm),
-    line_comments: &[";"],
-    name_chars: &['.'],
-    name_sigils: &['%', '@'],
-    indent_after: &['{', '(', '['],
     indent_unit: "  ",
     ..crate::lang::DEFAULT
 };

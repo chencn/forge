@@ -2,6 +2,23 @@
 
 use crate::lang::Language;
 
+/// `sass` 的元数据。
+pub(in crate::lang) static SASS: Language = Language {
+    id: "sass",
+    name: "Sass",
+    extensions: &["sass"],
+    limn: Some(limn::lang::sass),
+    line_comments: &["//"],
+    block_comments: &[("/*", "*/")],
+    single_quote_string: true,
+    names_in_strings: true,
+    name_chars: &['-'],
+    name_sigils: &['-', '$'],
+    indent_after: &['{'],
+    indent_unit: "  ",
+    ..crate::lang::DEFAULT
+};
+
 /// `scala` 的元数据。
 pub(in crate::lang) static SCALA: Language = Language {
     id: "scala",

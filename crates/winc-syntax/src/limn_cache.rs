@@ -478,7 +478,7 @@ impl Rows {
                 {
                     self.starts[row - first + offset] |= QUOTED;
                 }
-                let start = span.start.max(line.bytes.start);
+                let start = span.start.max(line.bytes.start).max(cursor);
                 let end = span.end.min(line.bytes.end);
                 if line.color && start < end && (kind.is_some() || flags != 0) {
                     let width = if ascii {

@@ -695,7 +695,7 @@ pub fn fold_ranges(
 /// 单文件组件（Vue、Svelte、Astro）和网页：顶层的 `<script>`、`<style>`、`<template>` 块里的代码
 /// 常常不缩进，按缩进划分不出块，这些块按起止标签折叠。
 fn is_component_language(language: &Language) -> bool {
-    matches!(language.id, "vue" | "svelte" | "astro" | "html")
+    matches!(language.id, "vue" | "svelte" | "astro" | "angular" | "html")
 }
 
 /// 顶格的 `<script>`、`<style>`、`<template>` 开始标签所在行的标签名；这一行内已写出结束标签

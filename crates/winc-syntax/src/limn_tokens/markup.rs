@@ -166,6 +166,7 @@ pub(crate) fn embeds(language: &Language) -> bool {
             | "astro"
             | "vue"
             | "svelte"
+            | "angular"
             | "svg"
             | "wxml"
             | "liquid"

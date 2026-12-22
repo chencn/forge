@@ -2,10 +2,12 @@
     | ^^^^^^^^^^^^^^^ comment
   2 | {{#each items}}
     | ^^ decorator
+    |   ^ operator
     |    ^^^^ keyword
     |              ^^ decorator
   3 |   {{~#if done}}
     |   ^^^ decorator
+    |      ^ operator
     |       ^^ keyword
     |              ^^ decorator
   4 |   {{name}}
@@ -13,10 +15,12 @@
     |         ^^ decorator
   5 |   {{/if~}}
     |   ^^ decorator
+    |     ^ operator
     |      ^^ keyword
     |        ^^^ decorator
   6 | {{/each}}
     | ^^ decorator
+    |   ^ operator
     |    ^^^^ keyword
     |        ^^ decorator
   7 | {{{raw}}}
@@ -25,5 +29,6 @@
   8 | <script>const total = 1;</script>
     |  ^^^^^^ tag
     |         ^^^^^ keyword
+    |                     ^ operator
     |                       ^ number
     |                           ^^^^^^ tag

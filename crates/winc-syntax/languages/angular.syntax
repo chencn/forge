@@ -1,0 +1,11 @@
+language angular
+name Angular
+extensions component.html
+comment block "<!--" "-->"
+name-chars "-"
+indent-after "{"
+tag-indent
+indent-unit "  "
+editor names-in-strings
+
+limn angular

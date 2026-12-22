@@ -23,4 +23,5 @@
     |                             ^ variable
     |                               ^^ keyword
     |                                  ^ variable
+    |                                    ^ operator
     |                                      ^ number

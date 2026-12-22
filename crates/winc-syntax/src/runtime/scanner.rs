@@ -647,15 +647,16 @@ pub(super) fn limn_kind(kind: u8) -> limn::TokenKind {
         Some(TokenKind::Keyword | TokenKind::Decorator | TokenKind::Tag | TokenKind::Strong) => {
             L::Keyword
         }
-        Some(TokenKind::Builtin) => L::Constant,
-        Some(TokenKind::Type | TokenKind::Emphasis) => L::Type,
+        Some(TokenKind::Builtin | TokenKind::Constant) => L::Constant,
+        Some(TokenKind::Type | TokenKind::Namespace | TokenKind::Emphasis) => L::Type,
         Some(TokenKind::String) => L::String,
         Some(TokenKind::Escape) => L::Escape,
         Some(TokenKind::Number) => L::Number,
         Some(TokenKind::Comment) => L::Comment,
-        Some(TokenKind::Function | TokenKind::Link) => L::Func,
-        Some(TokenKind::Variable | TokenKind::Interpolation) => L::Variable,
+        Some(TokenKind::Function | TokenKind::Macro | TokenKind::Link) => L::Func,
+        Some(TokenKind::Variable | TokenKind::Parameter | TokenKind::Interpolation) => L::Variable,
         Some(TokenKind::Property | TokenKind::Attribute) => L::Property,
+        Some(TokenKind::Operator) => L::Operator,
         Some(TokenKind::Heading) => L::Section,
         Some(TokenKind::Inserted) => L::Inserted,
         Some(TokenKind::Deleted) => L::Deleted,

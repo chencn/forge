@@ -76,7 +76,6 @@ fn sorting_sorts_the_selected_lines_or_the_whole_file() {
 }
 
 #[test]
-#[test]
 fn removing_lines_keeps_line_endings_and_the_final_newline_state() {
     let dups = remove_duplicate_lines;
     let blanks = remove_blank_lines;
@@ -101,7 +100,7 @@ fn removing_lines_keeps_line_endings_and_the_final_newline_state() {
     assert_eq!(sel, Selection::new(2, 4));
 }
 
-
+#[test]
 fn joining_lines_drops_indentation_and_keeps_one_space() {
     let (out, sel) = run("if x {\n    a();\n}", Selection::point(2), join_lines).unwrap();
     assert_eq!(out, "if x { a();\n}");

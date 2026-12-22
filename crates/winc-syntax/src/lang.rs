@@ -108,6 +108,7 @@ const RELATED: &[&[&str]] = &[
         "vue",
         "svelte",
         "astro",
+        "angular",
         "liquid",
         "nunjucks",
         "jinja",
@@ -124,6 +125,7 @@ const RELATED: &[&[&str]] = &[
         "vue",
         "svelte",
         "astro",
+        "angular",
         "liquid",
         "nunjucks",
         "jinja",
@@ -495,17 +497,20 @@ impl FileAssociations {
 
     /// 文件名以含多段的扩展名结尾，且之前的部分不为空时，返回对应的语言。
     fn compound_language(&self, file_name: &str) -> Option<&'static Language> {
-        let name = file_name.as_bytes();
         self.compound
             .iter()
-            .find(|(ext, _)| {
-                let ext = ext.as_bytes();
-                name.len() > ext.len() + 1
-                    && name[name.len() - ext.len() - 1] == b'.'
-                    && name[name.len() - ext.len()..].eq_ignore_ascii_case(ext)
-            })
+            .find(|(ext, _)| matches_compound(file_name, ext))
             .map(|&(_, language)| language)
     }
+}
+
+/// 文件名 `file_name` 是否以含多段的扩展名 `ext` 结尾（不区分大小写），且其前至少有一个字符。
+fn matches_compound(file_name: &str, ext: &str) -> bool {
+    let name = file_name.as_bytes();
+    let ext = ext.as_bytes();
+    name.len() > ext.len() + 1
+        && name[name.len() - ext.len() - 1] == b'.'
+        && name[name.len() - ext.len()..].eq_ignore_ascii_case(ext)
 }
 
 /// 返回在状态栏选择语言时自动记住的扩展名（小写）：内置规则认不出文件名 `file_name`，且它有扩展名。
@@ -551,11 +556,27 @@ fn builtin(file_name: &str) -> Option<&'static Language> {
         return Some(language);
     }
 
-    let extension = file_name
-        .rsplit_once('.')
-        .map(|(_, ext)| ext.to_ascii_lowercase());
+    if let Some((stem, extension)) = file_name.rsplit_once('.') {
+        // 多段扩展名（如 `component.html`）优先于单段扩展名（`html`），更长的匹配优先；
+        // 仅在文件名含至少两个 `.` 时扫描，避免对普通文件增加遍历开销。
+        if stem.contains('.')
+            && let Some((language, _)) = languages()
+                .iter()
+                .filter_map(|language| {
+                    let best = language
+                        .extensions
+                        .iter()
+                        .filter(|ext| ext.contains('.') && matches_compound(file_name, ext))
+                        .map(|ext| ext.len())
+                        .max()?;
+                    Some((language, best))
+                })
+                .reduce(|best, next| if next.1 > best.1 { next } else { best })
+        {
+            return Some(language);
+        }
 
-    if let Some(extension) = extension {
+        let extension = extension.to_ascii_lowercase();
         if let Some(language) = languages()
             .iter()
             .find(|l| l.extensions.contains(&extension.as_str()))
@@ -565,11 +586,13 @@ fn builtin(file_name: &str) -> Option<&'static Language> {
         // 轮转的日志在扩展名之后带序号或日期（`app.log.1`、`app.log.2026-11-16`）。
         let rotated =
             !extension.is_empty() && extension.bytes().all(|b| b.is_ascii_digit() || b == b'-');
-        if rotated && let Some((stem, _)) = file_name.rsplit_once('.') {
-            let stem = stem.to_ascii_lowercase();
-            if stem.rsplit_once('.').is_some_and(|(_, ext)| ext == "log") {
-                return Some(&generated::LOG);
-            }
+        if rotated
+            && stem
+                .to_ascii_lowercase()
+                .rsplit_once('.')
+                .is_some_and(|(_, ext)| ext == "log")
+        {
+            return Some(&generated::LOG);
         }
     }
 

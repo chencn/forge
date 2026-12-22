@@ -2,6 +2,20 @@
 
 use crate::lang::Language;
 
+/// `llvm` 的元数据。
+pub(in crate::lang) static LLVM: Language = Language {
+    id: "llvm",
+    name: "LLVM IR",
+    extensions: &["ll"],
+    limn: Some(limn::lang::llvm),
+    line_comments: &[";"],
+    name_chars: &['.'],
+    name_sigils: &['%', '@'],
+    indent_after: &['{', '(', '['],
+    indent_unit: "  ",
+    ..crate::lang::DEFAULT
+};
+
 /// `log` 的元数据。
 pub(in crate::lang) static LOG: Language = Language {
     id: "log",
@@ -479,22 +493,5 @@ pub(in crate::lang) static RUST: Language = Language {
     nested_comments: true,
     string_prefixes: &["b", "r", "br", "c", "cr"],
     indent_after: &['{', '(', '['],
-    ..crate::lang::DEFAULT
-};
-
-/// `sass` 的元数据。
-pub(in crate::lang) static SASS: Language = Language {
-    id: "sass",
-    name: "Sass",
-    extensions: &["sass"],
-    limn: Some(limn::lang::sass),
-    line_comments: &["//"],
-    block_comments: &[("/*", "*/")],
-    single_quote_string: true,
-    names_in_strings: true,
-    name_chars: &['-'],
-    name_sigils: &['-', '$'],
-    indent_after: &['{'],
-    indent_unit: "  ",
     ..crate::lang::DEFAULT
 };

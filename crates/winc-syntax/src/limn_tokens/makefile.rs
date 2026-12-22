@@ -141,7 +141,8 @@ impl Make {
                     if (context.is_none() || context == Some(Context::Definition))
                         && separator.is_none() =>
                 {
-                    let (span, category) = separator_at(bytes, at);
+                    let min_start = self.spans.last().map_or(start, |(span, _)| span.end);
+                    let (span, category) = separator_at(bytes, at, min_start);
                     at = span.end;
                     if context.is_none() || category == Context::Value {
                         separator = Some((span, category));
@@ -304,13 +305,13 @@ fn push(spans: &mut Vec<Span>, span: Range<usize>, kind: TokenKind) {
     }
 }
 
-fn separator_at(bytes: &[u8], at: usize) -> (Range<usize>, Context) {
+fn separator_at(bytes: &[u8], at: usize, min_start: usize) -> (Range<usize>, Context) {
     let tail = &bytes[at..];
     if let Some(op) = [b":::=".as_slice(), b"::=", b":=", b"="]
         .into_iter()
         .find(|op| tail.starts_with(op))
     {
-        let start = if op == b"=" && at > 0 && b"?+!".contains(&bytes[at - 1]) {
+        let start = if op == b"=" && at > min_start && b"?+!".contains(&bytes[at - 1]) {
             at - 1
         } else {
             at

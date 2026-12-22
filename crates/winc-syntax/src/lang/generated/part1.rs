@@ -14,6 +14,21 @@ pub(in crate::lang) static ADA: Language = Language {
     ..crate::lang::DEFAULT
 };
 
+/// `angular` 的元数据。
+pub(in crate::lang) static ANGULAR: Language = Language {
+    id: "angular",
+    name: "Angular",
+    extensions: &["component.html"],
+    limn: Some(limn::lang::angular),
+    block_comments: &[("<!--", "-->")],
+    names_in_strings: true,
+    name_chars: &['-'],
+    indent_after: &['{'],
+    tag_indent: true,
+    indent_unit: "  ",
+    ..crate::lang::DEFAULT
+};
+
 /// `antlr` 的元数据。
 pub(in crate::lang) static ANTLR: Language = Language {
     id: "antlr",
@@ -422,19 +437,5 @@ pub(in crate::lang) static ERLANG: Language = Language {
     line_comments: &["%"],
     single_quote_string: true,
     indent_after: &['{', '(', '['],
-    ..crate::lang::DEFAULT
-};
-
-/// `fish` 的元数据。
-pub(in crate::lang) static FISH: Language = Language {
-    id: "fish",
-    name: "Fish",
-    extensions: &["fish"],
-    interpreters: &["fish"],
-    limn: Some(limn::lang::fish),
-    line_comments: &["#"],
-    single_quote_string: true,
-    backtick_string: true,
-    indent_after: &['{'],
     ..crate::lang::DEFAULT
 };
