@@ -96,7 +96,7 @@ pub(super) struct Symbols {
     source: Option<(DocumentId, u64)>,
     /// 重新查询的时间。
     due: Option<Instant>,
-    /// 当前版本或等待替换的较早版本缓存。
+    /// 当前版本或等待替换的旧版本缓存。
     cache: HashMap<DocumentId, Entry>,
 }
 
@@ -266,6 +266,17 @@ impl App {
     }
 }
 
+/// 把协议中的符号类别归入大纲使用的符号种类。
+pub(super) fn outline_kind(kind: u32) -> SymbolKind {
+    match kind {
+        2..=4 => SymbolKind::Module,
+        5 | 10 | 11 | 23 | 26 => SymbolKind::Type,
+        6 | 9 => SymbolKind::Method,
+        12 => SymbolKind::Function,
+        _ => SymbolKind::Variable,
+    }
+}
+
 /// 将层级符号转为公共大纲和列表使用的结构。
 ///
 /// 服务器给出的位置可能已经过时：名称所在的行超出当前文本的符号连同下级一起略去。
@@ -286,13 +297,7 @@ fn collect(
         let Some(offset) = encoding.offset(rope, item.selection.start) else {
             continue;
         };
-        let kind = match item.kind {
-            2..=4 => SymbolKind::Module,
-            5 | 10 | 11 | 23 | 26 => SymbolKind::Type,
-            6 | 9 => SymbolKind::Method,
-            12 => SymbolKind::Function,
-            _ => SymbolKind::Variable,
-        };
+        let kind = outline_kind(item.kind);
         let end = item.range.end.line.min(rope.len_lines().saturating_sub(1));
         let end = end.saturating_sub(usize::from(item.range.end.character == 0));
         // rust-analyzer 将 impl 报为 Object（19），需要保留为外层范围。

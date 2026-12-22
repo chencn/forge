@@ -987,6 +987,14 @@ impl App {
                 return Some((Scrollbar::Debug(pane), grab(y, thumb.y, thumb.h)));
             }
         }
+        // 问题面板的列表。
+        if self.problems_tab_shown() {
+            let list = self.problems_list();
+            if list.contains(x, y) && x >= list.right() - SCROLLBAR_HIT {
+                let thumb = scrollbar_thumb(list, self.problems_scroll(), self.problems_content())?;
+                return Some((Scrollbar::Problems, grab(y, thumb.y, thumb.h)));
+            }
+        }
         // 提交视图中提交历史一组的各行。
         if self.commit_shown()
             && let Some(rows) = self.history_rows_area()

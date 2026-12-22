@@ -206,11 +206,6 @@ impl Probe {
 }
 
 impl Manager {
-    /// 文档 `id` 是否由语言服务器导航跳转到项目外打开。
-    pub(in crate::app) fn has_navigation_origin(&self, id: DocumentId) -> bool {
-        self.navigation_origin(id).is_some()
-    }
-
     pub(super) fn navigation_origin(&self, id: DocumentId) -> Option<&NavigationOrigin> {
         let probe = self.probes.get(&id)?;
         self.origins
@@ -565,5 +560,13 @@ mod tests {
         assert!(app.lsp.keys(id).next().is_none());
         assert!(app.state.lsp.approved.is_empty());
         assert!(!app.lsp_running());
+    }
+
+    #[test]
+    fn lsp_navigation_outside_workspace_is_not_queued_as_recent_file() {
+        let (mut app, target) = pending_navigation();
+        let index = app.tab_index(target.id).unwrap();
+        app.queue_recent_file(index);
+        assert!(app.history.pending_recent.is_empty());
     }
 }

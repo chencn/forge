@@ -14,6 +14,9 @@ impl App {
         if self.debug_tab_shown() && self.debug_parts().body.contains(x, y) {
             return Some(hit(&self.hits.debug, x, y).map_or(Hover::None, Hover::Debug));
         }
+        if self.problems_tab_shown() && self.problems_list().contains(x, y) {
+            return Some(hit(&self.hits.problems, x, y).map_or(Hover::None, Hover::Problem));
+        }
 
         let spilled = self.in_commit_overflow(x, y) || self.in_result_overflow(x, y);
         if sidebar.right() <= 0.0 || !(sidebar.contains(x, y) || spilled) {
@@ -502,6 +505,10 @@ impl App {
         }
         if self.debug_tab_shown() && self.debug_parts().body.contains(x, y) {
             self.press_debug(x, y);
+            return true;
+        }
+        if self.problems_tab_shown() && self.problems_list().contains(x, y) {
+            self.press_problem(x, y);
             return true;
         }
 

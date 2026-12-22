@@ -43,6 +43,8 @@ pub(crate) enum ScrollTarget {
     Outline,
     /// 调试面板的一个列表。
     Debug(DebugPane),
+    /// 问题面板的列表。
+    Problems,
     /// 全局搜索的结果列表。
     Results,
     /// 文件树。
@@ -97,6 +99,7 @@ impl ScrollTarget {
                 | Self::TerminalStrip
                 | Self::LogFiles
                 | Self::GitPanel
+                | Self::Problems
                 | Self::Maven
         )
     }
@@ -218,6 +221,8 @@ impl App {
             ScrollTarget::Outline
         } else if let Some(pane) = self.debug_pane_at(x, y) {
             ScrollTarget::Debug(pane)
+        } else if self.problems_tab_shown() && self.problems_list().contains(x, y) {
+            ScrollTarget::Problems
         } else if self.panel_shown() && l.sidebar.contains(x, y) {
             ScrollTarget::Results
         } else if l.sidebar.contains(x, y) || self.in_tree_overflow(x, y) {
@@ -365,6 +370,7 @@ impl App {
             | ScrollTarget::CommitStashes
             | ScrollTarget::Outline
             | ScrollTarget::Debug(_)
+            | ScrollTarget::Problems
             | ScrollTarget::Results
             | ScrollTarget::LogDetails
             | ScrollTarget::LogBranches
@@ -408,6 +414,7 @@ impl App {
             ScrollTarget::CommitStashes => Some(self.git.commit.stashes.scroll),
             ScrollTarget::Outline => Some(self.panels.outline.scroll),
             ScrollTarget::Debug(pane) => Some(self.debug_scroll(pane)),
+            ScrollTarget::Problems => Some(self.problems_scroll()),
             ScrollTarget::Results => Some(self.panels.global.scroll),
             ScrollTarget::Tree => Some(self.panels.tree.scroll),
             ScrollTarget::Maven => Some(self.maven.scroll),
@@ -441,6 +448,7 @@ impl App {
             ScrollTarget::CommitWorktrees => self.worktree_max_scroll(),
             ScrollTarget::CommitStashes => self.stash_max_scroll(),
             ScrollTarget::Outline => self.outline_max_scroll(),
+            ScrollTarget::Problems => self.problems_max_scroll(),
             ScrollTarget::Debug(pane) => self.debug_max_scroll(pane),
             ScrollTarget::Results => self.results_max_scroll(),
             ScrollTarget::Tree => {
@@ -484,6 +492,7 @@ impl App {
             ScrollTarget::CommitStashes => self.git.commit.stashes.scroll = scroll,
             ScrollTarget::Outline => self.panels.outline.scroll = scroll,
             ScrollTarget::Debug(pane) => self.set_debug_scroll(pane, scroll),
+            ScrollTarget::Problems => self.lsp.panel.scroll = scroll,
             ScrollTarget::Results => self.panels.global.scroll = scroll,
             ScrollTarget::Tree => self.panels.tree.scroll = scroll,
             ScrollTarget::Maven => self.maven.scroll = scroll,

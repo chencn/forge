@@ -175,7 +175,10 @@ impl App {
                 self.config.lsp_inlay_hints = Some(on);
                 self.lsp_inlays_changed();
             }
-            Setting::LspProblems => self.config.lsp_problems = Some(on),
+            Setting::LspProblems => {
+                self.config.lsp_problems = Some(on);
+                self.sync_problems_tab();
+            }
             Setting::HotExit => self.config.hot_exit = Some(on),
             Setting::CloseWithoutSaving => self.config.close_without_saving = Some(on),
             Setting::ConfirmClose => self.config.confirm_close = Some(on),

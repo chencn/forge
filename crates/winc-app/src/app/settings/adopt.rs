@@ -260,6 +260,7 @@ impl App {
         if inlays {
             self.lsp_inlays_changed();
         }
+        self.sync_problems_tab();
         if lsp_servers {
             self.lsp_servers_changed();
         }

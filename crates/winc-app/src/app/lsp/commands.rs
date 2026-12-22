@@ -14,14 +14,18 @@ use super::*;
 /// 40 项；上限取其 5 倍，滚动浏览仍然足够，同时使每帧的开销有界。
 const MENU_PROBLEMS: usize = 200;
 
-/// 打开问题菜单时保存的一条诊断位置。
+/// 遍历诊断时对每条调用的函数：参数为级别和生成该条目的函数。
+type ProblemVisit<'a> = &'a mut dyn FnMut(Option<Severity>, &dyn Fn() -> Problem);
+
+/// 问题菜单或问题面板中的一条诊断。
+#[derive(Clone)]
 pub(super) struct Problem {
     /// 提供未打开文件诊断的服务器。
     source: Option<LspSource>,
     /// 文件路径。
-    path: PathBuf,
+    pub(super) path: PathBuf,
     /// 协议位置。
-    position: Position,
+    pub(super) position: Position,
     /// 当前文档中的字符偏移，文档未打开时为空。
     offset: Option<usize>,
     /// 字符偏移所对应的文档版本。
@@ -29,9 +33,9 @@ pub(super) struct Problem {
     /// 服务器协商的位置编码。
     encoding: PositionEncoding,
     /// 诊断说明。
-    message: String,
+    pub(super) message: String,
     /// 诊断级别；条数超过上限时先舍去级别低的。
-    severity: Option<Severity>,
+    pub(super) severity: Option<Severity>,
 }
 
 impl App {
@@ -381,12 +385,49 @@ impl App {
         self.request_redraw();
     }
 
-    /// 固定诊断条目并打开问题菜单，菜单结构和行样式与编译问题一致。
+    /// 返回本窗口使用的服务器和插件报告的、级别不低于 `worst` 的诊断，最多 `limit` 条，先舍去
+    /// 级别低的，按文件排列，另返回超出上限而未列出的条数。
     ///
-    /// 列出本窗口使用的服务器报告的问题：本窗口关联的文档按当前文本定位，未在任何窗口中打开的
-    /// 文件按缓存的诊断列出；其他窗口关联的文件不列出。
-    fn open_lsp_problems(&mut self) {
-        let mut problems = Vec::new();
+    /// 先只按级别计数，再只为留下的诊断复制路径和说明：诊断很多时开销主要是两次遍历。
+    pub(super) fn lsp_problems(
+        &self,
+        limit: usize,
+        worst: Option<Severity>,
+    ) -> (Vec<Problem>, usize) {
+        let worst = usize::from(rank(worst));
+        let mut counts = [0usize; 4];
+        self.visit_problems(&mut |severity, _| {
+            let at = usize::from(rank(severity));
+            if at <= worst {
+                counts[at] += 1;
+            }
+        });
+        let mut room = limit;
+        let keep = counts.map(|count| {
+            let take = count.min(room);
+            room -= take;
+            take
+        });
+        let mut taken = [0usize; 4];
+        let mut problems = Vec::with_capacity(keep.iter().sum());
+        self.visit_problems(&mut |severity, make| {
+            let at = usize::from(rank(severity));
+            if taken[at] < keep[at] {
+                taken[at] += 1;
+                problems.push(make());
+            }
+        });
+        problems
+            .sort_by(|a, b| (&a.path, a.offset, a.position).cmp(&(&b.path, b.offset, b.position)));
+        let hidden = counts.iter().sum::<usize>() - problems.len();
+        (problems, hidden)
+    }
+
+    /// 依次以级别和生成条目的函数调用 `visit`，遍历本窗口使用的服务器和插件报告的诊断。
+    ///
+    /// 本窗口关联的文档按当前文本定位，未在任何窗口中打开的文件按缓存的诊断列出；其他窗口关联的
+    /// 文件不列出。
+    fn visit_problems(&self, visit: ProblemVisit<'_>) {
         let mut listed = std::collections::HashSet::new();
         let hub = self.lsp_hub();
         let hub = hub.borrow();
@@ -418,7 +459,7 @@ impl App {
                         continue;
                     }
                     for (range, item) in doc.lsp_diagnostics(0..usize::MAX) {
-                        problems.push(Problem {
+                        visit(item.severity, &|| Problem {
                             source: None,
                             path: path.clone(),
                             position: doc
@@ -439,7 +480,7 @@ impl App {
                         continue;
                     };
                     for item in &diagnostics.items {
-                        problems.push(Problem {
+                        visit(item.severity, &|| Problem {
                             source: source.clone(),
                             path: path.clone(),
                             position: item.range.start,
@@ -460,7 +501,7 @@ impl App {
             open_paths.insert(path.as_path());
             for (range, item) in doc.plugin_diagnostics(0..usize::MAX) {
                 let encoding = PositionEncoding::Utf32;
-                problems.push(Problem {
+                visit(item.severity, &|| Problem {
                     source: None,
                     path: path.clone(),
                     position: doc
@@ -478,7 +519,7 @@ impl App {
         }
         for (path, item) in self.plugin_problem_items() {
             if !open_paths.contains(path) {
-                problems.push(Problem {
+                visit(item.severity, &|| Problem {
                     source: None,
                     path: path.to_path_buf(),
                     position: item.range.start,
@@ -490,13 +531,12 @@ impl App {
                 });
             }
         }
-        if problems.len() > MENU_PROBLEMS {
-            problems.sort_by_key(|problem| rank(problem.severity));
-        }
-        self.lsp.problems_hidden = problems.len().saturating_sub(MENU_PROBLEMS);
-        problems.truncate(MENU_PROBLEMS);
-        problems
-            .sort_by(|a, b| (&a.path, a.offset, a.position).cmp(&(&b.path, b.offset, b.position)));
+    }
+
+    /// 固定诊断条目并打开问题菜单，菜单结构和行样式与编译问题一致。
+    fn open_lsp_problems(&mut self) {
+        let (problems, hidden) = self.lsp_problems(MENU_PROBLEMS, Some(Severity::Hint));
+        self.lsp.problems_hidden = hidden;
         self.lsp.problems = problems;
         if self.lsp.problems.is_empty() {
             self.flash(t!("lsp-no-problems"));
@@ -583,19 +623,25 @@ impl App {
         }
     }
 
-    /// 打开问题所在的源码并定位到对应的字符。
+    /// 打开问题菜单中第 `i` 条诊断所在的位置。
     pub(in crate::app) fn show_lsp_problem(&mut self, i: usize) {
-        let Some(problem) = self.lsp.problems.get(i) else {
-            return;
-        };
-        let path = problem.path.clone();
-        let (position, encoding, offset, revision) = (
-            problem.position,
-            problem.encoding,
-            problem.offset,
-            problem.revision,
-        );
-        self.open_lsp_path_then(&path, problem.source.clone(), move |app| {
+        if let Some(problem) = self.lsp.problems.get(i) {
+            self.show_problem(problem.clone());
+        }
+    }
+
+    /// 打开问题所在的源码并定位到对应的字符。
+    pub(super) fn show_problem(&mut self, problem: Problem) {
+        let Problem {
+            source,
+            path,
+            position,
+            offset,
+            revision,
+            encoding,
+            ..
+        } = problem;
+        self.open_lsp_path_then(&path, source, move |app| {
             let Some(doc) = app.editor.active() else {
                 return;
             };
@@ -611,6 +657,7 @@ impl App {
             }
         });
     }
+
 }
 
 /// 当前文档的语言服务器状态，供状态栏文案和悬停提示使用。

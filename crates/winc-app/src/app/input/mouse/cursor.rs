@@ -113,7 +113,7 @@ impl App {
                 self.set_cursor_icon(resize_cursor(direction));
                 return;
             }
-            self.update_settings_cursor(x, y);
+            self.update_settings_pointer(x, y);
             return;
         }
 

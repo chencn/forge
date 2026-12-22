@@ -81,6 +81,7 @@ pub(super) fn aux_label(tab: AuxTab) -> &'static str {
     match tab {
         AuxTab::Outline => winc_i18n::t!("workspace-outline-title"),
         AuxTab::Debug => winc_i18n::t!("debug-title"),
+        AuxTab::Problems => winc_i18n::t!("lsp-problems-title"),
         AuxTab::Result(None) => winc_i18n::t!("workspace-search-dock-tab"),
         AuxTab::Result(Some(kind)) => kind.title(),
     }

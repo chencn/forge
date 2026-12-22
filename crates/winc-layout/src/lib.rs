@@ -708,9 +708,9 @@ pub enum Scrollbar {
     Settings,
     /// 设置浮层的分类列表滚动条。
     SettingsNav,
-    /// 调试面板的一个列表。调试面板随应用侧调试子系统移植，现为休眠变体。
+    /// 调试面板的一个列表。
     Debug(DebugPane),
-    /// 问题面板的列表。问题面板尚未移植，现为休眠变体。
+    /// 问题面板的列表。
     Problems,
 }
 

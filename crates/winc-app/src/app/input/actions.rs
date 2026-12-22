@@ -751,11 +751,7 @@ impl App {
             ShowCommit => self.show_commit(),
             GitFocusChanges => self.focus_commit_list(),
             ShowOutline => self.show_outline(),
-            // 未移植：上游问题面板（app/lsp/problems.rs + 辅助栏标签）整套未搬。
-            ToggleProblems => self.notify(
-                crate::app::lifecycle::notice::NoticeKind::Info,
-                "问题面板尚未移植",
-            ),
+            ToggleProblems => self.click_problems_button(),
             OpenInBrowser => self.open_in_browser(),
             ToggleTerminal => self.toggle_terminal(),
             ToggleTerminalPanel => self.click_terminal_button(),
@@ -902,6 +898,7 @@ impl App {
                     && self.diff_source_path().is_some();
             }
             Action::GitFocusChanges if self.git.root.is_none() => return false,
+            Action::ToggleProblems if !self.lsp_problems_enabled() => return false,
             Action::RunConfiguration
             | Action::EditProjectSnippets
             | Action::CollapseAllFolders

@@ -199,6 +199,7 @@ impl App {
             self.request_redraw();
             return;
         }
+        self.close_problems_tab();
         self.lsp.projects = Default::default();
         self.lsp.manifests.fixes = Default::default();
         self.stop_all_lsp();
@@ -253,18 +254,24 @@ impl App {
             }
             self.lsp.pending.remove(&id);
         }
+        self.sync_lsp_documents();
+        self.release_unused_lsp(unused);
+        for id in ids {
+            self.probe_lsp(id, false);
+        }
+    }
+
+    /// 退出已失去最后一个关联文档的服务器，收起相应提示并清除工作区符号。
+    pub(super) fn release_unused_lsp(&mut self, mut unused: std::collections::HashSet<ServerKey>) {
         for key in self.lsp.probes.values().flat_map(Probe::keys) {
             unused.remove(key);
         }
         self.close_lsp_offers(|key| unused.contains(key));
-        self.sync_lsp_documents();
         let owner = self.lsp_owner();
         let hub = self.lsp_hub();
         for key in &unused {
+            self.workspace_symbols_detached(key);
             hub.borrow_mut().leave_server(key, owner);
-        }
-        for id in ids {
-            self.probe_lsp(id, false);
         }
     }
 
