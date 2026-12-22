@@ -490,7 +490,7 @@ pub fn preferred_language() -> Option<String> {
 }
 
 /// 将应用选择的界面语言同步到 `NSUserDefaults` 的 `AppleLanguages`，使系统的打开/保存面板、
-/// 关于窗口、窗口菜单、服务菜单及 `Sparkle` 更新窗口随用户选择显示对应语言。
+/// 关于窗口、窗口菜单、服务菜单随用户选择显示对应语言。
 ///
 /// 仅在以 `.app` 应用包运行时生效（`CFBundleIdentifier` 存在），避免测试或直接运行二进制时修改偏好。
 /// 必须在初始化 `NSApplication`（`EventLoop::build`）之前调用，以在本次进程生效。

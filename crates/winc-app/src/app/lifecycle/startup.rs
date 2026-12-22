@@ -313,9 +313,7 @@ impl App {
     /// 运行的程序）时，`⌘Q` 的拦截回调返回 `true`，允许退出；否则返回 `false` 取消本次退出，并
     /// 发送 `QuitRequested`，由事件循环询问。
     pub(super) fn install_system_hooks(&mut self) {
-        // 其他平台：以 AppImage 运行或由安装包安装时由应用自行更新（`updates.rs`），
-        // 结果同样交给应用层。
-        #[cfg(not(target_os = "macos"))]
+        // 全平台同一更新逻辑（`updates.rs`）：检查 Forge 的 latest.json，结果交给应用层。
         if let Some(proxy) = self
             .link
             .proxy
@@ -387,22 +385,6 @@ impl App {
             crate::macos::on_reopen(move || {
                 let _ = reopen.send_event(UserEvent::Reopen);
             });
-
-            // 应用内更新：后台检查的结果和定时检查都交给应用层（`Winc`），各窗口一起提示。
-            let found = proxy.clone();
-            let state = proxy.clone();
-            let tick = proxy.clone();
-            crate::macos::start_updates(
-                move |version| {
-                    let _ = found.send_event(UserEvent::UpdateFound(version));
-                },
-                move |update| {
-                    let _ = state.send_event(UserEvent::UpdateState(update));
-                },
-                move || {
-                    let _ = tick.send_event(UserEvent::UpdateTick);
-                },
-            );
 
             let ask = Arc::clone(&self.ask_on_quit);
             crate::macos::intercept_quit(move || {

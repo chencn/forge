@@ -41,7 +41,6 @@ mod system;
 pub(crate) use winc_theme as theme;
 #[cfg(all(unix, not(target_os = "macos")))]
 mod trash;
-#[cfg(not(target_os = "macos"))]
 mod updates;
 mod view;
 #[cfg(all(unix, not(target_os = "macos")))]
@@ -162,7 +161,7 @@ pub fn run() {
         .as_deref()
         .map(Config::load_with_source)
         .unwrap_or_default();
-    // 在初始化 NSApplication 之前把界面语言同步到 AppleLanguages，使系统面板、菜单与 Sparkle 一致；
+    // 在初始化 NSApplication 之前把界面语言同步到 AppleLanguages，使系统面板、菜单一致；
     // 须在确定界面语言之前，跟随系统时系统语言不再含上次写入的值。
     #[cfg(target_os = "macos")]
     macos::sync_apple_languages(&config.language.clone().unwrap_or_default());
@@ -494,10 +493,7 @@ pub fn run() {
         std::process::exit(1);
     }
     // 更新程序启动新版本时不再重复启动。
-    #[cfg(not(target_os = "macos"))]
     let relaunched = updates::after_exit();
-    #[cfg(target_os = "macos")]
-    let relaunched = false;
     if !relaunched {
         relaunch::after_exit();
     }

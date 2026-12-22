@@ -3403,7 +3403,6 @@ dependencies = [
  "png",
  "rfd",
  "ropey",
- "roxmltree",
  "security-framework",
  "serde_json",
  "sha2",

@@ -22,7 +22,6 @@ pub mod install;
 mod pasteboard;
 mod recent_documents;
 mod text_input;
-mod updates;
 mod window;
 mod window_menu;
 
@@ -51,7 +50,6 @@ pub use accessibility::{SelectedText, expose_selection, publish_selection};
 pub use pasteboard::{pasteboard_has_image, pasteboard_png, set_pasteboard_png};
 pub use recent_documents::sync_recent_documents;
 pub use text_input::{InputContext, hook_text_input, with_inserted_text};
-pub use updates::{check as check_for_updates, start as start_updates};
 pub use window::{
     TrafficLights, has_sheet, keep_title_bar_drags, make_invisible, mouse_location, os_version,
     preferred_language, reduce_motion, show_without_focus, sync_apple_languages,

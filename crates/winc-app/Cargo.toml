@@ -32,7 +32,6 @@ ropey.workspace = true
 arboard.workspace = true
 notify.workspace = true
 unicode-segmentation.workspace = true
-roxmltree.workspace = true
 tempfile = "3"
 # SHA-256：核对下载的远端服务进程（remote/programs.rs）和 Windows 的更新包。签名库已经带着这个
 # 包，版本与它保持一致。

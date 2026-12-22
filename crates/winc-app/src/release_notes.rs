@@ -1,8 +1,8 @@
-//! 更新日志：从发布站点读取，按版本取舍后整理成阅读标签显示的 Markdown。
+//! 更新日志：从 Forge 的 GitHub Releases 读取，按版本取舍后整理成阅读标签显示的 Markdown。
 //!
-//! 更新日志每种语言一份，各版以「`## 版本号 · 日期`」一行开头，从新到旧排列。只在用户打开更新
-//! 说明时请求。内容来自网络：长度有上限，格式不符时不显示，显示前使其中的图片和 HTML 失效
-//! （见 [`inert`]）。
+//! 只在用户打开更新说明时请求 GitHub API 的 releases 列表，把每版的标签、发布日期和正文
+//! 整理成「`## 版本号 · 日期`」开头的 Markdown，从新到旧排列。内容来自网络：长度有上限，
+//! 格式不符时不显示，显示前使其中的图片和 HTML 失效（见 [`inert`]）。
 
 use winc_config::compare_versions;
 use winc_i18n::Locale;
@@ -10,10 +10,13 @@ use winc_i18n::Locale;
 #[cfg(test)]
 mod tests;
 
-/// 更新日志所在的地址，其后接语言对应的文件名。
-const NOTES: &str = "https://winc.si/releases/notes/";
+/// Forge 的 GitHub Releases 列表 API 地址，取最近 30 版。
+const NOTES: &str = "https://api.github.com/repos/chencn/forge/releases?per_page=30";
 
-/// 请求更新日志的等待上限（秒），与请求 appcast 的上限相同：两者是同一站点上大小相近的文件。
+/// Forge 的 GitHub Releases 页面：下载页和完整更新日志都指向这里。
+const RELEASES_PAGE: &str = "https://github.com/chencn/forge/releases";
+
+/// 请求更新日志的等待上限（秒）。
 const TIMEOUT: u64 = 15;
 
 /// 更新日志的长度上限（字节），1 MiB。
@@ -32,42 +35,76 @@ pub enum Scope {
     Since(Option<String>),
 }
 
-/// 返回语言 `locale` 的更新日志的地址。
-pub(crate) fn url(locale: Locale) -> String {
-    let file = match locale {
-        // 站点暂无繁体中文的更新日志，沿用简体中文的。
-        Locale::ZhCn | Locale::ZhHant => "zh-cn.md",
-        Locale::EnUs => "en.md",
-    };
-    format!("{NOTES}{file}")
+/// 返回更新日志的请求地址。GitHub Releases 正文不分语言，`locale` 不影响地址。
+pub(crate) fn url(_locale: Locale) -> String {
+    NOTES.to_owned()
 }
 
-/// 返回语言 `locale` 的下载页地址：不由应用自己更新的安装从这里取得新版本。
-#[cfg_attr(target_os = "macos", allow(dead_code))]
-pub(crate) fn downloads(locale: Locale) -> &'static str {
-    match locale {
-        Locale::ZhCn | Locale::ZhHant => "https://winc.si/zh-cn/downloads",
-        Locale::EnUs => "https://winc.si/downloads",
-    }
+/// 返回下载页地址：不由应用自己更新的安装从 Forge 的 GitHub Releases 取得新版本。
+pub(crate) fn downloads(_locale: Locale) -> &'static str {
+    RELEASES_PAGE
 }
 
-/// 返回语言 `locale` 的、在浏览器中查看完整更新日志的页面地址。
-pub(crate) fn page(locale: Locale) -> &'static str {
-    match locale {
-        Locale::ZhCn | Locale::ZhHant => "https://winc.si/zh-cn/downloads#changelog",
-        Locale::EnUs => "https://winc.si/downloads#changelog",
-    }
+/// 返回在浏览器中查看完整更新日志的页面地址。
+pub(crate) fn page(_locale: Locale) -> &'static str {
+    RELEASES_PAGE
 }
 
-/// 取回语言 `locale` 的更新日志，返回其中 `scope` 范围内各版的 Markdown；`missing` 见
-/// [`select`]。
+/// 取回更新日志，返回其中 `scope` 范围内各版的 Markdown；`missing` 见 [`select`]。
 ///
-/// 等待网络应答，在后台线程调用。请求失败、应答超过 [`MAX_LENGTH`] 或内容不是更新日志时返回
-/// `None`。
+/// 等待网络应答，在后台线程调用。请求失败、应答超过 [`MAX_LENGTH`] 或内容不是 releases
+/// 列表时返回 `None`。
 pub(crate) fn load(locale: Locale, scope: &Scope, missing: &str) -> Option<String> {
-    let bytes = crate::web::fetch(&url(locale), TIMEOUT, Some(MAX_LENGTH as u64)).ok()?;
-    let text = std::str::from_utf8(&bytes).ok()?;
-    select(text, scope, winc_version::VERSION, missing)
+    let bytes = crate::web::fetch_with(
+        &url(locale),
+        &["Accept: application/vnd.github+json"],
+        TIMEOUT,
+        Some(MAX_LENGTH as u64),
+    )
+    .ok()?;
+    let text = from_github_releases(&bytes)?;
+    select(&text, scope, winc_version::VERSION, missing)
+}
+
+/// 把 GitHub API 的 releases 列表 JSON 整理成各版「`## 版本号 · 日期`」开头的 Markdown。
+///
+/// 跳过草稿和预发布；版本号取标签去掉开头的 `v`，日期取 `published_at` 的日期部分，
+/// 正文为空时只留标题行。不是 releases 列表、或一版都没有时返回 `None`。
+fn from_github_releases(bytes: &[u8]) -> Option<String> {
+    let doc: serde_json::Value = serde_json::from_slice(bytes).ok()?;
+    let mut out = String::new();
+    for release in doc.as_array()? {
+        if release.get("draft").and_then(|v| v.as_bool()) == Some(true)
+            || release.get("prerelease").and_then(|v| v.as_bool()) == Some(true)
+        {
+            continue;
+        }
+        let Some(tag) = release.get("tag_name").and_then(|v| v.as_str()) else {
+            continue;
+        };
+        let version = tag.strip_prefix('v').unwrap_or(tag);
+        if version_of(&format!("## {version}")).is_none() {
+            continue;
+        }
+        let date = release
+            .get("published_at")
+            .and_then(|v| v.as_str())
+            .and_then(|at| at.get(..10))
+            .unwrap_or_default();
+        out.push_str(&format!("## {version}"));
+        if !date.is_empty() {
+            out.push_str(&format!(" \u{b7} {date}"));
+        }
+        out.push_str("\n\n");
+        if let Some(body) = release.get("body").and_then(|v| v.as_str()) {
+            let body = body.trim();
+            if !body.is_empty() {
+                out.push_str(body);
+                out.push_str("\n\n");
+            }
+        }
+    }
+    (!out.is_empty()).then_some(out)
 }
 
 /// 返回更新日志 `text` 中 `scope` 范围内各版的 Markdown，`current` 是当前版本。

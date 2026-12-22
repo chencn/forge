@@ -913,7 +913,6 @@ fn draw_product(app: &mut App, frame: &mut Frame<'_>, row: &SettingRow, clip: Re
 
 /// 找到新版本 `version` 时的说明：不由应用自己更新的安装写明从哪里取得。
 fn found_text(version: &str) -> String {
-    #[cfg(not(target_os = "macos"))]
     {
         use crate::updates::Delivery;
         match crate::updates::delivery() {

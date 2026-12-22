@@ -112,7 +112,6 @@ impl App {
     pub(in crate::app) fn restart(&mut self) {
         self.cancel_lsp_rename();
         crate::relaunch::request();
-        #[cfg(not(target_os = "macos"))]
         if matches!(
             *self.link.shared.update_state.borrow(),
             crate::winc::UpdateState::Ready(_)
@@ -864,6 +863,5 @@ pub struct Closing {
 /// 启动新版本。
 pub(in crate::app) fn quit_abandoned() {
     crate::relaunch::cancel();
-    #[cfg(not(target_os = "macos"))]
     crate::updates::cancel_restart();
 }

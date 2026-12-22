@@ -103,9 +103,6 @@ impl App {
             return self.open_goto();
         }
         if item == StatusItem::Update {
-            #[cfg(target_os = "macos")]
-            crate::macos::check_for_updates(true);
-            #[cfg(not(target_os = "macos"))]
             self.update_now();
             return;
         }

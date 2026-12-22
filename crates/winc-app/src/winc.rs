@@ -190,13 +190,11 @@ impl Eq for Handoff {}
 
 /// 应用内更新的状态，设置的「关于」页显示。
 ///
-/// macOS 上由 Sparkle 更新（`macos/updates.rs`），其他平台以 AppImage 运行或由安装包安装时由
-/// 应用自己更新（`updates.rs`），其他安装方式同样检查、只提醒；没有配置更新通道时总是
-/// [`UpdateState::Off`]。
+/// 全平台共用 `updates.rs` 检查 Forge 的 latest.json：以 AppImage 运行或由安装包安装时由
+/// 应用自己更新，其他安装方式同样检查、只提醒。
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub enum UpdateState {
-    /// 当前版本不检查更新：没有配置更新通道、应用包中没有 Sparkle（例如 `cargo run`），或者
-    /// 平台不支持。
+    /// 尚未启用更新检查（更新器启动前的初始状态）。
     #[default]
     Off,
     /// 可以检查，这次运行还没有检查过。
@@ -207,17 +205,13 @@ pub enum UpdateState {
     Latest,
     /// 上次检查找到了新版本（版本号）。
     Found(String),
-    /// 上次检查失败（各通道都连不上、appcast 签名不对……），带着知道的原因。
+    /// 上次检查失败（直连与镜像都连不上、清单格式不对……），带着知道的原因。
     Failed(Option<crate::web::Failure>),
-    /// 正在下载找到的新版本（版本号，已下载的百分比 0 到 100）；macOS 上这一段交给 Sparkle，由它
-    /// 显示进度。
-    #[cfg_attr(target_os = "macos", allow(dead_code))]
+    /// 正在下载找到的新版本（版本号，已下载的百分比 0 到 100）。
     Downloading(String, u8),
     /// 新版本（版本号）已经装好（Windows 上为已下载，退出时安装），重新启动后生效。
-    #[cfg_attr(target_os = "macos", allow(dead_code))]
     Ready(String),
     /// 下载或安装失败（原因）；状态栏上仍提示有新版本，点击后重新下载。
-    #[cfg_attr(target_os = "macos", allow(dead_code))]
     InstallFailed(String),
 }
 
@@ -1795,11 +1789,6 @@ impl ApplicationHandler<Envelope> for Winc {
                     .windows
                     .first()
                     .is_some_and(|slot| slot.app.config.update_auto_check != Some(false));
-                #[cfg(target_os = "macos")]
-                if on {
-                    crate::macos::check_for_updates(false);
-                }
-                #[cfg(not(target_os = "macos"))]
                 if on {
                     crate::updates::check();
                 }

@@ -23,15 +23,6 @@ use winc_i18n::t;
 
 use super::{Item, cannot_write, download, verify};
 
-/// appcast 中本平台更新包的系统名称。
-pub const OS: &str = "windows";
-/// Windows 的更新清单；两种架构各有一份，`x86_64` 使用 `appcast-windows.xml`，每种安装包各有一项。
-pub const FEED_FILE: &str = if cfg!(all(target_os = "windows", target_arch = "aarch64")) {
-    "appcast-windows-arm64.xml"
-} else {
-    "appcast-windows.xml"
-};
-
 /// 通过了签名核对的更新包和它内容的 SHA-256（小写十六进制）；只记在内存里。
 static VERIFIED: Mutex<Option<(PathBuf, String)>> = Mutex::new(None);
 

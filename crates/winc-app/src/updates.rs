@@ -1,10 +1,10 @@
-//! 应用内更新（macOS 以外的平台）：以 AppImage 运行时（`appimage`）、由安装包安装时
-//! （`installer`）检查新版本，下载核对后安装。其他安装方式（deb、rpm、Arch 包、Windows 便携版）
-//! 同样检查，找到新版本时只提醒，由下载页或包管理器取得（[`Delivery`]）。
+//! 应用内更新（全平台同一逻辑）：检查 Forge 的 GitHub Releases 上的 `latest.json`，用写死的
+//! Forge minisign 公钥验签。以 AppImage 运行时（`appimage`）、由安装包安装时（`installer`）
+//! 下载核对后安装；其他安装方式（deb、rpm、Arch 包、Windows 便携版、macOS 应用包）同样检查，
+//! 找到新版本时只提醒，由下载页或包管理器取得（[`Delivery`]）。
 //!
-//! 更新通道和 EdDSA 公钥在构建时由 `WINC_UPDATE_CHANNELS`、`WINC_UPDATE_PUBLIC_KEY` 给出，两者
-//! 都有才启用；应用在启动后 [`FIRST_CHECK`]、之后每隔 [`CHECK_INTERVAL`] 检查一次。用户选择
-//! 状态栏的提示后才下载（[`install`]），核对长度和签名后提示重新启动（[`restart`]）。
+//! 应用在启动后 [`FIRST_CHECK`]、之后每隔 [`CHECK_INTERVAL`] 检查一次。用户选择状态栏的提示
+//! 后才下载（[`install`]），核对签名后提示重新启动（[`restart`]）。
 
 use std::io;
 use std::path::{Path, PathBuf};
@@ -19,11 +19,12 @@ use winc_i18n::t;
 
 use crate::web::{Failure, curl, fetch, wget};
 use crate::winc::UpdateState;
-#[cfg(unix)]
+#[cfg(all(unix, not(target_os = "macos")))]
 use appimage as platform;
 #[cfg(windows)]
 use installer as platform;
-pub use platform::FEED_FILE;
+#[cfg(target_os = "macos")]
+use macos_app as platform;
 
 /// 启动后第一次检查前的等待时间。
 ///
@@ -37,9 +38,9 @@ const CHECK_INTERVAL: Duration = Duration::from_secs(86_400);
 ///
 /// 该值决定电脑从睡眠中恢复后最迟多久补上到期的检查；每次只读一次时钟。
 const CHECK_POLL: Duration = Duration::from_secs(600);
-/// 请求一个通道的 appcast 的等待上限（秒）。
+/// 请求更新清单的等待上限（秒）。
 ///
-/// 超过该时长仍未返回时，该通道按没有回应处理。
+/// 超过该时长仍未返回时，该地址按没有回应处理。
 const FEED_TIMEOUT: u64 = 15;
 /// 下载时读取已下载大小的间隔。
 ///
@@ -49,25 +50,17 @@ const PROGRESS_POLL: Duration = Duration::from_millis(200);
 ///
 /// 超过该时长仍未返回时按下载失败处理；该时长按慢速网络下传输完整个安装包留出余量。
 const DOWNLOAD_TIMEOUT: u64 = 1800;
-/// appcast 中 Sparkle 扩展元素的 XML 命名空间。
-///
-/// appcast 格式来自 Sparkle，各更新项用该命名空间下的元素和属性描述。
-const SPARKLE: &str = "http://www.andymatuschak.org/xml-namespaces/sparkle";
-
-/// Windows 更新清单（latest.json）的地址。
-#[cfg(windows)]
+/// Forge 更新清单（latest.json）的地址，全平台共用。
 const FORGE_LATEST_URL: &str =
     "https://github.com/chencn/forge/releases/latest/download/latest.json";
 /// 更新验签公钥（minisign 公钥文件文本的 base64）。验签只认这一把。
-#[cfg(windows)]
 const FORGE_PUBLIC_KEY: &str = "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IEE0MDhGMzE3NThBMjAwQTAKUldTZ0FLSllGL01JcFBJclhCWHVkODVXWVpRa05MSjY2bm1RZEhyelppUkVuaU5nVTh2TUVWdlkK";
 /// 更新公钥的 minisign key id（`A408F31758A200A0`）。验签函数不分平台，这里也不能只在 Windows 定义。
 const FORGE_KEY_ID: [u8; 8] = [0xA0, 0x00, 0xA2, 0x58, 0x17, 0xF3, 0x08, 0xA4];
 /// GitHub 直连失败或超时后使用的镜像前缀。签名在本地校验，镜像只负责搬运字节。
-#[cfg(windows)]
 const FORGE_MIRRORS: [&str; 2] = ["https://gh-proxy.com/", "https://gh-proxy.org/"];
 
-/// appcast 中的一个更新包。
+/// 更新清单中的一个更新包。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Item {
     /// 版本号，如 `0.1.369`。
@@ -76,7 +69,7 @@ pub struct Item {
     pub url: String,
     /// 文件大小（字节）；latest.json 不提供大小时为 0。
     pub length: u64,
-    /// 整个文件的 Ed25519 签名（Winc appcast）。
+    /// 整个文件的 Ed25519 签名（旧格式；latest.json 条目不用，恒为零）。
     pub signature: [u8; 64],
     /// latest.json 中的 minisign 签名内容（base64）。
     pub tauri_signature: Option<String>,
@@ -105,8 +98,8 @@ pub enum Delivery {
 
 /// 启用后的更新器。
 struct Updater {
-    /// 各通道 appcast 的完整下载地址。
-    feeds: Vec<String>,
+    /// 更新清单的地址。
+    feed: String,
     /// 核对签名用的公钥。
     key: VerifyingKey,
     /// 由应用自己更新的程序路径：AppImage 文件，或安装包安装的程序；其他安装方式为
@@ -142,7 +135,7 @@ static INSTALLER_HANDLES_UPDATE: AtomicBool = AtomicBool::new(false);
 
 /// 返回是否启用了更新检查。
 ///
-/// 构建时同时给出了更新通道和公钥时启用；当前安装不由应用自己更新时只提醒（[`Delivery`]）。
+/// 清单地址和公钥都写死在程序里，恒启用；当前安装不由应用自己更新时只提醒（[`Delivery`]）。
 ///
 /// `tick` 在启动后 [`FIRST_CHECK`]、之后每隔 [`CHECK_INTERVAL`] 在后台线程上调用。
 /// 是否调用 [`check`] 由应用按设置决定。
@@ -151,22 +144,9 @@ pub fn start(
     state: impl Fn(UpdateState) + Send + Sync + 'static,
     tick: impl Fn() + Send + 'static,
 ) -> bool {
-    #[cfg(windows)]
-    let (feeds, key) = (
-        vec![FORGE_LATEST_URL.to_owned()],
-        forge_public_key().map(|(key, _)| key),
-    );
-    #[cfg(not(windows))]
-    let (feeds, key) = (
-        feeds(option_env!("WINC_UPDATE_CHANNELS").unwrap_or_default()),
-        option_env!("WINC_UPDATE_PUBLIC_KEY").and_then(public_key),
-    );
-    let Some(key) = key else {
+    let Some(key) = forge_public_key().map(|(key, _)| key) else {
         return false;
     };
-    if feeds.is_empty() {
-        return false;
-    }
     let target = platform::locate();
     let delivery = match &target {
         Some(_) => Delivery::Install,
@@ -181,7 +161,7 @@ pub fn start(
         state: Box::new(state),
     };
     let updater = Updater {
-        feeds,
+        feed: FORGE_LATEST_URL.to_owned(),
         key,
         target,
         delivery,
@@ -251,15 +231,9 @@ pub fn check() {
     }
     report(UpdateState::Checking);
     std::thread::spawn(move || {
-        // `Err` 是各通道都失败的原因；`Ok(None)` 表示没有更新的版本。
-        #[cfg(windows)]
-        let newer = forge_latest(&updater.feeds[0], &updater.key)
+        // `Err` 是直连与镜像都失败的原因；`Ok(None)` 表示没有更新的版本。
+        let newer = forge_latest(&updater.feed, &updater.key)
             .map(|item| item.filter(|item| newer(&item.version, winc_version::VERSION)));
-        #[cfg(not(windows))]
-        let newer = race(&updater.feeds, &updater.key).map(|xml| {
-            newest(&xml, std::env::consts::ARCH)
-                .filter(|item| newer(&item.version, winc_version::VERSION))
-        });
         work(|w| {
             w.busy = false;
             if let Ok(found) = &newer {
@@ -374,25 +348,8 @@ fn begin() -> bool {
     work(|w| !std::mem::replace(&mut w.busy, true))
 }
 
-/// 由以空格分隔的 `名字=地址` 通道列表得出各通道 appcast 的完整地址。
-fn feeds(channels: &str) -> Vec<String> {
-    channels
-        .split_whitespace()
-        .filter_map(|pair| pair.split_once('=').map(|(_, base)| base))
-        .filter(|base| !base.is_empty())
-        .map(|base| format!("{}/{FEED_FILE}", base.trim_end_matches('/')))
-        .collect()
-}
-
-/// 由 base64 编码的 32 字节公钥得出 [`VerifyingKey`]。
-fn public_key(base64: &str) -> Option<VerifyingKey> {
-    let bytes: [u8; 32] = decode_base64(base64)?.try_into().ok()?;
-    VerifyingKey::from_bytes(&bytes).ok()
-}
-
 /// 解码更新配置中的 minisign 公钥（整份公钥文件文本的 base64）：返回
 /// Ed25519 公钥和 8 字节 key id。
-#[cfg(windows)]
 fn forge_public_key() -> Option<(VerifyingKey, [u8; 8])> {
     let text = String::from_utf8(decode_base64(FORGE_PUBLIC_KEY)?).ok()?;
     let line = text.lines().nth(1)?.trim();
@@ -408,8 +365,21 @@ fn forge_public_key() -> Option<(VerifyingKey, [u8; 8])> {
     Some((key, key_id))
 }
 
-/// 从 latest.json 取出 Windows x64 NSIS 条目，并给地址套上取回清单时用的镜像前缀。
-#[cfg(windows)]
+/// 本平台在 latest.json 中的条目名，按优先顺序。macOS 条目由发布流程的
+/// `latest-entry.mjs` 生成（`darwin-<arch>`）；Linux 条目发布流程尚未生成，没有条目时
+/// 检查按失败处理、只在关于页显示，不假装有更新。
+fn platform_keys() -> Vec<String> {
+    let arch = std::env::consts::ARCH;
+    if cfg!(windows) {
+        vec![format!("windows-{arch}-nsis"), format!("windows-{arch}")]
+    } else if cfg!(target_os = "macos") {
+        vec![format!("darwin-{arch}-app"), format!("darwin-{arch}")]
+    } else {
+        vec![format!("linux-{arch}-appimage"), format!("linux-{arch}")]
+    }
+}
+
+/// 从 latest.json 取出本平台条目，并给地址套上取回清单时用的镜像前缀。
 fn forge_item(json: &str, prefix: &str) -> Option<Item> {
     let doc: serde_json::Value = serde_json::from_str(json).ok()?;
     let version = doc.get("version")?.as_str()?.trim();
@@ -421,9 +391,7 @@ fn forge_item(json: &str, prefix: &str) -> Option<Item> {
         return None;
     }
     let platforms = doc.get("platforms")?;
-    let entry = platforms
-        .get("windows-x86_64-nsis")
-        .or_else(|| platforms.get("windows-x86_64"))?;
+    let entry = platform_keys().iter().find_map(|key| platforms.get(key))?;
     let signature = entry.get("signature")?.as_str()?.trim().to_owned();
     if signature.is_empty() {
         return None;
@@ -442,7 +410,6 @@ fn forge_item(json: &str, prefix: &str) -> Option<Item> {
 }
 
 /// 并发请求 latest.json（直连 + 镜像），返回最先取到的有效清单。
-#[cfg(windows)]
 fn forge_latest(endpoint: &str, _key: &VerifyingKey) -> Result<Option<Item>, Failure> {
     let (tx, rx) = mpsc::channel();
     for prefix in std::iter::once("").chain(FORGE_MIRRORS) {
@@ -538,60 +505,6 @@ fn decode_base64(text: &str) -> Option<Vec<u8>> {
     Some(out)
 }
 
-/// 并发请求各通道的 appcast，返回最先取到的、签名核对通过的内容中签名覆盖的部分。
-///
-/// 内容须以 `<rss>` 为根元素；所有通道都失败时返回最先失败的原因。
-fn race(feeds: &[String], key: &VerifyingKey) -> Result<String, Failure> {
-    let (tx, rx) = mpsc::channel();
-    for feed in feeds {
-        let (tx, feed, key) = (tx.clone(), feed.clone(), *key);
-        std::thread::spawn(move || {
-            let body = fetch(&feed, FEED_TIMEOUT, None).and_then(|bytes| {
-                (signed_part(&bytes, &key).map(<[u8]>::to_vec))
-                    .and_then(|bytes| String::from_utf8(bytes).ok())
-                    .filter(|text| text.contains("<rss") && text.contains("</rss>"))
-                    .ok_or(Failure::Invalid)
-            });
-            let _ = tx.send(body);
-        });
-    }
-    drop(tx);
-    let mut first = None;
-    for body in rx {
-        match body {
-            Ok(text) => return Ok(text),
-            Err(failure) => {
-                first.get_or_insert(failure);
-            }
-        }
-    }
-    Err(first.unwrap_or(Failure::Invalid))
-}
-
-/// appcast 末尾 Sparkle 格式的签名注释所签的内容。
-///
-/// 注释以 `<!-- sparkle-signatures:` 开头，下一行起是 `edSignature: …`、`length: …`。签名用
-/// `key` 核对通过时返回开头的 `length` 个字节；没有签名或核对失败时返回 `None`。
-pub fn signed_part<'a>(feed: &'a [u8], key: &VerifyingKey) -> Option<&'a [u8]> {
-    const MARK: &[u8] = b"<!-- sparkle-signatures:";
-    let at = feed.windows(MARK.len()).rposition(|w| w == MARK)?;
-    let comment = std::str::from_utf8(&feed[at + MARK.len()..]).ok()?;
-    let comment = &comment[..comment.find("-->")?];
-    let field = |name: &str| {
-        comment
-            .lines()
-            .filter_map(|line| line.trim().split_once(':'))
-            .find(|(k, _)| k.trim() == name)
-            .map(|(_, v)| v.trim())
-    };
-    let signature: [u8; 64] = decode_base64(field("edSignature")?)?.try_into().ok()?;
-    let length: usize = field("length")?.parse().ok()?;
-    let signed = feed.get(..length).filter(|_| length <= at)?;
-    key.verify_strict(signed, &Signature::from_bytes(&signature))
-        .ok()
-        .map(|()| signed)
-}
-
 /// 把 `url` 下载到 `path`：优先使用 `curl`，未安装时使用 `wget`。
 ///
 /// 下载期间每隔 [`PROGRESS_POLL`] 按 `path` 的大小与预期的 `length`（字节）算出已下载的百分比，
@@ -664,7 +577,7 @@ pub(crate) fn percent(done: u64, length: u64) -> u8 {
     u8::try_from(done.min(length) * 100 / length).unwrap_or(100)
 }
 
-/// 核对下载的内容：长度与 appcast 中的一致，且签名由 `key` 对应的私钥签出。
+/// 核对下载的内容：latest.json 条目核对 minisign 签名；旧格式条目核对长度和 Ed25519 签名。
 ///
 /// # Errors
 ///
@@ -694,50 +607,6 @@ fn cannot_write(dir: &Path, error: &io::Error) -> String {
     )
 }
 
-/// 返回 appcast 中本机架构 `arch`（如 `x86_64`）上版本号最大的一项。
-///
-/// 没有匹配的更新项或格式不符合时返回 `None`。
-///
-/// 每项一个 `enclosure`：`sparkle:os` 为本平台（`platform` 模块的 `OS`），`arch` 为架构，
-/// `length` 和 `sparkle:edSignature`。
-pub fn newest(xml: &str, arch: &str) -> Option<Item> {
-    #[cfg(windows)]
-    let installer = platform::current_kind().map(|kind| kind.name());
-    #[cfg(not(windows))]
-    let installer = None;
-    newest_for_installer(xml, arch, installer)
-}
-
-/// 按架构和安装类型筛选更新包；不需要安装包的平台不指定安装类型。
-fn newest_for_installer(xml: &str, arch: &str, installer: Option<&str>) -> Option<Item> {
-    let doc = roxmltree::Document::parse(xml).ok()?;
-    let items = doc.descendants().filter(|n| n.has_tag_name("item"));
-    let parsed = items.filter_map(|node| {
-        let text = |name: &str| {
-            node.children()
-                .find(|c| c.has_tag_name((SPARKLE, name)))
-                .and_then(|c| c.text())
-                .map(str::trim)
-        };
-        let version = text("shortVersionString").or_else(|| text("version"))?;
-        let enclosure = node.children().find(|c| {
-            c.has_tag_name("enclosure")
-                && c.attribute((SPARKLE, "os")) == Some(platform::OS)
-                && c.attribute("arch") == Some(arch)
-                && installer.is_none_or(|kind| c.attribute("installer") == Some(kind))
-        })?;
-        let signature = enclosure.attribute((SPARKLE, "edSignature"))?;
-        Some(Item {
-            version: version.to_owned(),
-            url: enclosure.attribute("url")?.to_owned(),
-            length: enclosure.attribute("length")?.parse().ok()?,
-            signature: decode_base64(signature)?.try_into().ok()?,
-            tauri_signature: None,
-        })
-    });
-    parsed.max_by(|a, b| winc_config::compare_versions(&a.version, &b.version))
-}
-
 /// 判断 `version` 是否比 `current` 新，比较包含 `SemVer` 预发布优先级。
 pub fn newer(version: &str, current: &str) -> bool {
     winc_config::compare_versions(version, current).is_gt()
@@ -749,9 +618,11 @@ pub(crate) fn installed_per_user() -> bool {
     matches!(installer::current_kind(), Some(installer::Kind::Nsis))
 }
 
-#[cfg(unix)]
+#[cfg(all(unix, not(target_os = "macos")))]
 mod appimage;
 #[cfg(windows)]
 mod installer;
+#[cfg(target_os = "macos")]
+mod macos_app;
 #[cfg(test)]
 mod tests;
