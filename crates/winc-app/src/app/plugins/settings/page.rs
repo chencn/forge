@@ -1,15 +1,55 @@
 //! 单个插件设置页的导航、焦点与命中区域。
 
 use super::*;
-use crate::layout::{plugin_header_menu_rect, plugin_row_menu_rect};
+use crate::layout::{PluginTab, plugin_header_menu_rect, plugin_row_menu_rect};
 
 impl App {
-    /// 为「已安装」右侧分栏详情加载所选插件的凭据掩码、重置状态与本地文档（不离开分栏视图）。
-    pub(in crate::app) fn prepare_installed_plugin_detail(&mut self, index: usize) {
+    /// 页面标签和市场的「打开」按钮使用相同的导航与选中项加载逻辑。
+    pub(in crate::app) fn show_plugin_tab(&mut self, tab: PluginTab) {
+        let prev = self.settings.listed.plugin_tab;
+        self.settings.listed.plugin_tab = tab;
+        self.settings.scroll = 0.0;
+        self.settings.cache = None;
+        self.reset_plugin_detail();
+        self.settings.plugin_tab_slide = self
+            .settings
+            .plugin_detail_fade
+            .filter(|_| prev != tab)
+            .map(|clock| (prev, clock));
+        match tab {
+            PluginTab::Marketplace => self.ensure_market_detail(),
+            PluginTab::Installed => {
+                self.prepare_installed_plugin_detail(self.settings.listed.selected_installed)
+            }
+            PluginTab::Settings => {}
+        }
+        self.request_redraw();
+    }
+
+    pub(in crate::app) fn reset_plugin_detail(&mut self) {
+        self.settings.plugin_detail_scroll = 0.0;
+        self.settings.plugin_subtab_slide = None;
+        self.settings.plugin_body_fade = None;
+        self.settings.plugin_detail_fade = self.clock(crate::app::animation::DETAILS_FADE);
+    }
+
+    pub(in crate::app) fn switch_plugin_detail_tab(&mut self, from: SettingsPart) {
+        self.settings.plugin_detail_scroll = 0.0;
+        self.settings.plugin_body_fade = self.clock(crate::app::animation::DETAILS_FADE);
+        self.settings.plugin_subtab_slide =
+            self.settings.plugin_body_fade.map(|clock| (from, clock));
+    }
+
+    fn load_plugin_secrets(&mut self, index: usize) {
         let owner = self
             .plugin_at(index)
             .and_then(|entry| entry.manifest.as_ref().ok());
         self.look_up_plugin_secrets(owner.and_then(secrets::secret_owner));
+    }
+
+    /// 为「已安装」右侧分栏详情加载所选插件的凭据掩码、重置状态与本地文档（不离开分栏视图）。
+    pub(in crate::app) fn prepare_installed_plugin_detail(&mut self, index: usize) {
+        self.load_plugin_secrets(index);
         self.refresh_plugin_reset_links();
         self.look_up_plugin_requires(false);
         self.ensure_local_plugin_readme(index);
@@ -23,10 +63,7 @@ impl App {
         let Some(folder) = self.plugin_at(index).map(|entry| entry.folder.clone()) else {
             return;
         };
-        let owner = self
-            .plugin_at(index)
-            .and_then(|entry| entry.manifest.as_ref().ok());
-        self.look_up_plugin_secrets(owner.and_then(secrets::secret_owner));
+        self.load_plugin_secrets(index);
         self.open_settings_local(crate::winc::SettingsTarget::Default);
         self.settings_leave_field();
         if self.settings.plugin_page.is_none()
@@ -257,11 +294,6 @@ impl App {
                     }
                 }
                 return None;
-            }
-            for &(rect, part) in &split.detail_actions {
-                if rect.contains(x, y) {
-                    return Some(part);
-                }
             }
             if split.list.contains(x, y) {
                 for row in &layout.rows {

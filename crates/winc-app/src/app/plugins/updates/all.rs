@@ -1,8 +1,5 @@
-//! 「全部更新」与依次安装：逐个仓库运行「从 Git 更新」，再逐个确认或安装准备好的插件。
-//!
-//! 每个仓库只克隆一次，从它安装的有可用更新的插件都由这次克隆更新。每个插件仍然显示替换
-//! 确认。一步结束（已替换、已是最新、失败或被取消）之后才开始下一步。来源中有多个插件时
-//! 所选的插件也经同一队列依次安装。
+//! 全部更新时，官方列表的插件共用一份索引，手动 Git 安装的插件按仓库分组。
+//! 每组下载完成后逐个确认替换，取消某个插件不影响其余插件。
 
 use super::*;
 
@@ -35,30 +32,22 @@ impl App {
         let Some(catalog) = self.plugins.as_ref().and_then(|p| p.catalog.clone()) else {
             return;
         };
-        let mut repos: Vec<(String, String, Vec<git::PluginGitUpdate>)> = Vec::new();
+        let mut groups: Vec<(Option<String>, Vec<git::PluginGitUpdate>)> = Vec::new();
         for plugin in catalog.plugins.iter() {
             if !self.plugin_update_hint(plugin).0 {
                 continue;
             }
-            let Some((id, source)) = self.plugin_git_source_at(&plugin.folder) else {
+            let Some(target) = self.plugin_git_update(plugin) else {
                 continue;
             };
-            let repository = source.repository();
-            let target = git::PluginGitUpdate {
-                id,
-                commit: source.commit,
-                path: source.path,
-            };
-            match repos.iter_mut().find(|(known, _, _)| *known == repository) {
-                Some((_, _, targets)) => targets.push(target),
-                None => repos.push((repository, source.url, vec![target])),
+            let repository = (target.source.registry.is_none()).then(|| target.source.repository());
+            match groups.iter_mut().find(|(known, _)| *known == repository) {
+                Some((_, targets)) => targets.push(target),
+                None => groups.push((repository, vec![target])),
             }
         }
         if let Some(plugins) = &mut self.plugins {
-            plugins.updates.queue = repos
-                .into_iter()
-                .map(|(_, url, targets)| (url, targets))
-                .collect();
+            plugins.updates.queue = groups.into_iter().map(|(_, targets)| targets).collect();
         }
         self.next_plugin_update();
     }
@@ -94,14 +83,17 @@ impl App {
                 }
                 continue;
             }
-            let Some((url, targets)) = plugins.updates.queue.pop_front() else {
+            let Some(targets) = plugins.updates.queue.pop_front() else {
                 self.refresh_plugins();
                 return;
             };
-            let step = (url.clone(), Step::Cloning);
+            let Some(first) = targets.first() else {
+                continue;
+            };
+            let step = (first.id.clone(), Step::Cloning);
             plugins.updates.current = Some(step.clone());
             self.request_redraw();
-            self.update_plugins_from_git(&url, targets);
+            self.update_plugin_group(targets);
             // 没有当场完成也没有开始克隆时（例如已有对话框），跳过这个仓库。
             let cloning = self
                 .plugins

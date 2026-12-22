@@ -198,7 +198,7 @@ fn files(id: &str, name: &str) -> [(&'static str, String); 6] {
             locale("显示项目的 Git 状态。", "Git 状态"),
         ),
         ("icons/git-status.svg", ICON.to_owned()),
-        ("OVERVIEW.md", overview(name)),
+        ("README.md", readme(name)),
         ("CHANGELOG.md", CHANGELOG.to_owned()),
     ]
 }
@@ -216,7 +216,7 @@ const ICON: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 1
 const CHANGELOG: &str = "# Changelog\n\n## 0.1.0\n\n- First version.\n";
 
 /// 新插件的介绍，以名称 `name` 为标题。
-fn overview(name: &str) -> String {
+fn readme(name: &str) -> String {
     format!(
         "# {name}\n\n\
          Adds a Git Status button to the plugin toolbar in Git projects. The button runs \
@@ -224,7 +224,11 @@ fn overview(name: &str) -> String {
          ## Requirements\n\n\
          - Git on the `PATH`\n\n\
          ## Platforms\n\n\
-         macOS, Linux and Windows\n"
+         macOS, Linux and Windows\n\n\
+         ## Publishing\n\n\
+         Keep this directory under `plugins/<directory>/` in your repository. Before submitting \
+         the plugin to Winc Registry, choose a license, add its text as `LICENSE`, and set the \
+         manifest's `license` field to the corresponding license declaration.\n"
     )
 }
 
@@ -234,6 +238,8 @@ fn manifest(id: &str) -> String {
     format!(
         r#"{{
   "$schema": "{SCHEMA_URL}",
+  "manifestVersion": 1,
+  "type": "declarative",
   "id": "{id}",
   "name": "%plugin.name%",
   "description": "%plugin.description%",

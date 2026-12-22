@@ -392,6 +392,8 @@ fn manifest(extension: &Extension, id: &str, result: &Output) -> String {
     let version = field("version").unwrap_or_else(|| "0.1.0".to_owned());
     let mut lines = vec![
         format!("  \"$schema\": {}", quote(SCHEMA_URL.to_owned())),
+        "  \"manifestVersion\": 1".to_owned(),
+        "  \"type\": \"declarative\"".to_owned(),
         format!("  \"id\": {}", quote(id.to_owned())),
         format!("  \"name\": {}", quote(name)),
         format!("  \"version\": {}", quote(version)),

@@ -57,7 +57,12 @@ fn shared_command_shortcut_follows_the_compiler_setting() {
         assert_eq!(rows[0].target.as_deref(), Some(TARGET));
         assert!(rows[0].title.ends_with("Compile File"));
         assert!(app.on_shortcut(stroke));
-        let run = app.plugin_command_runs.background.pop_front().unwrap();
+        let run = app
+            .plugin_runtime
+            .command_runs
+            .background
+            .pop_front()
+            .unwrap();
         assert_eq!(run.entry.plugin.unwrap().command.run.command, program);
     };
     check(&mut app, "gcc");

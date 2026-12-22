@@ -660,10 +660,7 @@ impl App {
                 return;
             }
             Setting::CommunityPlugin(index) => return self.run_community_plugin_button(index),
-            Setting::PluginStarter(crate::layout::PluginStarter::Official) => {
-                return self.install_official_plugins();
-            }
-            Setting::PluginStarter(crate::layout::PluginStarter::Community) => {
+            Setting::PluginStarter => {
                 return self.browse_community_plugins();
             }
             Setting::Plugin(index) => return self.open_plugin_settings(index),

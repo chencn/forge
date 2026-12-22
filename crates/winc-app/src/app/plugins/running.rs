@@ -145,7 +145,7 @@ impl App {
             .plugins
             .as_ref()
             .and_then(|plugins| plugins.catalog.as_ref());
-        let runs = &self.plugin_command_runs;
+        let runs = &self.plugin_runtime.command_runs;
         let listed = catalog.map_or_else(Vec::new, |catalog| {
             (catalog.plugins.iter())
                 .map(|installed| {
@@ -175,7 +175,11 @@ impl App {
         let active = self
             .plugin_button_document()
             .and_then(|doc| doc.path.as_deref());
-        let runs = self.plugin_command_runs.running.of_button(command, active);
+        let runs = self
+            .plugin_runtime
+            .command_runs
+            .running
+            .of_button(command, active);
         runs.map(|running| running.run)
     }
 
@@ -184,7 +188,11 @@ impl App {
     pub(in crate::app) fn button_command_running(&self, command: &str) -> bool {
         let active = self.plugin_button_document().map(|doc| doc.id);
         self.button_runs(command).next().is_some()
-            || self.plugin_command_runs.requires.waiting(command, active)
+            || self
+                .plugin_runtime
+                .command_runs
+                .requires
+                .waiting(command, active)
     }
 
     /// 按钮的「停止」：停止按钮运行的命令 `command`（完整标识）由按钮、菜单或快捷键开始的运行，
@@ -192,7 +200,11 @@ impl App {
     /// 的不再开始运行。返回是否有这样的运行。
     pub(in crate::app) fn stop_button_command(&mut self, command: &str) -> bool {
         let active = self.plugin_button_document().map(|doc| doc.id);
-        let waiting = self.plugin_command_runs.requires.cancel(command, active);
+        let waiting = self
+            .plugin_runtime
+            .command_runs
+            .requires
+            .cancel(command, active);
         let mut found = false;
         for run in self.button_runs(command).collect::<Vec<_>>() {
             found |= self.stop_plugin_run(run);
@@ -204,7 +216,7 @@ impl App {
     /// 停止运行 `run`，丢弃这次运行期间因再次保存而排队、结束后再运行的请求，返回它是否还在
     /// 运行。
     fn stop_plugin_run(&mut self, run: u64) -> bool {
-        let Some(stopped) = self.plugin_command_runs.running.stop(run) else {
+        let Some(stopped) = self.plugin_runtime.command_runs.running.stop(run) else {
             return false;
         };
         if let Some(key) = &stopped.key {
@@ -220,8 +232,8 @@ impl App {
     /// 关闭窗口时停止本窗口的全部后台运行，与「停止」一样终止它们的进程并丢弃排队的运行。等待
     /// 查找结果的命令不再开始运行。
     pub(in crate::app) fn stop_all_plugin_runs(&mut self) {
-        self.plugin_command_runs.requires.cancel_all();
-        let runs: Vec<u64> = (self.plugin_command_runs.running.commands())
+        self.plugin_runtime.command_runs.requires.cancel_all();
+        let runs: Vec<u64> = (self.plugin_runtime.command_runs.running.commands())
             .map(|running| running.run)
             .collect();
         for run in runs {
@@ -235,15 +247,15 @@ impl App {
         path: Option<PathBuf>,
         start: impl FnOnce(&mut Self) -> R,
     ) -> R {
-        let before = std::mem::replace(&mut self.plugin_command_runs.running.saving, path);
+        let before = std::mem::replace(&mut self.plugin_runtime.command_runs.running.saving, path);
         let result = start(self);
-        self.plugin_command_runs.running.saving = before;
+        self.plugin_runtime.command_runs.running.saving = before;
         result
     }
 
     /// 返回正在开始的运行由保存哪个文档触发。
     pub(in crate::app) fn plugin_saving(&self) -> Option<PathBuf> {
-        self.plugin_command_runs.running.saving.clone()
+        self.plugin_runtime.command_runs.running.saving.clone()
     }
 
     /// 插件设置页正在运行的命令一行的「停止」：停止第 `plugin` 个插件的运行 `run`，运行已结束

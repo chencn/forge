@@ -78,7 +78,7 @@ impl App {
         };
         let stop = at.root().filter(|root| start.starts_with(root));
         let stop = stop.map(Path::to_path_buf);
-        if let Some(values) = self.plugin_command_runs.nearest_values.take()
+        if let Some(values) = self.plugin_runtime.command_runs.nearest_values.take()
             && values.start == start
         {
             let found: Vec<(String, PathBuf)> = values
@@ -116,7 +116,7 @@ impl App {
             (PluginTarget::Active, Some(doc)) => PluginTarget::Tab(doc.id),
             _ => target,
         };
-        let runs = &mut self.plugin_command_runs;
+        let runs = &mut self.plugin_runtime.command_runs;
         runs.nearest_requests += 1;
         let request = runs.nearest_requests;
         runs.nearest.push(PendingNearest {
@@ -138,7 +138,7 @@ impl App {
     /// 处理查找结果。项目与命令均未变化时按原来的目标和输入继续运行，有名称找不到时提示命令
     /// 不可用。返回命令是否已开始运行或提示。
     pub(in crate::app) fn receive_plugin_nearest(&mut self, done: NearestFound) -> bool {
-        let runs = &mut self.plugin_command_runs;
+        let runs = &mut self.plugin_runtime.command_runs;
         let Some(index) = (runs.nearest.iter()).position(|pending| pending.request == done.request)
         else {
             return false;
@@ -158,7 +158,7 @@ impl App {
             };
             found.push((name, level));
         }
-        self.plugin_command_runs.nearest_values = Some(NearestValues {
+        self.plugin_runtime.command_runs.nearest_values = Some(NearestValues {
             start: done.start,
             found,
         });
@@ -171,7 +171,7 @@ impl App {
             &pending.inputs,
             pending.pinned_document || moved,
         );
-        self.plugin_command_runs.nearest_values = None;
+        self.plugin_runtime.command_runs.nearest_values = None;
         self.request_redraw();
         started
     }

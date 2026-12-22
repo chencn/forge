@@ -386,7 +386,7 @@ impl App {
         // 声明在终端中运行的命令只在终端模块关闭时改在后台运行。
         let terminal = (entry.plugin.as_deref()).is_some_and(|plugin| plugin.command.terminal);
         let live = LiveOutput::new(command.mask.clone());
-        let running = &mut self.plugin_command_runs.running;
+        let running = &mut self.plugin_runtime.command_runs.running;
         let title = &entry.config.name;
         let (run, cancel) = running.start((plugin, id), title, terminal, live.clone());
         command.started = StartedRun {
@@ -404,7 +404,7 @@ impl App {
         // 测试中没有事件循环，命令留在队列中，由测试取出运行。
         let Some(proxy) = wake else {
             #[cfg(test)]
-            self.plugin_command_runs.background.push_back(
+            self.plugin_runtime.command_runs.background.push_back(
                 crate::app::plugins::background::TestBackgroundCommand {
                     entry,
                     command,

@@ -21,9 +21,9 @@ mod parts;
 mod plugins;
 mod required;
 pub use plugins::{
-    CommunityPluginRow, CommunityView, DETAIL_PAD_X, DETAIL_PAD_Y, PLUGIN_SETTING_INDENT,
-    PROVIDES_GAP, PluginInputsListed, PluginKeyLine, PluginKeysListed, PluginPageRow,
-    PluginRunsListed, PluginShownLine, PluginValueRow, ProvidesLine, ProvidesValue,
+    CommunityAction, CommunityPluginRow, CommunityView, DETAIL_PAD_X, DETAIL_PAD_Y,
+    PLUGIN_SETTING_INDENT, PROVIDES_GAP, PluginInputsListed, PluginKeyLine, PluginKeysListed,
+    PluginPageRow, PluginRunsListed, PluginShownLine, PluginValueRow, ProvidesLine, ProvidesValue,
     plugin_check_rect, plugin_detail_lines, plugin_header_menu_rect, plugin_row_menu_rect,
     plugin_search_rect, provides_layout, shown_lines,
 };
@@ -529,8 +529,8 @@ pub enum Setting {
     /// 没有安装插件时的说明。
     PluginsEmpty,
     /// 没有安装插件时的入门操作。
-    PluginStarter(PluginStarter),
-    /// 请求加载社区插件列表。
+    PluginStarter,
+    /// 请求加载插件列表。
     CommunityLoad,
     /// 刷新社区插件列表。
     CommunityRefresh,

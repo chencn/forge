@@ -67,7 +67,7 @@ fn plugin_project_menu_items_target_the_project_root() {
     assert_eq!(app.menu_label(command).title, "Publish");
 
     app.run_menu_command(command);
-    let run = &app.plugin_command_runs.background[0];
+    let run = &app.plugin_runtime.command_runs.background[0];
     assert_eq!(run.entry.config.args, [dir.to_string_lossy()]);
     delete_for_test(&dir).unwrap();
 }

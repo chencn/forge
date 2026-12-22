@@ -39,16 +39,21 @@ fn a_command_waiting_for_its_lookup_keeps_the_tab_it_started_on() {
     winc_backend::fs::write(dir.join("main.py"), "a").unwrap();
     winc_backend::fs::write(&other, "b").unwrap();
     let mut app = enable(&dir, ("acme.pinned", PINNED), &[]);
-    app.plugin_command_runs.requires.held = Some(Vec::new());
+    app.plugin_runtime.command_runs.requires.held = Some(Vec::new());
 
     // 查找期间切换到另一个标签，命令仍作用于开始查找时的文档。
     assert!(app.run_plugin_command(0));
     app.open_path(&other);
-    let held = app.plugin_command_runs.requires.held.replace(Vec::new());
+    let held = app
+        .plugin_runtime
+        .command_runs
+        .requires
+        .held
+        .replace(Vec::new());
     for done in held.unwrap() {
         assert!(app.receive_plugin_requires(done));
     }
-    let runs = &app.plugin_command_runs.background;
+    let runs = &app.plugin_runtime.command_runs.background;
     assert_eq!(runs.len(), 1);
     assert_eq!(runs[0].entry.config.command, "true 'main.py'");
 
@@ -57,11 +62,11 @@ fn a_command_waiting_for_its_lookup_keeps_the_tab_it_started_on() {
     assert!(app.run_plugin_command(0));
     let id = app.editor.active().unwrap().id;
     app.editor.close_everywhere(id);
-    let held = app.plugin_command_runs.requires.held.take();
+    let held = app.plugin_runtime.command_runs.requires.held.take();
     for done in held.unwrap() {
         assert!(app.receive_plugin_requires(done));
     }
-    assert_eq!(app.plugin_command_runs.background.len(), 1);
+    assert_eq!(app.plugin_runtime.command_runs.background.len(), 1);
     assert_eq!(app.notices.kind(), Some(NoticeKind::Warning));
     delete_for_test(&dir).unwrap();
 }

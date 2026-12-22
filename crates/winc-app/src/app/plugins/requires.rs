@@ -282,7 +282,7 @@ impl App {
         force_dialog: bool,
         overrides: &BTreeMap<String, ResolvedInput>,
     ) -> Result<(), bool> {
-        let runs = &mut self.plugin_command_runs.requires;
+        let runs = &mut self.plugin_runtime.command_runs.requires;
         if runs.passed.take_if(|id| *id == command.id).is_some() {
             return Ok(());
         }
@@ -325,7 +325,7 @@ impl App {
             return Ok(());
         };
         let root = (self.plugin_command_context_at(target).root()).map(Path::to_path_buf);
-        let runs = &mut self.plugin_command_runs.requires;
+        let runs = &mut self.plugin_runtime.command_runs.requires;
         runs.requests += 1;
         let request = runs.requests;
         runs.pending.push(Pending {
@@ -351,8 +351,8 @@ impl App {
                 Err(true)
             }
             #[cfg(test)]
-            None if self.plugin_command_runs.requires.held.is_some() => {
-                let held = self.plugin_command_runs.requires.held.as_mut();
+            None if self.plugin_runtime.command_runs.requires.held.is_some() => {
+                let held = self.plugin_runtime.command_runs.requires.held.as_mut();
                 held.into_iter().for_each(|held| held.push(work()));
                 Err(true)
             }
@@ -381,7 +381,7 @@ impl App {
                 return false;
             }
         };
-        let runs = &mut self.plugin_command_runs.requires;
+        let runs = &mut self.plugin_runtime.command_runs.requires;
         let Some(at) = runs.pending.iter().position(|item| item.request == request) else {
             return false;
         };
@@ -405,7 +405,13 @@ impl App {
             }
             (Some(need), Resume::Save(_)) => {
                 let key = (need.wanted.name().to_owned(), root);
-                if self.plugin_command_runs.requires.notified.insert(key) {
+                if self
+                    .plugin_runtime
+                    .command_runs
+                    .requires
+                    .notified
+                    .insert(key)
+                {
                     self.notify_blocked_command(&need, &command);
                 }
                 true
@@ -428,10 +434,10 @@ impl App {
                     self.request_redraw();
                     return true;
                 }
-                self.plugin_command_runs.requires.passed = Some(command.id.clone());
+                self.plugin_runtime.command_runs.requires.passed = Some(command.id.clone());
                 let started =
                     self.run_plugin_command_with_overrides(index, at, force_dialog, &overrides);
-                self.plugin_command_runs.requires.passed = None;
+                self.plugin_runtime.command_runs.requires.passed = None;
                 started
             }
             // 查找结束后开始的运行同样记为由保存该文档触发。
@@ -503,7 +509,13 @@ impl App {
             need.wanted.name().to_owned(),
             self.editor.root().map(Path::to_path_buf),
         );
-        if self.plugin_command_runs.requires.notified.insert(key) {
+        if self
+            .plugin_runtime
+            .command_runs
+            .requires
+            .notified
+            .insert(key)
+        {
             self.notify_missing_program(need);
         }
     }

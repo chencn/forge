@@ -96,10 +96,9 @@ pub struct SettingsState {
     pub(crate) plugin_tab_slide: Option<(crate::layout::PluginTab, super::animation::Clock)>,
     /// 插件页右侧详情子标签切换时的滑块过渡。
     pub(crate) plugin_subtab_slide: Option<(crate::layout::SettingsPart, super::animation::Clock)>,
-    /// 市场右侧详情的内联 README 解析缓存（按 `owner/repo` 索引，上限 16 条）。
-    pub(crate) community_readme_cache: std::collections::HashMap<String, CommunityInlineReadme>,
-    /// 市场右侧详情的「包含插件」解析缓存（按 `owner/repo` 索引，上限 12 条）。
-    pub(crate) community_overview_cache: std::collections::HashMap<String, CommunityInlineReadme>,
+    /// 插件说明和仓库说明按各自的固定来源缓存。
+    pub(in crate::app) community_readme_cache:
+        std::collections::HashMap<plugins::MarketDoc, CommunityInlineReadme>,
     /// 已安装插件右侧详情的本地 `OVERVIEW.md` / `README.md` 解析缓存（上限 16 条）。
     pub(crate) local_readme_cache:
         std::collections::HashMap<PathBuf, Option<Arc<winc_preview::markdown::Markdown>>>,
@@ -248,20 +247,6 @@ fn tool_setting(setting: Setting) -> Option<(Task, &'static str)> {
 pub(crate) const ZOOM_STEPS: [u16; 9] = [70, 80, 90, 100, 110, 125, 150, 175, 200];
 
 impl App {
-    /// 触发插件分栏详情区的短促淡入过渡（约 120ms），关闭动画时直接显示。
-    pub(in crate::app) fn start_plugin_detail_fade(&mut self) {
-        self.settings.plugin_detail_fade = self
-            .animations_on()
-            .then(|| super::animation::Clock::new(super::animation::DETAILS_FADE));
-    }
-
-    /// 触发插件详情区仅正文区域的短促淡入过渡（切子标签或异步文档加载完成时使用，不闪烁标题栏）。
-    pub(in crate::app) fn start_plugin_body_fade(&mut self) {
-        self.settings.plugin_body_fade = self
-            .animations_on()
-            .then(|| super::animation::Clock::new(super::animation::DETAILS_FADE));
-    }
-
     /// 插件设置页当前是否有旋转加载器、骨架脉冲、滑块或淡入过渡需要持续刷新帧。
     pub(in crate::app) fn plugin_settings_animating(&self) -> bool {
         if self.settings.plugin_detail_fade.is_some()
@@ -285,19 +270,8 @@ impl App {
         if self.community_loading() {
             return true;
         }
-        // 只在当前正显示的社区插件及其子标签处于 Loading 时刷新骨架动画，避免后台条目空转。
-        let crate::layout::CommunityView::Loaded(items) = &self.settings.listed.community else {
-            return false;
-        };
-        let Some(item) = items.get(self.settings.listed.selected_community) else {
-            return false;
-        };
-        let cache = match self.settings.listed.market_detail_tab {
-            crate::layout::MarketDetailTab::Readme => &self.settings.community_readme_cache,
-            crate::layout::MarketDetailTab::Contents => &self.settings.community_overview_cache,
-        };
         matches!(
-            cache.get(&item.full_name),
+            self.market_readme(self.settings.listed.selected_community),
             Some(CommunityInlineReadme::Loading)
         )
     }
@@ -331,12 +305,7 @@ impl App {
             Request::Output(title, text) => self.show_output_tab(&title, &text),
             Request::PluginLog(plugin, text) => self.show_plugin_log_text(&plugin, &text),
             Request::ReleaseNotes => self.open_release_notes(crate::release_notes::Scope::All),
-            Request::CommunityReadme(full_name, html_url) => {
-                self.open_community_readme_of(full_name, html_url);
-            }
-            Request::CommunityOverview(full_name, html_url) => {
-                self.open_community_overview_of(full_name, html_url);
-            }
+            Request::CommunityReadme(doc) => self.open_community_readme_of(doc),
             Request::Changelog(title, text) => self.show_changelog_tab(&title, text),
             Request::RunPluginCommand(id) => self.run_plugin_command_by_id(&id),
         }
@@ -592,21 +561,21 @@ impl App {
             return Some(part);
         }
         if self.plugins_enabled() && layout.body.contains(x, y) {
-            if let Some(part) = self.plugin_settings_part_at(&layout, x, y) {
-                return Some(part);
+            if let Some(split) = &layout.plugin_split
+                && split.selected.is_some()
+                && split.detail.contains(x, y)
+                && !split.detail_body().contains(x, y)
+            {
+                return crate::layout::hit(&split.detail_actions, x, y);
             }
-            for row in &layout.rows {
-                if let Setting::CommunityPlugin(index) = row.setting
-                    && row.row.contains(x, y)
-                {
-                    if crate::layout::plugin_menu_rect(row.control).contains(x, y) {
-                        return Some(SettingsPart::CommunityMenu(index));
-                    }
-                    if row.control.contains(x, y) {
-                        return Some(SettingsPart::Action(row.setting));
-                    }
-                    return None;
-                }
+            let part = self.plugin_settings_part_at(&layout, x, y);
+            if part.is_some()
+                || layout
+                    .plugin_split
+                    .as_ref()
+                    .is_some_and(|split| split.tab_bar.contains(x, y))
+            {
+                return part;
             }
         }
         let link = self

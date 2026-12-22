@@ -1,4 +1,4 @@
-//! 从 Git 安装的插件的更新检查与更新提示。
+//! 市场插件按索引版本检查更新，手动 Git 安装的插件按仓库提交检查。
 //!
 //! 检查用 `git ls-remote` 读取远端默认分支的提交号，与记录的提交号不同即有更新。有新提交的仓库
 //! 再不下载文件内容地浅克隆一次，读取远端的目录树和有更新的插件的清单对象号。对象号与上次读到的
@@ -7,11 +7,9 @@
 //! 检查时刻与结果保存在状态文件中，多个窗口和重新启动之间共用。
 
 use super::MAX_MANIFEST_BYTES;
-use std::cmp::Ordering;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use winc_config::{PluginSource, State, compare_versions};
-use winc_editor::format::Cancel;
+use winc_config::{PluginSource, PluginUpdate, State};
 use winc_editor::git::PluginTrees;
 
 use super::*;
@@ -70,6 +68,7 @@ type Inspect = Box<dyn Fn(&str, &[Manifest]) -> Inspected>;
 /// 一个需要检查的插件。
 struct Target {
     id: String,
+    version: String,
     source: PluginSource,
     /// 插件目录在已记录提交中的树对象号。
     tree: Option<String>,
@@ -87,29 +86,55 @@ type Results = Vec<(String, Result<String, String>)>;
 struct Remotes {
     /// 各插件标识及其远端提交号或失败原因。
     results: Results,
+    /// 仅当安装来源未被其他窗口更改时才写回状态和位置。
+    registry: BTreeMap<String, (PluginSource, PluginSource)>,
     /// 远端提交变化而插件目录没有变化的插件标识，以及检查时记录的提交号。
     unchanged: Vec<(String, String)>,
     /// 插件标识、远端提交号与该提交中插件清单的查看结果。
     versions: Vec<(String, String, Read)>,
 }
 
-/// 正在后台进行的一次检查，丢弃时终止仍在运行的 `git`。
-#[derive(Debug)]
-struct CheckJob {
-    id: u64,
-    cancel: Cancel,
-}
-
-impl Drop for CheckJob {
-    fn drop(&mut self) {
-        self.cancel.cancel();
+impl Remotes {
+    fn read_registry(&mut self, targets: Vec<Target>, index: &registry::Index) {
+        for Target {
+            id,
+            version,
+            source,
+            ..
+        } in targets
+        {
+            let entry = index
+                .entry(&id)
+                .filter(|entry| entry.matches_source(&source));
+            let mut next = source.clone();
+            if let Some(record) = next.registry.as_mut() {
+                record.status = index.installed_status(&id, &source.commit);
+            }
+            if let Some(entry) = entry {
+                entry.sync_location(&version, &mut next);
+            }
+            let remote =
+                if let Some(entry) = entry.filter(|entry| entry.newer_than(&version, &source)) {
+                    self.versions.push((
+                        id.clone(),
+                        entry.commit.clone(),
+                        (Some(entry.digest.clone()), Some(entry.version.clone())),
+                    ));
+                    entry.commit.clone()
+                } else {
+                    // 下架或版本回退时清除旧更新提示，不再查询上游 HEAD。
+                    source.commit.clone()
+                };
+            self.registry.insert(id.clone(), (source, next));
+            self.results.push((id, Ok(remote)));
+        }
     }
 }
 
 /// 「全部更新」或依次安装中当前一步所处的阶段。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Step {
-    /// 正在克隆仓库并校验新版本，此时记录的是仓库地址。
+    /// 正在下载并校验新版本。
     Cloning,
     /// 插件已准备好，将要显示替换确认或开始替换。
     Ready,
@@ -124,12 +149,12 @@ enum Step {
 pub(super) struct PluginUpdateState {
     due: Option<Instant>,
     started: u64,
-    running: Option<CheckJob>,
-    /// 「全部更新」中尚未克隆的仓库地址及其中要更新的插件。
-    queue: std::collections::VecDeque<(String, Vec<git::PluginGitUpdate>)>,
+    running: Option<PluginJob>,
+    /// 按来源分组的待更新插件。
+    queue: std::collections::VecDeque<Vec<git::PluginGitUpdate>>,
     /// 已准备好、等待依次确认或安装的插件。
     pending: std::collections::VecDeque<InstallPlugin>,
-    /// 当前一步：克隆时为仓库地址，其余阶段为插件标识。
+    /// 当前步骤和插件标识，批量下载时使用组内第一个插件的标识。
     current: Option<(String, Step)>,
     #[cfg(test)]
     remote: Option<RemoteHead>,
@@ -161,6 +186,7 @@ pub struct PluginUpdateReport {
     checked: u64,
     /// 读到的远端提交号、未变化的插件与新版本。
     remotes: Remotes,
+    market: Option<CommunityOutcome>,
 }
 
 fn epoch_seconds(time: SystemTime) -> u64 {
@@ -285,6 +311,7 @@ fn read_remotes(
             tree,
             inspected,
             cached,
+            ..
         } = target;
         if cancel.is_cancelled() {
             break;
@@ -409,7 +436,8 @@ impl App {
             .iter()
             .filter(|plugin| !plugin.development && plugin.owns_values())
             .filter_map(|plugin| {
-                let id = &plugin.manifest.as_ref().ok()?.id;
+                let manifest = plugin.manifest.as_ref().ok()?;
+                let id = &manifest.id;
                 let source = self.state.plugin_source(id)?;
                 let tree = self.state.plugin_source_tree(id).map(str::to_owned);
                 let update = self.state.plugin_update(id);
@@ -417,6 +445,7 @@ impl App {
                 let cached = update
                     .and_then(|update| Some((update.manifest.clone()?, update.version.clone())));
                 Some(Target {
+                    version: manifest.version.clone(),
                     id: id.clone(),
                     source: source.clone(),
                     tree,
@@ -444,7 +473,11 @@ impl App {
         if !check_due(self.state.plugin_updates_checked(), now, interval) {
             return;
         }
-        let targets = self.plugin_update_targets();
+        let mut targets = self.plugin_update_targets();
+        // 列表请求结束后将用同一份索引检查版本，手动安装的 Git 插件照常检查。
+        if self.community_loading() {
+            targets.retain(|target| target.source.registry.is_none());
+        }
         let Some(dir) = self.plugins_root().filter(|_| !targets.is_empty()) else {
             return;
         };
@@ -453,16 +486,11 @@ impl App {
             return;
         }
         let current = self.state.clone();
-        let cancel = Cancel::default();
         let Some(plugins) = &mut self.plugins else {
             return;
         };
-        plugins.updates.started += 1;
-        let job = plugins.updates.started;
-        plugins.updates.running = Some(CheckJob {
-            id: job,
-            cancel: cancel.clone(),
-        });
+        let updates = &mut plugins.updates;
+        let (job, cancel) = PluginJob::start(&mut updates.started, &mut updates.running);
         #[cfg(test)]
         let (fake, fake_trees, fake_version) = (
             plugins.updates.remote.clone(),
@@ -485,49 +513,61 @@ impl App {
                 });
                 claimed
             });
+            let mut market = None;
             let remotes = if claimed {
-                let (read, inspect): (ReadHead, Inspect) = match fake {
-                    Some(fake) => (
-                        Box::new(move |url| fake(url)),
-                        Box::new(move |url, manifests| {
-                            let trees = fake_trees.as_ref().and_then(|trees| trees(url).ok());
-                            let versions = (manifests.iter())
-                                .map(|manifest| {
-                                    let read = fake_version.as_ref()?;
-                                    if !version_wanted(manifest, trees.as_ref()) {
-                                        return None;
-                                    }
-                                    let version = read(url, &manifest.path);
-                                    Some((Some(fake_blob(&manifest.path, &version)), version))
-                                })
-                                .collect();
-                            (trees, versions)
-                        }),
-                    ),
-                    None => match tool.resolve(&shell, program.as_deref()) {
-                        Ok(git) => {
-                            let (head, head_dir, head_cancel) =
-                                (git.clone(), dir.clone(), cancel.clone());
-                            let cancel = cancel.clone();
-                            (
-                                Box::new(move |url| {
-                                    head.plugin_remote_head(&head_dir, url, &head_cancel)
-                                }),
-                                Box::new(move |url, manifests| {
-                                    inspect_remote(&git, &dir, url, manifests, &cancel)
-                                }),
-                            )
-                        }
-                        Err(error) => {
-                            let reason = unusable(&error);
-                            (
-                                Box::new(move |_| Err(reason.clone())),
-                                Box::new(|_, manifests| (None, vec![None; manifests.len()])),
-                            )
-                        }
-                    },
+                let total = targets.len();
+                targets.retain(|target| target.source.registry.is_none());
+                let check_registry = targets.len() != total;
+                let out = if targets.is_empty() {
+                    Remotes::default()
+                } else {
+                    let (read, inspect): (ReadHead, Inspect) = match fake {
+                        Some(fake) => (
+                            Box::new(move |url| fake(url)),
+                            Box::new(move |url, manifests| {
+                                let trees = fake_trees.as_ref().and_then(|trees| trees(url).ok());
+                                let versions = (manifests.iter())
+                                    .map(|manifest| {
+                                        let read = fake_version.as_ref()?;
+                                        if !version_wanted(manifest, trees.as_ref()) {
+                                            return None;
+                                        }
+                                        let version = read(url, &manifest.path);
+                                        Some((Some(fake_blob(&manifest.path, &version)), version))
+                                    })
+                                    .collect();
+                                (trees, versions)
+                            }),
+                        ),
+                        None => match tool.resolve(&shell, program.as_deref()) {
+                            Ok(git) => {
+                                let (head, head_dir, head_cancel) =
+                                    (git.clone(), dir.clone(), cancel.clone());
+                                let cancel = cancel.clone();
+                                (
+                                    Box::new(move |url| {
+                                        head.plugin_remote_head(&head_dir, url, &head_cancel)
+                                    }),
+                                    Box::new(move |url, manifests| {
+                                        inspect_remote(&git, &dir, url, manifests, &cancel)
+                                    }),
+                                )
+                            }
+                            Err(error) => {
+                                let reason = unusable(&error);
+                                (
+                                    Box::new(move |_| Err(reason.clone())),
+                                    Box::new(|_, manifests| (None, vec![None; manifests.len()])),
+                                )
+                            }
+                        },
+                    };
+                    read_remotes(targets, &cancel, read, inspect)
                 };
-                read_remotes(targets, &cancel, read, inspect)
+                if check_registry && !cancel.is_cancelled() {
+                    market = Some(registry::fetch());
+                }
+                out
             } else {
                 Remotes::default()
             };
@@ -535,6 +575,7 @@ impl App {
                 job,
                 claimed,
                 checked: now,
+                market,
                 remotes,
             }
         };
@@ -562,34 +603,101 @@ impl App {
             self.reload_state();
             return;
         }
-        let fresh = report.remotes.results.iter().any(|(id, result)| {
+        let mut remotes = report.remotes;
+        match report.market {
+            Some(Ok(index)) => {
+                self.sync_registry(index);
+            }
+            Some(Err(error)) => {
+                for target in self
+                    .plugin_update_targets()
+                    .into_iter()
+                    .filter(|t| t.source.registry.is_some())
+                {
+                    remotes.results.push((target.id, Err(error.message())));
+                }
+            }
+            None => {}
+        }
+        if !remotes.results.is_empty() {
+            self.apply_plugin_updates(Some(report.checked), remotes);
+        }
+    }
+
+    /// 同步状态与更新提示，返回是否已刷新插件视图。
+    pub(super) fn registry_list_loaded(&mut self, entries: &registry::Index) -> bool {
+        let mut targets = self.plugin_update_targets();
+        let total = targets.len();
+        targets.retain(|target| target.source.registry.is_some());
+        if targets.is_empty() {
+            return false;
+        }
+        let checked = (self.plugin_updates_on() && total == targets.len())
+            .then(|| epoch_seconds(SystemTime::now()));
+        let mut remotes = Remotes::default();
+        remotes.read_registry(targets, entries);
+        self.apply_plugin_updates(checked, remotes);
+        true
+    }
+
+    fn apply_plugin_updates(&mut self, checked: Option<u64>, remotes: Remotes) {
+        let fresh = remotes.results.iter().any(|(id, result)| {
             let Ok(remote) = result else {
                 return false;
             };
             let installed = self.state.plugin_source(id).map(|source| &source.commit);
             let known = self.state.plugin_update(id).and_then(|u| u.remote.as_ref());
-            let same = (report.remotes.unchanged.iter()).any(|(unchanged, _)| unchanged == id);
+            let same = (remotes.unchanged.iter()).any(|(unchanged, _)| unchanged == id);
             installed.is_some_and(|commit| commit != remote) && known != Some(remote) && !same
         });
-        let PluginUpdateReport {
-            checked,
-            remotes:
-                Remotes {
-                    results,
-                    unchanged,
-                    versions,
-                },
-            ..
-        } = report;
+        let Remotes {
+            results,
+            unchanged,
+            versions,
+            registry,
+        } = remotes;
+        let warnings = registry
+            .iter()
+            .filter_map(|(id, (prior, next))| {
+                if self.state.plugin_source(id) != Some(prior)
+                    || prior.registry_status() == next.registry_status()
+                {
+                    return None;
+                }
+                registry::notice(next.registry_status()?).map(|message| format!("{id} · {message}"))
+            })
+            .collect::<Vec<_>>();
+        let updates_on = self.plugin_updates_on();
         self.update_state(move |state| {
-            if state
-                .plugin_updates_checked()
-                .is_none_or(|old| old < checked)
+            if let Some(checked) = checked
+                && state
+                    .plugin_updates_checked()
+                    .is_none_or(|old| old < checked)
             {
                 state.claim_plugin_update_check(checked, 0);
             }
             for (id, result) in &results {
-                state.record_plugin_update(id, result.as_deref().map_err(String::as_str));
+                if let Some((prior, next)) = registry.get(id) {
+                    if state.plugin_source(id) != Some(prior) {
+                        continue;
+                    }
+                    if prior != next {
+                        state.record_plugin_source(id, next.clone());
+                    }
+                } else if state
+                    .plugin_source(id)
+                    .is_some_and(|source| source.registry.is_some())
+                    && result.is_ok()
+                {
+                    // 手动 Git 检查期间已切换到市场来源。
+                    continue;
+                }
+                if updates_on {
+                    state.record_plugin_update(id, result.as_deref().map_err(String::as_str));
+                }
+            }
+            if !updates_on {
+                return;
             }
             for (id, from) in &unchanged {
                 let remote = results.iter().find(|(known, _)| known == id);
@@ -598,13 +706,21 @@ impl App {
                 }
             }
             for (id, remote, (manifest, version)) in &versions {
+                let Some(source) = state.plugin_source(id) else {
+                    continue;
+                };
+                if source.registry.is_some() != registry.contains_key(id) {
+                    continue;
+                }
                 let (manifest, version) = (manifest.as_deref(), version.as_deref());
                 state.set_plugin_update_manifest(id, remote, manifest, version);
             }
         });
         self.refresh_plugins();
         let count = self.settings.listed.plugin_update_count();
-        if fresh && count > 0 {
+        if !warnings.is_empty() {
+            self.notify(NoticeKind::Warning, warnings.join("\n"));
+        } else if fresh && count > 0 {
             self.notify_with(
                 NoticeKind::Info,
                 t!("settings-plugin-updates-available", count = count),
@@ -613,8 +729,11 @@ impl App {
         }
     }
 
-    /// 返回插件是否有可用更新，以及最近一次检查失败的原因。
-    pub(super) fn plugin_update_hint(&self, plugin: &InstalledPlugin) -> (bool, Option<String>) {
+    /// 返回插件是否有可用更新，以及最近一次检查结果。
+    pub(super) fn plugin_update_hint(
+        &self,
+        plugin: &InstalledPlugin,
+    ) -> (bool, Option<&PluginUpdate>) {
         if !self.plugin_updates_on() || plugin.development || !plugin.owns_values() {
             return (false, None);
         }
@@ -630,21 +749,7 @@ impl App {
             .remote
             .as_ref()
             .is_some_and(|remote| *remote != source.commit);
-        (available, update.error.clone())
-    }
-
-    /// 返回插件可用更新的新版本：已读到远端最新提交中清单的版本且高于已安装的版本时才有。
-    pub(super) fn plugin_update_version<'a>(&'a self, plugin: &InstalledPlugin) -> Option<&'a str> {
-        if !self.plugin_update_hint(plugin).0 {
-            return None;
-        }
-        let manifest = plugin.manifest.as_ref().ok()?;
-        let update = self.state.plugin_update(&manifest.id)?;
-        if update.inspected != update.remote {
-            return None;
-        }
-        let version = update.version.as_deref()?;
-        (compare_versions(version, &manifest.version) == Ordering::Greater).then_some(version)
+        (available, Some(update))
     }
 
     /// 返回插件列表行 `row` 中「更新」按钮的矩形，第 `index` 个插件没有可用更新时为 `None`。
@@ -693,10 +798,7 @@ impl App {
     pub(in crate::app) fn plugin_update_menu_label(&self, title: &str) -> MenuLabel {
         let available = match self.overlays.context_menu.as_ref().map(|menu| &menu.target) {
             Some(MenuTarget::Plugin(path)) => self
-                .plugins
-                .as_ref()
-                .and_then(|plugins| plugins.catalog.as_ref())
-                .and_then(|catalog| catalog.plugins.iter().find(|p| p.folder == *path))
+                .plugin_in(path)
                 .is_some_and(|plugin| self.plugin_update_hint(plugin).0),
             _ => false,
         };

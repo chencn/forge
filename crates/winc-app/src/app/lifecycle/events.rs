@@ -908,10 +908,14 @@ impl App {
             UserEvent::PluginReplace(prepared) => self.install_plugin(*prepared),
             UserEvent::PluginRemove(folder) => self.remove_plugin(folder),
             UserEvent::PluginOperation(result) => self.plugin_operation(*result),
+            UserEvent::PluginRegistryLoaded(id, outcome) => {
+                self.plugin_registry_loaded(id, *outcome)
+            }
             UserEvent::PluginGitFinished(id, outcome) => self.plugin_git_finished(id, *outcome),
             UserEvent::PluginUpdatesChecked(report) => self.plugin_updates_checked(*report),
             UserEvent::PluginUpdateNext => self.next_plugin_update(),
             UserEvent::PluginDoc(event) => self.plugin_doc_event(*event),
+            UserEvent::InstallDeprecated(id, commit) => self.install_deprecated(&id, &commit),
             UserEvent::CommunityPluginsAllowed => self.allow_community_plugins(),
             UserEvent::CommunityPluginsLoaded(id, outcome) => {
                 self.community_plugins_loaded(id, *outcome);

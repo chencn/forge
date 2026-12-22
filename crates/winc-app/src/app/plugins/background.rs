@@ -389,7 +389,7 @@ fn replace_text(
 
 impl App {
     pub(in crate::app) fn finish_background_plugin_command(&mut self, done: PluginCommandFinished) {
-        let running = self.plugin_command_runs.running.finish(done.run);
+        let running = self.plugin_runtime.command_runs.running.finish(done.run);
         let (text, dropped) = match running.and_then(|running| running.live.take(true)) {
             Some((rest, dropped)) => (format!("{rest}\n{}", done.end), dropped),
             None => (done.end, false),

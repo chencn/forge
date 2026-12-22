@@ -19,20 +19,18 @@ const INSTALLED_ITEM_H: f32 = 56.0;
 pub const DETAIL_PAD_X: f32 = 20.0;
 /// 插件详情区上下的内边距（逻辑像素）。
 pub const DETAIL_PAD_Y: f32 = 18.0;
-/// 右侧详情区合并工具栏（左侧原生分段标签 + 右侧主操作与菜单）距离详情顶部的偏移。
+/// 标题、元信息和间距之后的子标签起点。
 const DETAIL_TOOLBAR_TOP: f32 = DETAIL_PAD_Y + 24.0 + 4.0 + 18.0 + 10.0;
-/// 右侧详情区原生分段子标签底槽高度（与顶部 `segment_track` 及按钮高度对齐）。
-const DETAIL_SUBTAB_TRACK_H: f32 = SETTINGS_CONTROL_H;
 /// 子标签底槽内边距。
 const DETAIL_SUBTAB_INSET: f32 = 2.0;
 
 /// 市场右侧详情区的内联子标签。
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum MarketDetailTab {
-    /// 仓库内联 `README.md`。
+    /// 当前插件的多语言说明。
     #[default]
     Readme,
-    /// 仓库包含插件介绍（`OVERVIEW.md` / 插件清单，点击后按需加载）。
+    /// 所在仓库的说明。
     Contents,
 }
 
@@ -82,7 +80,7 @@ pub const PLUGIN_TABS: [PluginTab; 3] = [
 ];
 
 /// 插件页分栏视图的几何与可点击操作集合。
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct PluginSplit {
     /// 当前显示的标签。
     pub tab: PluginTab,
@@ -100,12 +98,12 @@ pub struct PluginSplit {
     pub detail: Rect,
     /// 左侧列表当前选中的条目序号（社区序号或已安装序号）。
     pub selected: Option<usize>,
+    /// 在标题行放置操作按钮时，为其预留空间后的标题矩形。
+    pub title_line: Rect,
     /// 右侧详情操作栏与子标签中各按钮的矩形与对应部件（绘制与命中共用）。
     pub detail_actions: Vec<(Rect, SettingsPart)>,
     /// 右侧详情区原生分段子标签（`segment_track`）的底槽矩形；无子标签时宽高为 0。
     pub sub_tab_track: Rect,
-    /// 右侧详情区内的原生分段子标签（市场：详情/包含插件；已安装：概览/设置/快捷键/运行记录）。
-    pub sub_tabs: Vec<(Rect, SettingsPart)>,
     /// 「已安装」右侧详情区实际生效的子标签（当所选插件不含某子标签时回退到 `Overview`）。
     pub installed_tab: InstalledDetailTab,
     /// 右侧内联设置/快捷键/运行记录的分组底色区域。
@@ -121,33 +119,107 @@ pub struct PluginSplit {
 }
 
 impl PluginSplit {
-    /// 构造非分栏或空状态时的占位分栏布局（左侧列表为空，详情区按 `detail` 决定）。
-    fn empty(
-        tab: PluginTab,
-        tab_bar: Rect,
-        tab_track: Rect,
-        tabs: [(PluginTab, Rect); 3],
-        content: Rect,
-        detail: Rect,
-    ) -> Self {
-        Self {
-            tab,
-            tab_bar,
-            tab_track,
-            tabs,
-            content,
-            list: Rect::default(),
-            detail,
-            selected: None,
-            detail_actions: Vec::new(),
-            sub_tab_track: Rect::default(),
-            sub_tabs: Vec::new(),
-            installed_tab: InstalledDetailTab::Overview,
-            detail_groups: Vec::new(),
-            detail_headings: Vec::new(),
-            detail_separators: Vec::new(),
-            detail_rows: Vec::new(),
-            detail_content_h: 0.0,
+    fn select(&mut self, visible: &[usize], preferred: usize) -> usize {
+        let area = self.content;
+        let width = (area.w * 0.41).min(300.0).round();
+        self.list = Rect::new(area.x, area.y, width, area.h);
+        self.detail = Rect::new(
+            self.list.right() + 1.0,
+            area.y,
+            (area.w - width - 1.0).max(0.0),
+            area.h,
+        );
+        let selected = if visible.contains(&preferred) {
+            preferred
+        } else {
+            visible[0]
+        };
+        self.selected = Some(selected);
+        selected
+    }
+
+    /// 返回详情区指定操作按钮的矩形范围。
+    pub fn action_rect(&self, target: SettingsPart) -> Option<Rect> {
+        self.detail_actions
+            .iter()
+            .find(|(_, part)| *part == target)
+            .map(|&(rect, _)| rect)
+    }
+
+    /// 固定工具栏下的可滚动区域，布局、绘制和命中共用。
+    pub fn detail_body(&self) -> Rect {
+        let top = if self.sub_tab_track.h > 0.0 {
+            self.sub_tab_track.bottom() + 11.0
+        } else {
+            self.detail.y + DETAIL_PAD_Y + 53.0
+        };
+        Rect::new(
+            self.detail.x,
+            top,
+            self.detail.w,
+            (self.detail.bottom() - top).max(0.0),
+        )
+    }
+
+    /// 放不下整行时将操作按钮移至标题右侧，子标签独占下一行。
+    fn toolbar(
+        &mut self,
+        tabs: &[(&str, SettingsPart)],
+        primary: Option<(&str, SettingsPart)>,
+        menu: SettingsPart,
+        measure: &mut dyn FnMut(&str, SettingsText) -> f32,
+    ) {
+        let x = self.detail.x + DETAIL_PAD_X;
+        let room = (self.detail.w - 2.0 * DETAIL_PAD_X).max(0.0);
+        let h = SETTINGS_CONTROL_H;
+        let button_w = primary.map_or(0.0, |(label, _)| {
+            (measure(label, SettingsText::Label).ceil() + 24.0)
+                .max(68.0)
+                .min((room - h - 6.0).max(0.0))
+        });
+        let actions_w = h + if primary.is_some() {
+            button_w + 6.0
+        } else {
+            0.0
+        };
+        let tab_y = self.detail.y + DETAIL_TOOLBAR_TOP;
+        let title_y = self.detail.y + DETAIL_PAD_Y;
+        self.title_line = Rect::new(x, title_y, room, 24.0);
+        let mut actions_in_title = true;
+        if tabs.len() > 1 {
+            let inset = DETAIL_SUBTAB_INSET;
+            let widths: Vec<_> = tabs
+                .iter()
+                .map(|(label, _)| {
+                    (measure(label, SettingsText::Description).ceil() + 18.0).max(50.0)
+                })
+                .collect();
+            let total: f32 = widths.iter().sum();
+            let gaps = inset * 2.0 + SEGMENT_SPACING * (tabs.len() - 1) as f32;
+            let width = (total + gaps).min(room);
+            actions_in_title = width + 8.0 + actions_w > room;
+            self.sub_tab_track = Rect::new(x, tab_y, width, h);
+            let scale = (width - gaps).max(0.0) / total;
+            let mut left = x + inset;
+            for (&(_, part), w) in tabs.iter().zip(widths) {
+                let rect = Rect::new(left, tab_y + inset, w * scale, h - 2.0 * inset);
+                self.detail_actions.push((rect, part));
+                left = rect.right() + SEGMENT_SPACING;
+            }
+        }
+        let action_y = if actions_in_title {
+            self.title_line.w = (room - actions_w - 8.0).max(0.0);
+            title_y
+        } else {
+            tab_y
+        };
+        let menu_rect = Rect::new(x + room - h, action_y, h, h);
+        self.detail_actions.push((menu_rect, menu));
+        if let Some((_, part)) = primary {
+            self.detail_actions.push((
+                Rect::new(menu_rect.x - 6.0 - button_w, action_y, button_w, h),
+                part,
+            ));
         }
     }
 }
@@ -155,7 +227,7 @@ impl PluginSplit {
 /// 插件页分栏布局计算结果。
 pub struct SplitResult {
     pub split: PluginSplit,
-    /// 是否已完整布好分栏正文（`false` 表示下方继续走常规设置卡片流，例如「设置」页或空「已安装」页）。
+    /// 是否已完整布好分栏正文（`false` 表示下方继续走常规设置卡片流，例如「设置」页）。
     pub handles_body: bool,
     pub rows: Vec<SettingRow>,
     pub content_h: f32,
@@ -178,7 +250,6 @@ impl PluginTab {
 }
 
 /// 计算插件列表页的顶部标签栏与左右分栏几何。
-#[allow(clippy::too_many_arguments)]
 pub fn compute_plugin_split(
     body: Rect,
     listed: &Listed,
@@ -242,15 +313,18 @@ pub fn compute_plugin_split(
     let drawn = super::super::super::drawn_scroll(scroll);
     let drawn_detail = super::super::super::drawn_scroll(detail_scroll);
 
+    let split = PluginSplit {
+        tab,
+        tab_bar,
+        tab_track,
+        tabs,
+        content,
+        ..Default::default()
+    };
     match tab {
-        PluginTab::Marketplace => layout_marketplace(
-            tab_bar, tab_track, tabs, content, listed, drawn, rows, measure,
-        ),
+        PluginTab::Marketplace => layout_marketplace(split, listed, drawn, rows, measure),
         PluginTab::Installed => layout_installed(
-            tab_bar,
-            tab_track,
-            tabs,
-            content,
+            split,
             listed,
             drawn,
             drawn_detail,
@@ -260,7 +334,7 @@ pub fn compute_plugin_split(
             measure,
         ),
         PluginTab::Settings => SplitResult {
-            split: PluginSplit::empty(tab, tab_bar, tab_track, tabs, content, Rect::default()),
+            split,
             handles_body: false,
             rows,
             content_h: PLUGIN_TAB_BAR_H,
@@ -268,39 +342,8 @@ pub fn compute_plugin_split(
     }
 }
 
-/// 在右侧详情区 `(x, y)` 处布排一组原生分段子标签，返回底槽矩形并将各子标签写入 `sub_tabs`
-/// 与 `detail_actions`。
-fn layout_sub_tabs(
-    (x, y): (f32, f32),
-    items: &[(&str, SettingsPart)],
-    (pad, min_w): (f32, f32),
-    sub_tabs: &mut Vec<(Rect, SettingsPart)>,
-    detail_actions: &mut Vec<(Rect, SettingsPart)>,
-    measure: &mut dyn FnMut(&str, SettingsText) -> f32,
-) -> Rect {
-    let mut sx = x + DETAIL_SUBTAB_INSET;
-    let pill_h = DETAIL_SUBTAB_TRACK_H - DETAIL_SUBTAB_INSET * 2.0;
-    for &(label_text, part) in items {
-        let w = (measure(label_text, SettingsText::Description).ceil() + pad).max(min_w);
-        let rect = Rect::new(sx, y + DETAIL_SUBTAB_INSET, w, pill_h);
-        sub_tabs.push((rect, part));
-        detail_actions.push((rect, part));
-        sx = rect.right() + SEGMENT_SPACING;
-    }
-    Rect::new(
-        x,
-        y,
-        (sx - SEGMENT_SPACING - x) + DETAIL_SUBTAB_INSET,
-        DETAIL_SUBTAB_TRACK_H,
-    )
-}
-
-#[allow(clippy::too_many_arguments)]
 fn layout_marketplace(
-    tab_bar: Rect,
-    tab_track: Rect,
-    tabs: [(PluginTab, Rect); 3],
-    content: Rect,
+    mut split: PluginSplit,
     listed: &Listed,
     drawn: f32,
     mut rows: Vec<SettingRow>,
@@ -320,61 +363,27 @@ fn layout_marketplace(
     if let CommunityView::Loaded(items) = &listed.community
         && !visible.is_empty()
     {
-        let list_w = (content.w * 0.41).clamp(220.0, 300.0).round();
-        let list = Rect::new(content.x, content.y, list_w, content.h);
-        let detail = Rect::new(
-            list.right() + 1.0,
-            content.y,
-            (content.w - list_w - 1.0).max(0.0),
-            content.h,
-        );
-        let selected = if visible.contains(&listed.selected_community) {
-            listed.selected_community
-        } else {
-            visible[0]
-        };
-
-        let mut detail_actions = Vec::new();
-        let mut sub_tab_track = Rect::default();
-        let mut sub_tabs = Vec::new();
-        let primary = if let Some(item) = items.get(selected) {
-            let repo_label = format!("{} ↗", item.full_name);
-            let repo_w = measure(&repo_label, SettingsText::Description)
+        let selected = split.select(&visible, listed.selected_community);
+        let list = split.list;
+        let detail = split.detail;
+        let action = SettingsPart::Action(Setting::CommunityPlugin(selected));
+        if let Some(item) = items.get(selected) {
+            let room = (detail.w - DETAIL_PAD_X * 2.0).max(0.0);
+            let version_w =
+                measure(&format!("  ·  {}", item.version), SettingsText::Description).ceil();
+            let repo_w = measure(&format!("{} ↗", item.full_name), SettingsText::Description)
                 .ceil()
-                .min((detail.w - DETAIL_PAD_X * 2.0).max(0.0));
+                .min(room - version_w.min(room * 0.45));
             let repo_rect = Rect::new(
                 detail.x + DETAIL_PAD_X,
                 detail.y + DETAIL_PAD_Y + 28.0,
                 repo_w,
                 18.0,
             );
-            detail_actions.push((repo_rect, SettingsPart::CommunityUrl(selected)));
-
-            let label = match (item.installed, item.update) {
-                (None, _) => t!("settings-plugin-community-install"),
-                (Some(_), true) => t!("settings-plugin-update"),
-                (Some(_), false) => t!("common-open"),
-            };
-            let btn_w = (measure(label, SettingsText::Label).ceil() + 24.0).max(68.0);
-            let ty = detail.y + DETAIL_TOOLBAR_TOP;
-            let right = detail.right() - DETAIL_PAD_X;
-
-            // 合并为单行工具栏：右侧「主操作 + ⋯」，左侧原生分段标签「详情 | 包含插件」。
-            let menu = Rect::new(
-                right - SETTINGS_CONTROL_H,
-                ty,
-                SETTINGS_CONTROL_H,
-                SETTINGS_CONTROL_H,
-            );
-            let primary = Rect::new(menu.x - 6.0 - btn_w, ty, btn_w, SETTINGS_CONTROL_H);
-            detail_actions.push((
-                primary,
-                SettingsPart::Action(Setting::CommunityPlugin(selected)),
-            ));
-            detail_actions.push((menu, SettingsPart::CommunityMenu(selected)));
-
-            sub_tab_track = layout_sub_tabs(
-                (detail.x + DETAIL_PAD_X, ty),
+            split
+                .detail_actions
+                .push((repo_rect, SettingsPart::CommunityUrl(selected)));
+            split.toolbar(
                 &[
                     (
                         t!("settings-plugin-detail-readme"),
@@ -385,16 +394,12 @@ fn layout_marketplace(
                         SettingsPart::MarketDetailTab(MarketDetailTab::Contents),
                     ),
                 ],
-                (20.0, 56.0),
-                &mut sub_tabs,
-                &mut detail_actions,
+                Some((item.action.label(), action)),
+                SettingsPart::CommunityMenu(selected),
                 measure,
             );
-            primary
-        } else {
-            Rect::default()
-        };
-
+        }
+        let primary = split.action_rect(action).unwrap_or_default();
         let item_w = (list.w - LIST_PAD_L - LIST_PAD_R).max(0.0);
         for (i, &index) in visible.iter().enumerate() {
             let y = list.y + LIST_PAD_Y - drawn + i as f32 * (COMMUNITY_ITEM_H + LIST_GAP);
@@ -415,103 +420,81 @@ fn layout_marketplace(
             + visible.len() as f32 * COMMUNITY_ITEM_H
             + visible.len().saturating_sub(1) as f32 * LIST_GAP;
         return SplitResult {
-            split: PluginSplit {
-                tab: PluginTab::Marketplace,
-                tab_bar,
-                tab_track,
-                tabs,
-                content,
-                list,
-                detail,
-                selected: Some(selected),
-                detail_actions,
-                sub_tab_track,
-                sub_tabs,
-                installed_tab: InstalledDetailTab::Overview,
-                detail_groups: Vec::new(),
-                detail_headings: Vec::new(),
-                detail_separators: Vec::new(),
-                detail_rows: Vec::new(),
-                detail_content_h: 0.0,
-            },
+            split,
             handles_body: true,
             rows,
             content_h: PLUGIN_TAB_BAR_H + list_h,
         };
     }
 
-    // 未加载 / 加载中 / 错误 / 搜索无结果：在 content 中居中呈现状态与操作按钮。
-    let cx = content.x + content.w / 2.0;
-    let cy = (content.y + (content.h * 0.38).max(72.0)).round();
-    match &listed.community {
-        CommunityView::NotLoaded => {
-            let label = Setting::CommunityLoad.label();
-            let w = (measure(label, SettingsText::Label).ceil() + 28.0).clamp(120.0, 220.0);
-            let control = Rect::new((cx - w / 2.0).round(), cy, w, SETTINGS_CONTROL_H);
-            let row = Rect::new(
-                content.x + SETTINGS_PAD,
-                cy - 32.0,
-                (content.w - SETTINGS_PAD * 2.0).max(0.0),
-                64.0,
-            );
-            rows.push(SettingRow {
-                setting: Setting::CommunityLoad,
-                row,
-                control,
-            });
-        }
-        CommunityView::Loading | CommunityView::Loaded(_) => {
-            let row = Rect::new(
-                content.x + SETTINGS_PAD,
-                cy - 16.0,
-                (content.w - SETTINGS_PAD * 2.0).max(0.0),
-                32.0,
-            );
-            rows.push(SettingRow {
-                setting: Setting::CommunityStatus,
-                row,
-                control: row,
-            });
-        }
-        CommunityView::Error(_) => {
-            let label = t!("settings-plugin-community-retry");
-            let w = (measure(label, SettingsText::Label).ceil() + 28.0).clamp(88.0, 160.0);
-            let control = Rect::new((cx - w / 2.0).round(), cy + 32.0, w, SETTINGS_CONTROL_H);
-            let row = Rect::new(
-                content.x + SETTINGS_PAD,
-                cy - 24.0,
-                (content.w - SETTINGS_PAD * 2.0).max(0.0),
-                86.0,
-            );
-            rows.push(SettingRow {
-                setting: Setting::CommunityRetry,
-                row,
-                control,
-            });
-        }
-    }
+    layout_empty(split, listed, rows, measure)
+}
 
+/// 按标签栏下方的可见区域居中。带按钮时，说明与按钮作为一个整体参与布局。
+fn layout_empty(
+    mut split: PluginSplit,
+    listed: &Listed,
+    mut rows: Vec<SettingRow>,
+    measure: &mut dyn FnMut(&str, SettingsText) -> f32,
+) -> SplitResult {
+    let area = split.content;
+    split.detail = area;
+    let cx = area.x + area.w / 2.0;
+    let cy = area.y + area.h / 2.0;
+    let installed = split.tab == PluginTab::Installed;
+    let button = if installed {
+        listed.plugin_filter.is_empty().then_some((
+            Setting::PluginStarter,
+            t!("settings-plugin-tab-marketplace"),
+            30.0,
+        ))
+    } else {
+        match listed.community {
+            CommunityView::NotLoaded => {
+                Some((Setting::CommunityLoad, Setting::CommunityLoad.label(), 30.0))
+            }
+            CommunityView::Error(_) => Some((
+                Setting::CommunityRetry,
+                t!("settings-plugin-community-retry"),
+                52.0,
+            )),
+            CommunityView::Loading | CommunityView::Loaded(_) => None,
+        }
+    };
+    let width = (area.w - SETTINGS_PAD * 2.0).max(0.0);
+    let (setting, row, control) = if let Some((setting, label, above)) = button {
+        let w = (measure(label, SettingsText::Label).ceil() + 28.0)
+            .clamp(88.0, 220.0)
+            .min(width);
+        let h = above + SETTINGS_CONTROL_H;
+        let row = Rect::new(area.x + SETTINGS_PAD, (cy - h / 2.0).round(), width, h);
+        let control = Rect::new((cx - w / 2.0).round(), row.y + above, w, SETTINGS_CONTROL_H);
+        (setting, row, control)
+    } else {
+        let setting = if installed {
+            Setting::PluginsEmpty
+        } else {
+            Setting::CommunityStatus
+        };
+        let row = Rect::new(area.x + SETTINGS_PAD, cy - 16.0, width, 32.0);
+        (setting, row, row)
+    };
+    rows.push(SettingRow {
+        setting,
+        row,
+        control,
+    });
     SplitResult {
-        split: PluginSplit::empty(
-            PluginTab::Marketplace,
-            tab_bar,
-            tab_track,
-            tabs,
-            content,
-            content,
-        ),
+        split,
         handles_body: true,
         rows,
-        content_h: PLUGIN_TAB_BAR_H + content.h,
+        content_h: PLUGIN_TAB_BAR_H + area.h,
     }
 }
 
 #[allow(clippy::too_many_arguments)]
 fn layout_installed(
-    tab_bar: Rect,
-    tab_track: Rect,
-    tabs: [(PluginTab, Rect); 3],
-    content: Rect,
+    mut split: PluginSplit,
     listed: &Listed,
     drawn: f32,
     drawn_detail: f32,
@@ -520,41 +503,17 @@ fn layout_installed(
     mut rows: Vec<SettingRow>,
     measure: &mut dyn FnMut(&str, SettingsText) -> f32,
 ) -> SplitResult {
-    let visible: Vec<usize> = if listed.plugin_filter.is_empty() {
-        listed.installed_order.clone()
+    let visible = if listed.plugin_filter.is_empty() {
+        &listed.installed_order
     } else {
-        listed.installed_matches.clone()
+        &listed.installed_matches
     };
-
     if visible.is_empty() {
-        return SplitResult {
-            split: PluginSplit::empty(
-                PluginTab::Installed,
-                tab_bar,
-                tab_track,
-                tabs,
-                content,
-                Rect::default(),
-            ),
-            handles_body: false,
-            rows,
-            content_h: PLUGIN_TAB_BAR_H,
-        };
+        return layout_empty(split, listed, rows, measure);
     }
-
-    let list_w = (content.w * 0.41).clamp(220.0, 300.0).round();
-    let list = Rect::new(content.x, content.y, list_w, content.h);
-    let detail = Rect::new(
-        list.right() + 1.0,
-        content.y,
-        (content.w - list_w - 1.0).max(0.0),
-        content.h,
-    );
-    let selected = if visible.contains(&listed.selected_installed) {
-        listed.selected_installed
-    } else {
-        visible[0]
-    };
+    let selected = split.select(visible, listed.selected_installed);
+    let list = split.list;
+    let detail = split.detail;
 
     let item_w = (list.w - LIST_PAD_L - LIST_PAD_R).max(0.0);
     for (i, &index) in visible.iter().enumerate() {
@@ -573,11 +532,6 @@ fn layout_installed(
         });
     }
 
-    // 头部工具栏：当存在多个子标签时，左侧原生分段标签与右侧「更新 + ⋯」合并在一行；
-    // 仅有「概览」时不显示单标签，「更新 + ⋯」右对齐在标题行。
-    let mut detail_actions = Vec::new();
-    let mut sub_tab_track = Rect::default();
-    let mut sub_tabs = Vec::new();
     let mut available = vec![InstalledDetailTab::Overview];
     if listed
         .plugin_values
@@ -605,70 +559,44 @@ fn layout_installed(
     };
 
     if let Some(info) = listed.plugin_details_page.get(selected) {
-        let has_tabs = available.len() > 1;
-        let ay = if has_tabs {
-            detail.y + DETAIL_TOOLBAR_TOP
-        } else {
-            detail.y + DETAIL_PAD_Y
-        };
-        let mut right = detail.right() - DETAIL_PAD_X;
-        let menu_rect = Rect::new(
-            right - SETTINGS_CONTROL_H,
-            ay,
-            SETTINGS_CONTROL_H,
-            SETTINGS_CONTROL_H,
+        let items: Vec<_> = available
+            .into_iter()
+            .map(|tab| (tab.label(), SettingsPart::InstalledDetailTab(tab)))
+            .collect();
+        split.toolbar(
+            &items,
+            info.update.then_some((
+                t!("settings-plugin-update"),
+                SettingsPart::PluginUpdate(selected),
+            )),
+            SettingsPart::PluginMenu(selected),
+            measure,
         );
-        detail_actions.push((menu_rect, SettingsPart::PluginMenu(selected)));
-        right = menu_rect.x - 6.0;
-
-        if info.update {
-            let w = (measure(t!("settings-plugin-update"), SettingsText::Label).ceil() + 24.0)
-                .max(68.0);
-            let rect = Rect::new(right - w, ay, w, SETTINGS_CONTROL_H);
-            detail_actions.push((rect, SettingsPart::PluginUpdate(selected)));
-        }
-
-        if has_tabs {
-            let items: Vec<(&str, SettingsPart)> = available
-                .into_iter()
-                .map(|tab_kind| (tab_kind.label(), SettingsPart::InstalledDetailTab(tab_kind)))
-                .collect();
-            sub_tab_track = layout_sub_tabs(
-                (detail.x + DETAIL_PAD_X, ay),
-                &items,
-                (18.0, 50.0),
-                &mut sub_tabs,
-                &mut detail_actions,
-                measure,
-            );
-        }
     }
-
-    // 非「概览」子标签（设置 / 快捷键 / 运行记录）：直接在右侧详情区内布排原生设置分组。
-    let mut detail_groups = Vec::new();
-    let mut detail_headings = Vec::new();
-    let mut detail_separators = Vec::new();
-    let mut detail_rows = Vec::new();
-    let mut detail_content_h = 0.0;
+    split.installed_tab = active_tab;
 
     if active_tab != InstalledDetailTab::Overview {
-        let div_y = sub_tab_track.bottom() + 10.0;
-        let start_y = div_y + 15.0 - drawn_detail;
+        let start_y = split.detail_body().y + 14.0 - drawn_detail;
         let x = detail.x + DETAIL_PAD_X;
         let group_w = (detail.w - DETAIL_PAD_X * 2.0).max(0.0);
         let mut y = start_y;
-        let mut placed = false;
-        for section in listed.plugin_tab_sections(selected, active_tab) {
-            if std::mem::replace(&mut placed, true) {
+        for (i, section) in listed
+            .plugin_tab_sections(selected, active_tab)
+            .into_iter()
+            .enumerate()
+        {
+            if i > 0 {
                 y += SETTINGS_GROUP_GAP;
             }
             let mut items = section.items.into_iter().peekable();
             if let Some(title) = section.title {
                 let mut line = Rect::new(x, y, group_w, SETTINGS_TITLE);
-                detail_rows.extend(super::take_heading_action(
+                split.detail_rows.extend(super::take_heading_action(
                     &mut items, &mut line, listed, measure,
                 ));
-                detail_headings.push((line, listed.section_heading(title)));
+                split
+                    .detail_headings
+                    .push((line, listed.section_heading(title)));
                 y += SETTINGS_TITLE;
             }
             let (in_group, below): (Vec<Setting>, Vec<Setting>) =
@@ -678,7 +606,12 @@ fn layout_installed(
             for (n, setting) in in_group.into_iter().enumerate() {
                 if n > 0 {
                     let inner = group_w - SETTINGS_INSET * 2.0;
-                    detail_separators.push(Rect::new(x + SETTINGS_INSET, y, inner.max(0.0), 1.0));
+                    split.detail_separators.push(Rect::new(
+                        x + SETTINGS_INSET,
+                        y,
+                        inner.max(0.0),
+                        1.0,
+                    ));
                 }
                 let is_editing = editing == Some(setting);
                 let place = (Rect::new(x, y, group_w, 0.0), is_editing, described);
@@ -691,7 +624,7 @@ fn layout_installed(
                     });
                 let row = Rect::new(x, y, group_w, h);
                 let control = control_rect(setting, row, is_editing);
-                detail_rows.push(SettingRow {
+                split.detail_rows.push(SettingRow {
                     setting,
                     row,
                     control,
@@ -699,14 +632,16 @@ fn layout_installed(
                 y += h;
             }
             if y > top {
-                detail_groups.push(Rect::new(x, top, group_w, y - top));
+                split
+                    .detail_groups
+                    .push(Rect::new(x, top, group_w, y - top));
             }
             for setting in below {
                 y += 8.0;
                 let action = ActionButton::new(setting, listed);
                 let w = action.width(measure(action.label, SettingsText::Label), group_w);
                 let row = Rect::new(x, y, w, SETTINGS_LINK_H);
-                detail_rows.push(SettingRow {
+                split.detail_rows.push(SettingRow {
                     setting,
                     row,
                     control: row,
@@ -714,33 +649,15 @@ fn layout_installed(
                 y += SETTINGS_LINK_H;
             }
         }
-        detail_content_h = (y - start_y) + 15.0 + DETAIL_PAD_Y;
-        rows.extend(detail_rows.iter().copied());
+        split.detail_content_h = (y - start_y) + 15.0 + DETAIL_PAD_Y;
+        rows.extend(split.detail_rows.iter().copied());
     }
 
     let list_h = LIST_PAD_Y * 2.0
         + visible.len() as f32 * INSTALLED_ITEM_H
         + visible.len().saturating_sub(1) as f32 * LIST_GAP;
     SplitResult {
-        split: PluginSplit {
-            tab: PluginTab::Installed,
-            tab_bar,
-            tab_track,
-            tabs,
-            content,
-            list,
-            detail,
-            selected: Some(selected),
-            detail_actions,
-            sub_tab_track,
-            sub_tabs,
-            installed_tab: active_tab,
-            detail_groups,
-            detail_headings,
-            detail_separators,
-            detail_rows,
-            detail_content_h,
-        },
+        split,
         handles_body: true,
         rows,
         content_h: PLUGIN_TAB_BAR_H + list_h,

@@ -321,7 +321,7 @@ impl App {
         let installed: Vec<&str> = catalog
             .map(|catalog| catalog.plugins.iter().filter_map(installed_id).collect())
             .unwrap_or_default();
-        (self.plugin_command_runs.logs).forget_tabs(|plugin| installed.contains(&plugin));
+        (self.plugin_runtime.command_runs.logs).forget_tabs(|plugin| installed.contains(&plugin));
     }
 
     /// 记下插件 `plugin` 的运行 `run`（命令标题为 `title`）开始，在输出记录中写入开始时间和
@@ -331,7 +331,11 @@ impl App {
             return;
         }
         let line = format!("[{}] {title}", date_time(SystemTime::now()));
-        let change = self.plugin_command_runs.logs.start(plugin, run, &line);
+        let change = self
+            .plugin_runtime
+            .command_runs
+            .logs
+            .start(plugin, run, &line);
         self.show_plugin_log_change(plugin, change);
     }
 
@@ -351,7 +355,7 @@ impl App {
             let line = t!("plugin-log-resumed", title = title);
             format!("[{}] {line}", date_time(SystemTime::now()))
         };
-        let logs = &mut self.plugin_command_runs.logs;
+        let logs = &mut self.plugin_runtime.command_runs.logs;
         let mut change = logs.write(plugin, run, text, resumed);
         // 开头的说明是第一次出现，整个记录需要重新显示。
         if dropped && logs.mark_trimmed(plugin) {
@@ -362,7 +366,7 @@ impl App {
 
     /// 把各次后台运行途中已读完的输出行写入所属插件的输出记录。
     pub(in crate::app) fn drain_plugin_output(&mut self) {
-        let taken: Vec<_> = (self.plugin_command_runs.running.commands())
+        let taken: Vec<_> = (self.plugin_runtime.command_runs.running.commands())
             .filter_map(|running| {
                 let text = running.live.take(false)?;
                 Some((
@@ -378,7 +382,7 @@ impl App {
 
     /// 按记录的变化 `change` 更新打开着的插件 `plugin` 的记录标签。
     fn show_plugin_log_change(&mut self, plugin: &str, change: LogChange) {
-        let Some(&tab) = self.plugin_command_runs.logs.tabs.get(plugin) else {
+        let Some(&tab) = self.plugin_runtime.command_runs.logs.tabs.get(plugin) else {
             return;
         };
         let title = t!("plugin-log-title", name = self.plugin_display_name(plugin));
@@ -388,7 +392,8 @@ impl App {
             }
             LogChange::Replaced => {
                 let text = self
-                    .plugin_command_runs
+                    .plugin_runtime
+                    .command_runs
                     .logs
                     .text(plugin)
                     .unwrap_or_default();
@@ -403,7 +408,7 @@ impl App {
 
     /// 在只读标签中打开插件 `plugin` 的输出记录，没有记录时说明尚未运行。
     pub(in crate::app) fn show_plugin_log(&mut self, plugin: &str) {
-        let text = (self.plugin_command_runs.logs.text(plugin))
+        let text = (self.plugin_runtime.command_runs.logs.text(plugin))
             .unwrap_or_else(|| t!("plugin-log-empty").to_owned());
         self.show_plugin_log_text(plugin, &text);
     }
@@ -411,7 +416,7 @@ impl App {
     /// 在插件 `plugin` 的输出记录标签中显示 `text`，已有该标签时复用。
     pub(in crate::app) fn show_plugin_log_text(&mut self, plugin: &str, text: &str) {
         let title = t!("plugin-log-title", name = self.plugin_display_name(plugin));
-        let logs = &mut self.plugin_command_runs.logs;
+        let logs = &mut self.plugin_runtime.command_runs.logs;
         let tab = self
             .editor
             .show_output_at(logs.tabs.get(plugin).copied(), &title, text);
@@ -434,7 +439,7 @@ impl App {
             return;
         };
         if self.is_settings_window() {
-            let text = (self.plugin_command_runs.logs.text(&plugin))
+            let text = (self.plugin_runtime.command_runs.logs.text(&plugin))
                 .unwrap_or_else(|| t!("plugin-log-empty").to_owned());
             self.hand_to_editor(crate::winc::EditorRequest::PluginLog(plugin, text));
         } else {

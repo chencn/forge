@@ -246,7 +246,7 @@ impl Setting {
             S::PluginShownNote => return None,
             S::PluginRememberedValue(..) | S::PluginEditInputs(_) => return None,
             S::PluginForgetInputs(_) | S::PluginUpdateAll => return None,
-            S::PluginKeysNote(_) | S::PluginKey(..) | S::PluginStarter(_) => return None,
+            S::PluginKeysNote(_) | S::PluginKey(..) | S::PluginStarter => return None,
             S::Plugin(_) | S::PluginsEmpty | S::CommunityLoad | S::CommunityRefresh => return None,
             S::CommunityStatus | S::CommunityRetry | S::CommunityPlugin(_) => return None,
             // 令牌保存在系统凭据存储中，不写入配置文件。
@@ -483,7 +483,7 @@ impl Setting {
             Setting::PluginKeysNote(true) => t!("settings-plugin-keys-off"),
             Setting::PluginKey(..) => t!("settings-plugin-keys"),
             Setting::PluginsEmpty => t!("settings-plugins-empty"),
-            Setting::PluginStarter(starter) => starter.label(),
+            Setting::PluginStarter => t!("settings-plugin-community-title"),
             Setting::CommunityLoad => t!("settings-plugin-community-load"),
             Setting::CommunityRefresh => t!("settings-plugin-community-refresh"),
             Setting::CommunityStatus | Setting::CommunityRetry => {

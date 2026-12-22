@@ -56,14 +56,19 @@ fn secret_app(dir: &Path, id: &str) -> App {
 
 /// 返回最近一次后台运行的环境变量 `name` 的值。
 fn env(app: &App, name: &str) -> String {
-    let run = app.plugin_command_runs.background.back().unwrap();
+    let run = app.plugin_runtime.command_runs.background.back().unwrap();
     let found = run.entry.config.env.iter().find(|(key, _)| key == name);
     found.map(|(_, value)| value.clone()).unwrap()
 }
 
 /// 以失败结束最早的后台运行，标准错误为 `stderr`，失败说明为 `failure`。
 fn fail(app: &mut App, stderr: &str, failure: &str) {
-    let run = app.plugin_command_runs.background.pop_front().unwrap();
+    let run = app
+        .plugin_runtime
+        .command_runs
+        .background
+        .pop_front()
+        .unwrap();
     if let Some(problems) = &run.problems {
         problems.push(1, stderr.as_bytes());
     }
@@ -199,7 +204,7 @@ fn secret_inputs_start_empty_are_not_remembered_and_are_masked() {
         let saved = app.state.plugin_inputs(Some(&project), id);
         assert!(saved.is_none_or(|values| !values.contains_key("otp")));
     }
-    app.plugin_command_runs.background.pop_front();
+    app.plugin_runtime.command_runs.background.pop_front();
     fail(&mut app, "", "exit status: 1\ncode 564738 expired");
     let notice = app.notices.top().unwrap().detail.clone().unwrap();
     assert!(notice.contains(&format!("code {DOTS} expired")), "{notice}");

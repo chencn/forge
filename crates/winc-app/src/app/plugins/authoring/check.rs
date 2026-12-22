@@ -3,8 +3,8 @@
 //! 清单的问题由清单检查定位到键或值。语言文件、界面语言包、主题、词法定义、代码片段和
 //! 图标由加载时使用的函数读取，问题说明中带有文件和行号时拆出作为位置。
 //!
-//! 目录本身没有 `plugin.json` 而第一层子目录中有插件时，逐个检查这些插件，每个插件的问题
-//! 写在注明其目录的一行之下，最后写出全部插件的汇总。
+//! 仓库根目录和 `plugins/` 目录使用与安装相同的目录发现规则，逐个检查其中的插件。
+//! 每个插件的问题写在注明其目录的一行之下，最后写出全部插件的汇总。
 
 use std::collections::BTreeSet;
 use std::io::{self, Write};
@@ -109,28 +109,25 @@ fn print_summary(errors: usize, warnings: usize, out: &mut dyn Write) -> io::Res
     writeln!(out, "{summary}")
 }
 
-/// `folder`（未给出时为当前目录）本身没有 `plugin.json` 而第一层子目录中有插件时，返回这些
-/// 子目录的名称，否则返回 `None`。
+/// `folder`（未给出时为当前目录）本身没有 `plugin.json` 而其中有插件时，返回这些插件的
+/// 完整目录，否则返回 `None`。
 ///
 /// # Errors
 ///
 /// 子目录中的插件超过数量上限时返回原因。
-pub(super) fn plugin_subfolders(folder: Option<&Path>) -> Result<Option<Vec<String>>, String> {
+pub(super) fn plugin_subfolders(folder: Option<&Path>) -> Result<Option<Vec<PathBuf>>, String> {
     let folder = folder.unwrap_or(Path::new("."));
     if !fs::is_dir(folder) || fs::symlink_metadata(folder.join(MANIFEST_FILE)).is_ok() {
         return Ok(None);
     }
-    let names: Vec<String> = plugin_folders(folder)?
-        .iter()
-        .filter_map(|path| Some(path.file_name()?.to_string_lossy().into_owned()))
-        .collect();
-    Ok((!names.is_empty()).then_some(names))
+    let folders = plugin_folders(folder)?;
+    Ok((!folders.is_empty()).then_some(folders))
 }
 
 /// 检查 `folder`（未给出时为当前目录），写出问题与汇总，返回退出码。
 pub(super) fn run(folder: Option<&Path>, out: &mut dyn Write, err: &mut dyn Write) -> i32 {
     match plugin_subfolders(folder) {
-        Ok(Some(names)) => return run_several(folder, &names, out, err),
+        Ok(Some(folders)) => return run_several(&folders, out, err),
         Ok(None) => {}
         Err(error) => {
             let path = folder.unwrap_or(Path::new(".")).display().to_string();
@@ -152,23 +149,17 @@ pub(super) fn run(folder: Option<&Path>, out: &mut dyn Write, err: &mut dyn Writ
     }
 }
 
-/// 逐个检查 `folder` 之下名为 `names` 的插件目录，最后写出全部插件的汇总。
+/// 逐个检查 `folders` 中的插件目录，最后写出全部插件的汇总。
 ///
 /// 有插件目录无法读取时退出码为 [`EXIT_UNREADABLE`]，否则有错误时为 [`EXIT_FAILED`]。
-fn run_several(
-    folder: Option<&Path>,
-    names: &[String],
-    out: &mut dyn Write,
-    err: &mut dyn Write,
-) -> i32 {
+fn run_several(folders: &[PathBuf], out: &mut dyn Write, err: &mut dyn Write) -> i32 {
     let (mut errors, mut warnings, mut unreadable) = (0, 0, false);
-    for name in names {
-        let shown = folder.map_or_else(|| PathBuf::from(name), |folder| folder.join(name));
+    for shown in folders {
         let path = shown.display().to_string();
         let _ = writeln!(out, "{}", t!("cmd-cli-plugin-checking", path = path));
-        match inspect_or_report(Some(&shown), err) {
+        match inspect_or_report(Some(shown), err) {
             Some(report) => {
-                let _ = report.print_findings(Some(&shown), out);
+                let _ = report.print_findings(Some(shown), out);
                 errors += report.errors();
                 warnings += report.findings.len() - report.errors();
             }

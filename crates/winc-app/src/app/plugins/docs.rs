@@ -1,9 +1,7 @@
 //! 插件的介绍、说明文件与更新日志：读取插件目录时查找，在只读的阅读标签中打开，并把其中的
 //! 相对地址限制在插件目录之内。
 
-use std::collections::BTreeMap;
-
-use winc_config::plugin::{fallback_tags, parse_locale_tag};
+use winc_config::plugin::parse_locale_tag;
 use winc_editor::Reading;
 use winc_preview::image::{self, Picture};
 use winc_preview::svg;
@@ -18,14 +16,11 @@ pub(crate) const MAX_DOC_BYTES: u64 = 1024 * 1024;
 /// 插件介绍（`OVERVIEW.md` 或 `OVERVIEW.<语言>.md`）的大小上限（字节），64 KiB。
 pub(crate) const MAX_OVERVIEW_BYTES: u64 = 64 * 1024;
 
-/// 解析介绍文件名 `name`：`OVERVIEW.md` 返回 `Some(None)`，`OVERVIEW.<语言>.md` 返回规范化
-/// 后的语言标签，例如 `OVERVIEW.zh-cn.md` 返回 `Some(Some("zh-CN"))`。
-///
-/// `OVERVIEW` 与 `.md` 不区分大小写。不是介绍文件名或语言标签无效时返回 `None`。
-pub(crate) fn overview_tag(name: &str) -> Option<Option<String>> {
+/// 解析顶层 Markdown 文件名，保留默认文件和带语言标签的文件。
+fn doc_tag(name: &str, base: &str) -> Option<Option<String>> {
     let head = name
-        .get(..8)
-        .filter(|head| head.eq_ignore_ascii_case("OVERVIEW"))?;
+        .get(..base.len())
+        .filter(|head| head.eq_ignore_ascii_case(base))?;
     let rest = &name[head.len()..];
     let at = rest.len().checked_sub(3)?;
     let (stem, suffix) = (rest.get(..at)?, rest.get(at..)?);
@@ -38,43 +33,30 @@ pub(crate) fn overview_tag(name: &str) -> Option<Option<String>> {
     parse_locale_tag(stem.strip_prefix('.')?).map(Some)
 }
 
-/// 文件名 `name` 是否为插件介绍，见 [`overview_tag`]。
+/// 是否为插件介绍文件。
 pub(crate) fn is_overview_name(name: &str) -> bool {
-    overview_tag(name).is_some()
+    doc_tag(name, "OVERVIEW").is_some()
 }
 
-/// 从介绍候选 `candidates`（语言标签与内容，标签为 `None` 表示 `OVERVIEW.md`）中按界面语言
-/// `locale` 选出一份。
-///
-/// 候选应已按文件名排序。优先级依次为与界面语言同一语言的带标签文件（按回退顺序），
-/// 不带标签的文件，回退顺序中其余的标签（`en-US`、`en`），最后是其他带标签的文件（按标签
-/// 顺序）。规范化后标签相同的文件只取排在前面的。
-pub(crate) fn choose_overview<T>(
-    candidates: &[(Option<String>, T)],
-    locale: winc_i18n::Locale,
-) -> Option<&T> {
-    let mut tagged: BTreeMap<&str, &T> = BTreeMap::new();
-    let mut plain = None;
-    for (tag, value) in candidates {
-        match tag {
-            Some(tag) => {
-                tagged.entry(tag.as_str()).or_insert(value);
-            }
-            None => {
-                plain.get_or_insert(value);
-            }
-        }
-    }
-    let order = fallback_tags(tagged.keys().copied(), locale);
-    let language = locale.tag().split('-').next().unwrap_or_default();
-    let (same, rest): (Vec<&str>, Vec<&str>) =
-        (order.iter().copied()).partition(|tag| tag.split('-').next() == Some(language));
-    let others = tagged.keys().filter(|tag| !order.contains(tag));
-    let sequence = (same.iter().map(|tag| tagged.get(tag).copied()))
-        .chain([plain])
-        .chain(rest.iter().map(|tag| tagged.get(tag).copied()))
-        .chain(others.map(|tag| tagged.get(tag).copied()));
-    sequence.flatten().next()
+/// 本地文档和官方列表中的 README 共用的语言顺序，依次为精确语言标签、纯语言标签和默认文件。
+pub(crate) fn doc_locales(locale: winc_i18n::Locale) -> [Option<&'static str>; 3] {
+    let tag = locale.tag();
+    [
+        Some(tag),
+        tag.split_once('-').map(|(language, _)| language),
+        None,
+    ]
+}
+
+/// 按 [`doc_locales`] 从候选中选出一份，不根据文件排序推断其他地区的语言。
+/// 规范化后标签相同的文件只取排在前面的。
+fn choose_doc<T>(candidates: &[(Option<String>, T)], locale: winc_i18n::Locale) -> Option<&T> {
+    doc_locales(locale).into_iter().find_map(|tag| {
+        candidates
+            .iter()
+            .find(|(candidate, _)| candidate.as_deref() == tag)
+            .map(|(_, value)| value)
+    })
 }
 
 /// `kind` 这类文件的大小上限（字节）。
@@ -88,23 +70,21 @@ fn doc_limit(kind: PluginDoc) -> u64 {
 /// 插件目录顶层可以查看的介绍、说明文件和更新日志。
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(super) struct PluginDocs {
-    /// 全部可用的介绍文件，按文件名排序，见 [`choose_overview`]。
+    /// 全部可用的介绍文件，按文件名排序，见 [`choose_doc`]。
     overviews: Vec<(Option<String>, PathBuf)>,
-    readme: Option<PathBuf>,
+    readmes: Vec<(Option<String>, PathBuf)>,
     changelog: Option<PathBuf>,
 }
 
-/// 顶层文件名 `name` 对应的说明文件种类，以及同类文件并存时是否优先采用。介绍文件由
-/// [`choose_overview`] 按界面语言选择，不使用这里的优先标记。
-fn doc_name(name: &str) -> Option<(PluginDoc, bool)> {
-    if is_overview_name(name) {
-        Some((PluginDoc::Overview, true))
-    } else if name.eq_ignore_ascii_case("README.md") {
-        Some((PluginDoc::Readme, true))
+fn doc_name(name: &str) -> Option<(PluginDoc, Option<String>)> {
+    if let Some(tag) = doc_tag(name, "OVERVIEW") {
+        Some((PluginDoc::Overview, tag))
+    } else if let Some(tag) = doc_tag(name, "README") {
+        Some((PluginDoc::Readme, tag))
     } else if name.eq_ignore_ascii_case("README") {
-        Some((PluginDoc::Readme, false))
+        Some((PluginDoc::Readme, None))
     } else if name.eq_ignore_ascii_case("CHANGELOG.md") {
-        Some((PluginDoc::Changelog, true))
+        Some((PluginDoc::Changelog, None))
     } else {
         None
     }
@@ -116,58 +96,55 @@ pub(super) fn is_doc_name(name: &str) -> bool {
 }
 
 impl PluginDocs {
-    /// 查找 `folder` 顶层的介绍（`OVERVIEW.md` 与 `OVERVIEW.<语言>.md`）、`README.md`（或
-    /// `README`）与 `CHANGELOG.md`，文件名不区分大小写。
-    ///
-    /// 在后台读取插件目录时与清单一同调用。符号链接、特殊文件和超过大小上限的文件不算：介绍为
-    /// [`MAX_OVERVIEW_BYTES`]，其余为 [`MAX_DOC_BYTES`]。`README.md` 与 `README` 并存时取前者。
-    /// 全部可用的介绍都保留，使用时按界面语言选择。
+    /// 收集顶层介绍、说明及更新日志。只保留大小符合限制的普通文件。
+    /// 介绍和说明在展示时按界面语言选择，默认说明优先使用 `README.md`。
     pub(super) fn find(folder: &Path) -> Self {
         let mut docs = Self::default();
         let Ok(entries) = fs::read_dir(folder) else {
             return docs;
         };
-        let mut preferred = [false; 2];
-        let mut overviews: Vec<(String, PathBuf)> = Vec::new();
+        let mut plain_readme = None;
         for entry in entries.filter_map(Result::ok) {
-            let Some((kind, best)) = entry.name.to_str().and_then(doc_name) else {
+            let Some(name) = entry.name.to_str() else {
+                continue;
+            };
+            let Some((kind, tag)) = doc_name(name) else {
                 continue;
             };
             let path = entry.path();
-            let fits = entry.kind.is_file()
-                && fs::symlink_metadata(&path)
-                    .is_ok_and(|meta| meta.is_file() && meta.len <= doc_limit(kind));
-            let (slot, chosen) = match kind {
-                PluginDoc::Overview => {
-                    if fits && let Some(name) = entry.name.to_str() {
-                        overviews.push((name.to_owned(), path));
-                    }
-                    continue;
+            if !entry.kind.is_file()
+                || !fs::symlink_metadata(&path)
+                    .is_ok_and(|meta| meta.is_file() && meta.len <= doc_limit(kind))
+            {
+                continue;
+            }
+            match kind {
+                PluginDoc::Overview => docs.overviews.push((tag, path)),
+                PluginDoc::Readme if name.eq_ignore_ascii_case("README") => {
+                    plain_readme = Some(path)
                 }
-                PluginDoc::Readme => (&mut docs.readme, &mut preferred[0]),
-                PluginDoc::Changelog => (&mut docs.changelog, &mut preferred[1]),
-            };
-            if fits && (slot.is_none() || best && !*chosen) {
-                *slot = Some(path);
-                *chosen = best;
+                PluginDoc::Readme => docs.readmes.push((tag, path)),
+                PluginDoc::Changelog => docs.changelog = Some(path),
             }
         }
-        overviews.sort();
-        docs.overviews = (overviews.into_iter())
-            .filter_map(|(name, path)| Some((overview_tag(&name)?, path)))
-            .collect();
+        if let Some(path) = plain_readme
+            && !docs.readmes.iter().any(|(tag, _)| tag.is_none())
+        {
+            docs.readmes.push((None, path));
+        }
+        docs.overviews.sort_by(|a, b| a.1.cmp(&b.1));
+        docs.readmes.sort_by(|a, b| a.1.cmp(&b.1));
         docs
     }
 
-    /// 返回 `kind` 这类文件的路径，没有时返回 `None`。介绍按当前界面语言选择。
+    /// 返回当前界面语言对应的文档。
     pub(super) fn get(&self, kind: PluginDoc) -> Option<&Path> {
-        match kind {
-            PluginDoc::Overview => {
-                choose_overview(&self.overviews, crate::current_locale()).map(PathBuf::as_path)
-            }
-            PluginDoc::Readme => self.readme.as_deref(),
-            PluginDoc::Changelog => self.changelog.as_deref(),
-        }
+        let candidates = match kind {
+            PluginDoc::Overview => &self.overviews,
+            PluginDoc::Readme => &self.readmes,
+            PluginDoc::Changelog => return self.changelog.as_deref(),
+        };
+        choose_doc(candidates, crate::current_locale()).map(PathBuf::as_path)
     }
 
     /// 返回存在的文件种类，按菜单和按钮中的顺序。
@@ -279,10 +256,8 @@ pub(crate) fn read_doc_image(root: &Path, path: &Path) -> Result<Picture, String
 pub(super) enum DocSource {
     /// 插件目录 `folder` 中的说明文件或更新日志，相对地址在该目录之内解析。
     Plugin { folder: PathBuf, kind: PluginDoc },
-    /// 社区插件仓库的说明，从 GitHub 取回，相对地址不解析。
-    Community { full_name: String, html_url: String },
-    /// 社区插件仓库中各插件的介绍，从 GitHub 取回，相对地址不解析。
-    CommunityOverview { full_name: String, html_url: String },
+    /// 按固定提交读取，禁止访问本地相对路径。
+    Community(MarketDoc),
 }
 
 /// 窗口中打开的说明标签及其来源。
@@ -296,18 +271,11 @@ pub(super) struct DocTabs {
 pub enum PluginDocEvent {
     /// 社区插件仓库的说明已取回：标签的文档标识与取回的结果。
     CommunityReadme(DocumentId, Result<String, community::CommunityError>),
-    /// 市场右侧详情的内联 README 已取回并解析：仓库全名与结果。
+    /// 市场内联文档的来源及解析结果。
     CommunityInlineReadme(
-        String,
+        MarketDoc,
         Result<Arc<winc_preview::markdown::Markdown>, community::CommunityError>,
     ),
-    /// 市场右侧详情的「包含插件」已取回并解析：仓库全名与结果。
-    CommunityInlineOverview(
-        String,
-        Result<Arc<winc_preview::markdown::Markdown>, community::CommunityError>,
-    ),
-    /// 社区插件仓库中各插件的介绍已取回：标签的文档标识与写成 Markdown 的结果。
-    CommunityOverview(DocumentId, Result<String, community::CommunityError>),
     /// 在阅读标签中显示已读入内存的更新日志：标题、文字，以及是否属于「全部更新」。
     Changelog {
         title: String,
@@ -317,15 +285,6 @@ pub enum PluginDocEvent {
 }
 
 impl App {
-    /// 返回目录为 `folder` 的已安装插件。
-    fn plugin_in(&self, folder: &Path) -> Option<&InstalledPlugin> {
-        let catalog = self.plugins.as_ref()?.catalog.as_ref()?;
-        catalog
-            .plugins
-            .iter()
-            .find(|plugin| plugin.folder == folder)
-    }
-
     /// 返回标签 `id` 所显示说明的来源，不是说明标签时返回 `None`。
     pub(super) fn doc_tab_source(&self, id: DocumentId) -> Option<&DocSource> {
         let tabs = &self.plugins.as_ref()?.docs.tabs;
@@ -339,7 +298,7 @@ impl App {
         let id = self.editor.active()?.id;
         match self.doc_tab_source(id)? {
             DocSource::Plugin { folder, .. } => Some(folder.clone()),
-            DocSource::Community { .. } | DocSource::CommunityOverview { .. } => None,
+            DocSource::Community(_) => None,
         }
     }
 
@@ -433,12 +392,6 @@ impl App {
         }
     }
 
-    /// 返回插件目录 `folder` 中存在的说明文件种类。
-    pub(in crate::app) fn plugin_doc_kinds(&self, folder: &Path) -> Vec<PluginDoc> {
-        self.plugin_in(folder)
-            .map_or_else(Vec::new, |plugin| plugin.docs.kinds())
-    }
-
     /// 返回插件设置页标题行中说明按钮的右缘。
     pub(crate) fn plugin_doc_right(&self, row: &SettingRow) -> f32 {
         row.control.x - 8.0
@@ -474,35 +427,25 @@ impl App {
         let Some(id) = self.editor.documents.get(index).map(|doc| doc.id) else {
             return false;
         };
-        let (full_name, html_url, overview) = match self.doc_tab_source(id).cloned() {
-            Some(DocSource::Community {
-                full_name,
-                html_url,
-            }) => (full_name, html_url, false),
-            Some(DocSource::CommunityOverview {
-                full_name,
-                html_url,
-            }) => (full_name, html_url, true),
-            _ => return false,
+        let Some(DocSource::Community(doc)) = self.doc_tab_source(id).cloned() else {
+            return false;
         };
         match action {
             PlaceholderAction::Retry => {
                 self.editor.update_reading(id, Reading::Loading);
                 self.relayout();
                 self.request_redraw();
-                if overview {
-                    self.fetch_community_overview(id, &full_name);
-                } else {
-                    self.fetch_community_readme(id, &full_name);
-                }
+                self.fetch_community_readme(id, doc);
             }
-            PlaceholderAction::OpenInBrowser => self.open_community_page(&html_url),
+            PlaceholderAction::OpenInBrowser => {
+                self.open_community_page(&format!("https://github.com/{}", doc.repository()))
+            }
             _ => {}
         }
         true
     }
 
-    /// 为「已安装」右侧详情读取、解析并缓存本地 `OVERVIEW.md` 或 `README.md`（上限 64 KiB，最多 16 条）。
+    /// 为「已安装」右侧详情读取、解析并缓存本地 `README.md` 或 `OVERVIEW.md`（最多 16 条）。
     pub(in crate::app) fn ensure_local_plugin_readme(&mut self, index: usize) {
         let Some(plugin) = self.plugin_at(index) else {
             return;
@@ -511,19 +454,10 @@ impl App {
         if self.settings.local_readme_cache.contains_key(&folder) {
             return;
         }
-        let path = plugin
-            .docs
-            .get(PluginDoc::Overview)
-            .or_else(|| plugin.docs.get(PluginDoc::Readme))
-            .map(Path::to_path_buf);
-        let parsed = path.and_then(|file| {
-            let meta = winc_backend::fs::metadata(&file).ok()?;
-            if meta.len > MAX_OVERVIEW_BYTES {
-                return None;
-            }
-            let raw = winc_backend::fs::read_to_string(&file).ok()?;
-            Some(Arc::new(winc_preview::markdown::parse(&raw)))
-        });
+        let parsed = [PluginDoc::Readme, PluginDoc::Overview]
+            .into_iter()
+            .find_map(|kind| read_doc_within(plugin.docs.get(kind)?, doc_limit(kind)).ok())
+            .map(|text| Arc::new(winc_preview::markdown::parse(&text)));
         if self.settings.local_readme_cache.len() >= 16 {
             self.settings.local_readme_cache.clear();
         }
@@ -546,14 +480,8 @@ impl App {
     pub(in crate::app) fn plugin_doc_event(&mut self, event: PluginDocEvent) {
         match event {
             PluginDocEvent::CommunityReadme(id, result) => self.community_readme_loaded(id, result),
-            PluginDocEvent::CommunityInlineReadme(full_name, result) => {
-                self.community_inline_readme_loaded(full_name, result);
-            }
-            PluginDocEvent::CommunityInlineOverview(full_name, result) => {
-                self.community_inline_overview_loaded(full_name, result);
-            }
-            PluginDocEvent::CommunityOverview(id, result) => {
-                self.community_overview_loaded(id, result);
+            PluginDocEvent::CommunityInlineReadme(doc, result) => {
+                self.community_inline_readme_loaded(doc, result);
             }
             PluginDocEvent::Changelog {
                 title,
@@ -590,12 +518,12 @@ mod tests {
         let mut names = names.to_vec();
         names.sort_unstable();
         let candidates: Vec<(Option<String>, String)> = (names.into_iter())
-            .filter_map(|name| Some((overview_tag(name)?, name.to_owned())))
+            .filter_map(|name| Some((doc_tag(name, "OVERVIEW")?, name.to_owned())))
             .collect();
-        choose_overview(&candidates, locale).cloned()
+        choose_doc(&candidates, locale).cloned()
     }
 
-    /// 介绍按界面语言选择：同一语言的文件优先于 `OVERVIEW.md`，其后才是英文和其他语言。
+    /// 介绍与 README 使用相同的语言顺序。
     #[test]
     fn overview_follows_the_interface_language() {
         let all = ["OVERVIEW.md", "OVERVIEW.zh-CN.md", "OVERVIEW.en.md"];
@@ -603,27 +531,17 @@ mod tests {
             pick(&all, Locale::ZhCn).as_deref(),
             Some("OVERVIEW.zh-CN.md")
         );
-        assert_eq!(
-            pick(&all, Locale::ZhHant).as_deref(),
-            Some("OVERVIEW.zh-CN.md")
-        );
         assert_eq!(pick(&all, Locale::EnUs).as_deref(), Some("OVERVIEW.en.md"));
         let some = ["OVERVIEW.md", "OVERVIEW.zh-CN.md"];
         assert_eq!(pick(&some, Locale::EnUs).as_deref(), Some("OVERVIEW.md"));
         let other = ["OVERVIEW.fr.md", "OVERVIEW.en.md"];
+        assert_eq!(pick(&other, Locale::ZhCn), None);
+        assert_eq!(pick(&["OVERVIEW.fr.md"], Locale::ZhCn), None);
         assert_eq!(
-            pick(&other, Locale::ZhCn).as_deref(),
-            Some("OVERVIEW.en.md")
-        );
-        assert_eq!(
-            pick(&["OVERVIEW.fr.md"], Locale::ZhCn).as_deref(),
-            Some("OVERVIEW.fr.md")
-        );
-        assert_eq!(
-            overview_tag("overview.ZH-cn.MD"),
+            doc_tag("overview.ZH-cn.MD", "OVERVIEW"),
             Some(Some("zh-CN".to_owned()))
         );
-        assert_eq!(overview_tag("OVERVIEW.zh_CN.md"), None);
-        assert_eq!(overview_tag("OVERVIEWS.md"), None);
+        assert_eq!(doc_tag("OVERVIEW.zh_CN.md", "OVERVIEW"), None);
+        assert_eq!(doc_tag("OVERVIEWS.md", "OVERVIEW"), None);
     }
 }

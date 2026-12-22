@@ -267,11 +267,15 @@ pub enum UserEvent {
     PluginRemove(PathBuf),
     /// 后台已完成插件目录中的操作。
     PluginOperation(Box<Result<plugins::PluginOperation, String>>),
+    /// 安装前重新取得的索引，先应用撤销记录，再下载归档。
+    PluginRegistryLoaded(u64, Box<plugins::CommunityOutcome>),
     /// 后台已完成插件 Git 仓库克隆和校验。
     PluginGitFinished(u64, Box<plugins::PluginGitOutcome>),
-    /// 用户已同意向 GitHub 请求社区插件列表。
+    /// 用户已同意从 Forge 官方获取插件列表。
     CommunityPluginsAllowed,
-    /// 后台已完成社区插件列表的获取和解析。
+    /// 用户确认安装指定的已弃用版本。
+    InstallDeprecated(String, String),
+    /// 后台已完成插件列表的获取和解析。
     CommunityPluginsLoaded(u64, Box<plugins::CommunityOutcome>),
     /// 后台已完成从 Git 安装的插件的更新检查。
     PluginUpdatesChecked(Box<plugins::PluginUpdateReport>),
@@ -957,9 +961,8 @@ pub struct App {
     pub config: Config,
     /// 本窗口的插件状态，模块关闭时为空。
     pub(crate) plugins: Option<Box<plugins::Plugins>>,
-    pub(crate) plugin_command_runs: plugins::save_commands::SaveCommands,
-    /// 插件机密设置是否已保存的缓存。
-    pub(crate) plugin_secrets: plugins::secrets::SecretCache,
+    /// 插件命令运行记录与机密缓存。
+    pub(crate) plugin_runtime: plugins::PluginRuntime,
     /// 配置与状态文件的写回：文件的路径、配置文件当前的内容和配置的版本号。
     pub(crate) store: settings::Store,
     /// 配置中的主题选择；`Auto` 时跟随系统外观。

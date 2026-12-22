@@ -159,24 +159,30 @@ impl App {
             if !doc.is_dirty() {
                 continue;
             }
-            if let Some(queue) = self.plugin_command_runs.waiting.get_mut(&id) {
+            if let Some(queue) = self.plugin_runtime.command_runs.waiting.get_mut(&id) {
                 queue.push(pending);
                 return true;
             }
             if let Some(shown) = self.confirm_plugin_command_overwrite(id) {
                 if shown {
-                    self.plugin_command_runs.waiting.insert(id, vec![pending]);
+                    self.plugin_runtime
+                        .command_runs
+                        .waiting
+                        .insert(id, vec![pending]);
                 }
                 return shown;
             }
             if self.prepares_on_save(id) {
-                self.plugin_command_runs.waiting.insert(id, vec![pending]);
+                self.plugin_runtime
+                    .command_runs
+                    .waiting
+                    .insert(id, vec![pending]);
                 self.format_then_save(id);
                 return true;
             }
-            self.plugin_command_runs.saving_for = Some(pending);
+            self.plugin_runtime.command_runs.saving_for = Some(pending);
             let saved = self.save_document(id, None);
-            let Some(next) = self.plugin_command_runs.saving_for.take() else {
+            let Some(next) = self.plugin_runtime.command_runs.saving_for.take() else {
                 return false;
             };
             pending = next;
@@ -214,7 +220,7 @@ impl App {
     }
 
     pub(in crate::app) fn plugin_command_save_done(&mut self, id: DocumentId, saved: bool) {
-        if let Some(commands) = self.plugin_command_runs.waiting.remove(&id)
+        if let Some(commands) = self.plugin_runtime.command_runs.waiting.remove(&id)
             && saved
         {
             for pending in commands {
@@ -259,7 +265,7 @@ impl App {
     /// 保存文档 `id` 后是否即将运行作用于该文档的 `command`：保存由这样的命令发起时，保存触发的
     /// 同一命令不再单独运行。
     fn runs_after_save(&self, id: DocumentId, command: &PluginCommand) -> bool {
-        let runs = &self.plugin_command_runs;
+        let runs = &self.plugin_runtime.command_runs;
         let waiting = runs.waiting.get(&id).into_iter().flatten();
         runs.saving_for.iter().chain(waiting).any(|pending| {
             pending.command.plugin_id == command.plugin_id
@@ -291,9 +297,9 @@ impl App {
         }
 
         let key = key.clone();
-        self.plugin_command_runs.running.next_key = Some(key.clone());
+        self.plugin_runtime.command_runs.running.next_key = Some(key.clone());
         let started = self.run_plugin_in_background(entry, command);
-        self.plugin_command_runs.running.next_key = None;
+        self.plugin_runtime.command_runs.running.next_key = None;
         if started {
             self.link
                 .shared

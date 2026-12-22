@@ -16,7 +16,7 @@ pub(super) struct PendingConfirm {
 impl App {
     /// 是否有插件命令的运行确认正在等待回答。
     pub(in crate::app) fn plugin_confirm_pending(&self) -> bool {
-        self.plugin_command_runs.confirming.is_some()
+        self.plugin_runtime.command_runs.confirming.is_some()
     }
 
     /// 命令声明了 `confirm` 时先弹出确认，确认后再保存并运行，否则直接保存并运行。
@@ -39,7 +39,7 @@ impl App {
             AlertButton::cancel(t!("common-cancel")),
         ];
         // 先记下等待的命令，提示框在弹出期间回答时也能找到它。
-        self.plugin_command_runs.confirming = Some(PendingConfirm {
+        self.plugin_runtime.command_runs.confirming = Some(PendingConfirm {
             command: command.clone(),
             target: OwnedPluginTarget::from_target(target),
             root: self.editor.root().map(Path::to_path_buf),
@@ -50,14 +50,14 @@ impl App {
             Some(UserEvent::PluginCommandConfirmed(index == 0))
         });
         if !shown {
-            self.plugin_command_runs.confirming = None;
+            self.plugin_runtime.command_runs.confirming = None;
         }
         shown
     }
 
     /// 处理运行确认的回答。确认且项目与命令均未变化时保存并运行，取消时不做任何事。
     pub(in crate::app) fn answer_plugin_command_confirm(&mut self, run: bool) {
-        let Some(pending) = self.plugin_command_runs.confirming.take() else {
+        let Some(pending) = self.plugin_runtime.command_runs.confirming.take() else {
             return;
         };
         if !run

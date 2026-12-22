@@ -852,7 +852,7 @@ impl Setting {
             | S::PluginShownNote
             | S::PluginKey(..)
             | S::PluginsEmpty
-            | S::PluginStarter(_)
+            | S::PluginStarter
             | S::CommunityLoad
             | S::CommunityRefresh
             | S::CommunityStatus

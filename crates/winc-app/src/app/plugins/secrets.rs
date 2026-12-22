@@ -352,7 +352,7 @@ impl App {
 
     /// 返回插件 `plugin` 的机密设置 `key` 的状态。
     pub(crate) fn plugin_secret_state(&self, plugin: &str, key: &str) -> SecretState {
-        self.plugin_secrets.state(plugin, key)
+        self.plugin_runtime.secrets.state(plugin, key)
     }
 
     /// 返回插件 `plugin` 的对话框字段 `field` 为空时显示的提示文字。
@@ -392,7 +392,7 @@ impl App {
         let Some(plugin) = plugin else {
             return;
         };
-        let cache = &self.plugin_secrets;
+        let cache = &self.plugin_runtime.secrets;
         if cache.pending.contains(&plugin) || cache.stored.contains_key(&plugin) {
             return;
         }
@@ -401,7 +401,7 @@ impl App {
 
     /// 在凭据线程中查找插件 `plugin` 的哪些机密设置已保存。
     fn list_plugin_secrets(&mut self, plugin: String) {
-        self.plugin_secrets.pending.insert(plugin.clone());
+        self.plugin_runtime.secrets.pending.insert(plugin.clone());
         self.credential_task(move || {
             let available = credentials::available();
             let keys = if available {
@@ -427,7 +427,7 @@ impl App {
         title: &str,
         value: String,
     ) {
-        self.plugin_secrets.mark(plugin, key, true);
+        self.plugin_runtime.secrets.mark(plugin, key, true);
         let (plugin, key, title) = (plugin.to_owned(), key.to_owned(), title.to_owned());
         self.credential_task(move || {
             let saved = credentials::save_plugin_secret(&plugin, &key, &value);
@@ -448,7 +448,7 @@ impl App {
             return;
         }
         for key in &keys {
-            self.plugin_secrets.mark(plugin, key, false);
+            self.plugin_runtime.secrets.mark(plugin, key, false);
         }
         let plugin = plugin.to_owned();
         self.credential_task(move || {
@@ -467,7 +467,7 @@ impl App {
 
     /// 插件 `plugin` 已被移除或换了来源：在后台删除它保存的全部机密设置，包括清单中已不再声明的。
     pub(in crate::app) fn forget_all_plugin_secrets(&mut self, plugin: &str) {
-        self.plugin_secrets.stored.remove(plugin);
+        self.plugin_runtime.secrets.stored.remove(plugin);
         let plugin = plugin.to_owned();
         self.credential_task(move || {
             credentials::forget_plugin_secrets(&plugin);
@@ -484,7 +484,7 @@ impl App {
     /// 仍显示原来的状态。窗口获得焦点时调用。
     pub(in crate::app) fn refresh_plugin_secrets(&mut self) {
         let revision = REVISION.load(Ordering::Acquire);
-        let cache = &mut self.plugin_secrets;
+        let cache = &mut self.plugin_runtime.secrets;
         if cache.revision == revision {
             return;
         }
@@ -496,7 +496,7 @@ impl App {
         for plugin in plugins {
             self.list_plugin_secrets(plugin);
         }
-        if self.plugin_secrets.restart_github_lookup() {
+        if self.plugin_runtime.secrets.restart_github_lookup() {
             self.query_github_token();
         }
     }
@@ -536,7 +536,7 @@ impl App {
                 available,
                 keys,
             } => {
-                let cache = &mut self.plugin_secrets;
+                let cache = &mut self.plugin_runtime.secrets;
                 cache.pending.remove(&plugin);
                 cache.available = Some(available);
                 if available {
@@ -552,7 +552,7 @@ impl App {
                 failed,
             } => {
                 for (key, set) in &keys {
-                    self.plugin_secrets.mark(&plugin, key, *set);
+                    self.plugin_runtime.secrets.mark(&plugin, key, *set);
                 }
                 if let Some(title) = failed {
                     let message = t!("settings-plugin-secret-save-failed", title = title.as_str());
@@ -573,7 +573,7 @@ impl App {
                 stored,
                 failed,
             } => {
-                let cache = &mut self.plugin_secrets;
+                let cache = &mut self.plugin_runtime.secrets;
                 cache.github_pending = false;
                 cache.available = Some(available);
                 cache.github = available.then_some(stored);
@@ -584,7 +584,7 @@ impl App {
 
     /// 是否已保存的状态变化后，更新设置页的恢复链接、对话框中的机密设置和界面。
     pub(in crate::app) fn plugin_secrets_changed(&mut self) {
-        let unavailable = self.plugin_secrets.unavailable();
+        let unavailable = self.plugin_runtime.secrets.unavailable();
         if let Some(dialog) = self.overlays.plugin_input.as_mut() {
             for field in &mut dialog.fields {
                 if field.kind == inputs::PluginFieldKind::Setting && field.spec.is_secret() {

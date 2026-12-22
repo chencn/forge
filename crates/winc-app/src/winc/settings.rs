@@ -39,10 +39,8 @@ pub enum EditorRequest {
     PluginLog(String, String),
     /// 打开全部版本的更新日志标签。
     ReleaseNotes,
-    /// 打开社区插件仓库的说明标签：仓库全名、主页地址。
-    CommunityReadme(String, String),
-    /// 打开社区插件仓库中各插件的介绍标签：仓库全名、主页地址。
-    CommunityOverview(String, String),
+    /// 打开市场中的插件或仓库说明，保留所选版本及语言。
+    CommunityReadme(crate::app::plugins::MarketDoc),
     /// 在阅读标签中显示已读入内存的更新日志：标题、正文。
     Changelog(String, Arc<str>),
     /// 运行插件命令：命令的完整标识。

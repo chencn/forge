@@ -5,7 +5,6 @@ use std::sync::Arc;
 use winc_backend::fs;
 use winc_editor::format::Cancel;
 use winc_editor::git::Git;
-use winit::keyboard::{Key, NamedKey};
 
 use super::*;
 use crate::app::plugins::PluginCatalog;
@@ -94,7 +93,7 @@ pub(super) fn plugin_app(dir: &Path, root: &Path) -> App {
 }
 
 #[test]
-fn update_all_goes_on_after_a_cancelled_confirmation() {
+fn update_all_updates_same_origin_plugins_and_keeps_enabled() {
     let Some(git) = local_git() else {
         return;
     };
@@ -119,38 +118,35 @@ fn update_all_goes_on_after_a_cancelled_confirmation() {
         let commit = git_commit_all(&git, &repo, "v2");
         app.state.record_plugin_update(id, Ok(&commit));
     }
+    // 开启第一个插件，验证全部更新无需逐个点击替换且保留已开启状态。
+    app.state.approve_plugin("acme.first", "1.0.0", &[]);
+    app.config
+        .plugins_active
+        .insert("acme.first".to_owned(), true);
     reload_plugins(&mut app, &root);
     assert_eq!(app.settings.listed.plugin_update_count(), 2);
 
-    // 取消第一个插件的替换确认后继续第二个，确认后替换并清除它的更新提示。
+    // 同源「全部更新」直接依次完成替换，不逐个弹出替换确认，且已开启的插件保持开启。
     app.update_all_plugins();
-    assert!(
-        app.overlays
-            .alert
-            .as_ref()
-            .unwrap()
-            .message
-            .contains("acme.first")
-    );
-    assert!(app.alert_key(&Key::Named(NamedKey::Escape), false));
-    assert!(
-        app.overlays
-            .alert
-            .as_ref()
-            .unwrap()
-            .message
-            .contains("acme.second")
-    );
-    assert!(app.alert_key(&Key::Named(NamedKey::Enter), false));
     assert!(app.overlays.alert.is_none());
     assert!(!app.plugin_update_all_running());
     let marker = |id: &str| fs::read_to_string(root.join(id).join("marker.txt")).unwrap();
-    assert_eq!(marker("acme.first"), "v1");
+    assert_eq!(marker("acme.first"), "v2");
     assert_eq!(marker("acme.second"), "v2");
-    assert!(app.state.plugin_update("acme.first").is_some());
+    assert_eq!(app.state.plugin_update("acme.first"), None);
     assert_eq!(app.state.plugin_update("acme.second"), None);
+    assert!(
+        app.state
+            .plugin_grants("acme.first", "2.0.0", &[])
+            .is_some()
+    );
+    assert!(
+        app.state
+            .plugin_grants("acme.second", "2.0.0", &[])
+            .is_none()
+    );
     reload_plugins(&mut app, &root);
-    assert_eq!(app.settings.listed.plugin_update_count(), 1);
+    assert_eq!(app.settings.listed.plugin_update_count(), 0);
     assert!(temp_dirs(&root).is_empty());
     delete_for_test(&dir).unwrap();
 }

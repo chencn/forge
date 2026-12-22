@@ -69,9 +69,12 @@ fn confirmation_comes_before_saving_and_cancel_runs_nothing() {
     assert!(app.run_plugin_command(0));
     press(&mut app, NamedKey::Enter);
     assert!(!app.editor.active().unwrap().is_dirty());
-    assert_eq!(app.plugin_command_runs.background.len(), 1);
+    assert_eq!(app.plugin_runtime.command_runs.background.len(), 1);
     assert_eq!(
-        app.plugin_command_runs.background[0].entry.config.args,
+        app.plugin_runtime.command_runs.background[0]
+            .entry
+            .config
+            .args,
         ["clean"]
     );
 
@@ -79,6 +82,6 @@ fn confirmation_comes_before_saving_and_cancel_runs_nothing() {
     assert!(app.run_plugin_command(0));
     press(&mut app, NamedKey::Escape);
     assert!(unsaved(&app, "new old"));
-    assert_eq!(app.plugin_command_runs.background.len(), 1);
+    assert_eq!(app.plugin_runtime.command_runs.background.len(), 1);
     delete_for_test(&dir).unwrap();
 }

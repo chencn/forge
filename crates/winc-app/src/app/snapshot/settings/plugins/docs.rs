@@ -6,10 +6,8 @@ use winc_i18n::t;
 
 use super::*;
 use crate::app::input::context_menu::{MenuCommand, MenuEntry};
-use crate::app::plugins::{
-    CommunityError, MAX_DOC_BYTES, MAX_README_BYTES, confined_path, parse_readme, readme_url,
-};
-use crate::layout::PluginDoc;
+use crate::app::plugins::{CommunityError, MAX_DOC_BYTES, confined_path, parse_readme};
+use crate::layout::{MarketDetailTab, PluginDoc};
 
 const DOCS: &str = r#"{"id":"acme.docs","name":"Docs","version":"1.0.0","winc":">=0.2.0"}"#;
 const BARE: &str = r#"{"id":"acme.bare","name":"Bare","version":"1.0.0","winc":">=0.2.0"}"#;
@@ -151,26 +149,13 @@ fn community_readme_opens_in_a_reading_tab() {
     let dir = sample_folder("settings-plugin-community-readme");
     std::fs::write(dir.join("logo.svg"), SQUARE).unwrap();
     let mut app = plugin_app(&dir);
-    app.load_community_body_for_test(
-        br#"{"items":[{"full_name":"acme/winc-zig","html_url":"https://github.com/acme/winc-zig",
-        "clone_url":"https://github.com/acme/winc-zig.git"}]}"#,
-    );
-    assert_eq!(
-        readme_url("acme/winc-zig").as_deref(),
-        Some("https://api.github.com/repos/acme/winc-zig/readme")
-    );
-    assert_eq!(readme_url("acme/../x"), None);
-    assert_eq!(readme_url("acme/a?b"), None);
-
+    app.load_community_body_for_test(super::community::COMMUNITY_SAMPLE);
     let tabs = app.editor.documents.len();
-    app.open_community_readme(0);
+    app.open_market_doc(0, MarketDetailTab::Readme);
     assert!(!app.settings.open);
     let doc = app.editor.active().unwrap();
     let tab = doc.id;
-    let title = t!(
-        "settings-plugin-community-readme-title",
-        repo = "acme/winc-zig"
-    );
+    let title = t!("settings-plugin-community-readme-title", repo = "acme.zig");
     assert_eq!(doc.name(), title);
     assert_eq!(doc.reading, Some(Reading::Loading));
     assert_eq!(app.editor.documents.len(), tabs + 1);
@@ -180,11 +165,11 @@ fn community_readme_opens_in_a_reading_tab() {
     assert_eq!(active_text(&app), text);
     settle(&mut app);
     assert!(app.preview.markdown.images.is_empty());
-    app.open_community_readme(0);
+    app.open_market_doc(0, MarketDetailTab::Readme);
     assert_eq!(app.editor.documents.len(), tabs + 1);
     assert_eq!(app.editor.active().unwrap().id, tab);
 
-    assert!(parse_readme(vec![b'#'; MAX_README_BYTES as usize + 1]).is_err());
+    assert!(parse_readme(vec![b'#'; MAX_DOC_BYTES as usize + 1]).is_err());
     assert!(parse_readme(vec![0xff, 0xfe]).is_err());
     let limited = CommunityError::RateLimited {
         without_token: false,
@@ -197,6 +182,12 @@ fn community_readme_opens_in_a_reading_tab() {
     );
     app.run_placeholder_action(crate::app::PlaceholderAction::Retry);
     assert_eq!(app.editor.active().unwrap().reading, Some(Reading::Loading));
+    // 同一提交的插件共享仓库说明，插件本身的说明仍各有一个标签。
+    app.open_market_doc(0, MarketDetailTab::Contents);
+    app.open_market_doc(1, MarketDetailTab::Contents);
+    assert_eq!(app.editor.documents.len(), tabs + 2);
+    app.open_market_doc(1, MarketDetailTab::Readme);
+    assert_eq!(app.editor.documents.len(), tabs + 3);
     delete_for_test(&dir).unwrap();
 }
 
@@ -205,27 +196,23 @@ fn community_readme_opens_in_a_reading_tab() {
 #[test]
 fn standalone_settings_opens_reading_tabs_in_the_editor_window() {
     use crate::app::plugins::PluginDocEvent;
-    use crate::winc::{EditorRequest, Request, Winc};
+    use crate::winc::{Request, Winc};
 
     let dir = sample_folder("settings-reading-tabs-in-editor");
     let mut settings = plugin_app(&dir);
     settings.window.settings_only = true;
-    settings.load_community_body_for_test(
-        br#"{"items":[{"full_name":"acme/winc-zig","html_url":"https://github.com/acme/winc-zig",
-        "clone_url":"https://github.com/acme/winc-zig.git"}]}"#,
-    );
+    settings.load_community_body_for_test(super::community::COMMUNITY_SAMPLE);
     let mut winc = Winc::new(None, None);
     let editor = winc.add_detached(blank_app(false));
     let settings_key = winc.add_detached(settings);
 
     let app = winc.app(settings_key);
     app.settings_open_release_notes();
-    app.open_community_readme(0);
-    app.open_community_overview(0);
-    let text: Arc<str> = Arc::from("# 1.1.0\n");
+    app.open_market_doc(0, MarketDetailTab::Readme);
+    app.open_market_doc(0, MarketDetailTab::Contents);
     app.plugin_doc_event(PluginDocEvent::Changelog {
         title: "Zig changelog".to_owned(),
-        text: text.clone(),
+        text: Arc::from("# 1.1.0\n"),
         sequenced: false,
     });
     assert!(app.settings.open && !app.window.hidden);
@@ -233,28 +220,10 @@ fn standalone_settings_opens_reading_tabs_in_the_editor_window() {
     assert!(app.release_notes.tab.is_none());
 
     let (requests, _) = winc.settle_for_test();
-    let expected = [
-        EditorRequest::ReleaseNotes,
-        EditorRequest::CommunityReadme(
-            "acme/winc-zig".to_owned(),
-            "https://github.com/acme/winc-zig".to_owned(),
-        ),
-        EditorRequest::CommunityOverview(
-            "acme/winc-zig".to_owned(),
-            "https://github.com/acme/winc-zig".to_owned(),
-        ),
-        EditorRequest::Changelog("Zig changelog".to_owned(), text),
-    ];
-    let requests: Vec<_> = requests
-        .into_iter()
-        .filter_map(|request| match request {
-            Request::InEditor(request) => Some(request),
-            _ => None,
-        })
-        .collect();
-    assert_eq!(requests, expected);
     for request in requests {
-        winc.run_in_editor(editor, request);
+        if let Request::InEditor(request) = request {
+            winc.run_in_editor(editor, request);
+        }
     }
 
     let app = winc.app(settings_key);
@@ -262,10 +231,7 @@ fn standalone_settings_opens_reading_tabs_in_the_editor_window() {
     assert!(app.editor.documents.iter().all(|doc| doc.reading.is_none()));
     let titles = [
         t!("workspace-release-notes-title").to_owned(),
-        t!(
-            "settings-plugin-community-readme-title",
-            repo = "acme/winc-zig"
-        ),
+        t!("settings-plugin-community-readme-title", repo = "acme.zig"),
         t!(
             "settings-plugin-community-overview-title",
             repo = "acme/winc-zig"

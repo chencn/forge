@@ -222,41 +222,6 @@ impl PluginDoc {
     }
 }
 
-/// 没有安装插件时「已安装」一组中的入门操作。
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum PluginStarter {
-    /// 从官方插件仓库选择插件安装。
-    Official,
-    /// 浏览社区插件列表。
-    Community,
-}
-
-impl PluginStarter {
-    /// 行的名称。
-    pub fn label(self) -> &'static str {
-        match self {
-            PluginStarter::Official => t!("settings-plugin-starter-official"),
-            PluginStarter::Community => t!("settings-plugin-starter-community"),
-        }
-    }
-
-    /// 名称下方的说明。
-    pub fn description(self) -> &'static str {
-        match self {
-            PluginStarter::Official => t!("settings-plugin-starter-official-desc"),
-            PluginStarter::Community => t!("settings-plugin-starter-community-desc"),
-        }
-    }
-
-    /// 右侧按钮上的文字。
-    pub fn button(self) -> &'static str {
-        match self {
-            PluginStarter::Official => t!("settings-plugin-starter-official-button"),
-            PluginStarter::Community => t!("settings-plugin-starter-community-button"),
-        }
-    }
-}
-
 /// 说明按钮文字两侧的内边距。
 const DOC_BUTTON_PAD: f32 = 12.0;
 

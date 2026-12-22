@@ -434,14 +434,11 @@ fn finish_search(app: &mut App) {
 /// 几何数据来自 `settings_layout`，与绘制、点击使用同一份布局。
 fn settings_point(app: &App, part: SettingsPart) -> (f32, f32) {
     let layout = app.settings_layout();
-    let split_action = |target: SettingsPart| {
-        layout.plugin_split.as_ref().and_then(|split| {
-            split
-                .detail_actions
-                .iter()
-                .find(|(_, candidate)| *candidate == target)
-                .map(|&(rect, _)| rect)
-        })
+    let split_action = |target| {
+        layout
+            .plugin_split
+            .as_ref()
+            .and_then(|split| split.action_rect(target))
     };
     let rect = match part {
         SettingsPart::Close => layout.close,
@@ -486,7 +483,8 @@ fn settings_point(app: &App, part: SettingsPart) -> (f32, f32) {
         SettingsPart::CommunitySelect(index) => {
             layout.row(Setting::CommunityPlugin(index)).unwrap().row
         }
-        SettingsPart::CommunityUrl(_)
+        SettingsPart::CommunityMenu(_)
+        | SettingsPart::CommunityUrl(_)
         | SettingsPart::MarketDetailTab(_)
         | SettingsPart::InstalledDetailTab(_) => split_action(part).unwrap(),
         SettingsPart::PluginBack => layout.plugin_back.unwrap(),
@@ -511,9 +509,6 @@ fn settings_point(app: &App, part: SettingsPart) -> (f32, f32) {
         SettingsPart::Check(s, index) => {
             crate::layout::plugin_check_rect(layout.row(s).unwrap().control, index)
         }
-        SettingsPart::CommunityMenu(index) => crate::layout::plugin_menu_rect(
-            layout.row(Setting::CommunityPlugin(index)).unwrap().control,
-        ),
         SettingsPart::Copy(s) | SettingsPart::Link(s) => {
             app.settings_value_area(&layout, s).unwrap()
         }

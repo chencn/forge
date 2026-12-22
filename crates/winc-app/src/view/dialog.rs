@@ -877,14 +877,30 @@ fn draw_clone(app: &mut App, frame: &mut Frame<'_>, layout: &DialogLayout) {
             );
         }
     }
-    draw_field(
-        app,
-        frame,
-        layout.branch,
-        DialogPart::Branch,
-        &plan,
-        placeholder,
-    );
+    let registry_label = match &dialog.kind {
+        FormKind::PluginGit(form) => form.registry_label(),
+        _ => None,
+    };
+    if let Some(label) = &registry_label {
+        ui_text(
+            frame,
+            app,
+            layout.branch.x,
+            layout.branch,
+            label,
+            p.text,
+            layout.branch,
+        );
+    } else {
+        draw_field(
+            app,
+            frame,
+            layout.branch,
+            DialogPart::Branch,
+            &plan,
+            placeholder,
+        );
+    }
     if layout.second.w > 0.0 {
         let hint = if new_plugin {
             t!("settings-plugin-new-name-placeholder").to_owned()
@@ -921,7 +937,11 @@ fn draw_clone(app: &mut App, frame: &mut Frame<'_>, layout: &DialogLayout) {
             draw_progress_button(app, frame, layout.confirm, &text, fraction);
         }
         None if running && !new_plugin => {
-            let confirm = t!("git-clone-running");
+            let confirm = if registry_label.is_some() {
+                t!("settings-plugin-registry-downloading")
+            } else {
+                t!("git-clone-running")
+            };
             frame.rounded(layout.confirm, RADIUS_ROW, p.accent.alpha(0.12));
             let tw = frame.measure(Font::ui(app.fonts.ui), confirm);
             let total = 18.0 + tw;

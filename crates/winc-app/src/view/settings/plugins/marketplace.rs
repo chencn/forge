@@ -3,16 +3,17 @@
 use cpui_render::{Font, Frame, Rect};
 use winc_i18n::t;
 
-use super::super::{center, draw_button, draw_switch, label, outline};
-use crate::app::{App, Focus, MenuButton};
+use super::super::{center, draw_button, draw_switch, label};
+use crate::app::App;
 use crate::icons;
 use crate::layout::{
-    CommunityView, DETAIL_PAD_X, DETAIL_PAD_Y, InstalledDetailTab, MarketDetailTab, PluginSplit,
-    PluginTab, Setting, SettingsLayout, SettingsPart, settings_thumb,
+    CommunityAction, CommunityView, DETAIL_PAD_X, DETAIL_PAD_Y, InstalledDetailTab,
+    MarketDetailTab, PluginSplit, PluginTab, Setting, SettingsLayout, SettingsPart, settings_thumb,
 };
 use crate::theme::*;
 use crate::view::{
-    ButtonRole, ScrollArea, draw_action_button, ellipsize, truncate_end, ui_text, ui_text_small,
+    ButtonRole, ScrollArea, draw_action_button, ellipsize, text_icon_center_y, truncate_end,
+    ui_text, ui_text_small,
 };
 
 /// 绘制顶部原生分段控件（市场 / 已安装 / 设置，与「外观 › 模式」一致）及右侧快捷操作按钮。
@@ -93,7 +94,7 @@ pub(crate) fn draw_split_body(
     draw_tab_bar(app, frame, layout, split);
     if split.list.w <= 0.0 {
         frame.within(split.detail, |frame| {
-            draw_marketplace_empty(app, frame, layout, split.detail);
+            draw_plugin_empty(app, frame, layout, split.detail);
         });
         return None;
     }
@@ -141,28 +142,46 @@ pub(crate) fn draw_split_body(
     caret
 }
 
-fn is_official_repo(full_name: &str) -> bool {
-    full_name
-        .split_once('/')
-        .is_some_and(|(owner, _)| owner.eq_ignore_ascii_case("DEEIX-AI"))
-}
-
-fn draw_official_pill(app: &App, frame: &mut Frame<'_>, x: f32, line: Rect, clip: Rect) -> f32 {
+/// 官方插件保留认证图标，详情有足够空间显示完整名称时再补充文字。
+fn draw_market_title(
+    app: &App,
+    frame: &mut Frame<'_>,
+    item: &crate::layout::CommunityPluginRow,
+    line: Rect,
+    detail: bool,
+    clip: Rect,
+) {
     let p = &*app.palette;
-    let text = t!("settings-plugin-official-badge");
-    let w = frame.measure(Font::ui(app.fonts.ui_small), text) + 10.0;
-    let pill = Rect::new(x.round(), line.y + (line.h - 16.0) / 2.0, w, 16.0);
-    frame.rect_clipped(pill, 4.0, p.accent.alpha(0.14), clip);
-    ui_text_small(
-        frame,
-        app,
-        pill.x + 5.0,
-        pill,
-        text,
-        p.accent,
-        clip.intersect(pill),
-    );
-    pill.right()
+    let size = if detail {
+        app.fonts.ui + 5.0
+    } else {
+        app.fonts.ui
+    };
+    let gap = if detail { 8.0 } else { 5.0 };
+    let badge = t!("settings-plugin-official-badge");
+    let icon_w = 12.0;
+    let badge_w = if detail && item.official {
+        icon_w + 4.0 + frame.measure(Font::ui(app.fonts.ui_small), badge)
+    } else {
+        icon_w
+    };
+    let show_label = detail
+        && item.official
+        && frame.measure(Font::ui(size), &item.title) + gap + badge_w <= line.w;
+    let badge_w = if show_label { badge_w } else { icon_w };
+    let official = item.official && line.w >= badge_w + gap + size;
+    let reserve = if official { gap + badge_w } else { 0.0 };
+    let title = truncate_end(frame, &item.title, size, (line.w - reserve).max(0.0));
+    let clip = clip.intersect(line);
+    let end = label(frame, app, size, (line.x, line), &title, p.text, clip);
+    if official {
+        let x = (end + gap).round();
+        let cy = text_icon_center_y(app, line, size, &title);
+        icons::done(frame, (x + icon_w / 2.0, cy), p.accent, clip);
+        if show_label {
+            ui_text_small(frame, app, x + icon_w + 4.0, line, badge, p.accent, clip);
+        }
+    }
 }
 
 fn draw_list_row_bg(
@@ -210,56 +229,15 @@ fn draw_community_list(
         let left = row.row.x + 12.0;
         let right = row.row.right() - 10.0;
         let inner_w = (right - left).max(0.0);
-        let (owner, repo) = item
-            .full_name
-            .split_once('/')
-            .unwrap_or(("", item.full_name.as_str()));
-        let title_str = if item.installed.is_some() {
-            item.title.as_str()
-        } else {
-            repo
-        };
-
-        // 第 1 行：名称 + 可选「官方」标签，右侧星标数。
         let line1 = Rect::new(left, row.row.y + 8.0, inner_w, 18.0);
-        let stars_str = item.stars.to_string();
-        let stars_w = frame.measure(Font::ui(app.fonts.ui_small), &stars_str);
-        let stars_block_w = 13.0 + stars_w;
-        let stars_x = (right - stars_block_w).max(left);
-        if stars_x > left + 30.0 {
-            icons::star(
-                frame,
-                (stars_x + 4.5, line1.y + line1.h / 2.0),
-                true,
-                p.warning.alpha(0.85),
-                clip,
-            );
-            ui_text_small(
-                frame,
-                app,
-                stars_x + 13.0,
-                line1,
-                &stars_str,
-                p.text_dim,
-                clip,
-            );
-        }
-
-        let official = is_official_repo(&item.full_name);
-        let pill_w = if official {
-            frame.measure(
-                Font::ui(app.fonts.ui_small),
-                t!("settings-plugin-official-badge"),
-            ) + 16.0
-        } else {
-            0.0
+        let version = ellipsize(frame, &item.version, app.fonts.ui_small, inner_w * 0.38);
+        let version_x = right - frame.measure(Font::ui(app.fonts.ui_small), &version);
+        ui_text_small(frame, app, version_x, line1, &version, p.text_dim, clip);
+        let title_line = Rect {
+            w: (version_x - 8.0 - left).max(0.0),
+            ..line1
         };
-        let title_room = (stars_x - 8.0 - left - pill_w).max(0.0);
-        let title = ellipsize(frame, title_str, app.fonts.ui, title_room);
-        let title_end = ui_text(frame, app, left, line1, &title, p.text, clip);
-        if official && title_end + 6.0 < stars_x - 4.0 {
-            draw_official_pill(app, frame, title_end + 6.0, line1, clip);
-        }
+        draw_market_title(app, frame, item, title_line, false, clip);
 
         // 第 2 行：单行简介（末尾省略，符合自然语言阅读习惯）。
         let line2 = Rect::new(left, row.row.y + 27.0, inner_w, 16.0);
@@ -268,24 +246,26 @@ fn draw_community_list(
             ui_text_small(frame, app, left, line2, &desc, p.text_muted, clip);
         }
 
-        // 第 3 行：作者，右侧状态（已安装 / 更新）。
+        // 第 3 行：来源仓库，右侧状态（已安装 / 更新）。
         let line3 = Rect::new(left, row.row.y + 44.0, inner_w, 14.0);
-        let status = match (item.installed, item.update) {
-            (Some(_), true) => Some((t!("settings-plugin-update"), p.accent)),
-            (Some(_), false) => Some((t!("settings-plugin-installed"), p.text_dim)),
-            (None, _) => None,
+        let status = match item.action {
+            CommunityAction::Update(_) => Some((item.action.label(), p.accent)),
+            CommunityAction::Open(_) => Some((t!("settings-plugin-installed"), p.text_dim)),
+            CommunityAction::Replace => Some((t!("settings-plugin-source-conflict"), p.text_muted)),
+            CommunityAction::Install => None,
         };
         let status_w = if let Some((text, color)) = status {
-            let w = frame.measure(Font::ui(app.fonts.ui_small), text);
-            ui_text_small(frame, app, right - w, line3, text, color, clip);
+            let text = truncate_end(frame, text, app.fonts.ui_small, inner_w);
+            let w = frame.measure(Font::ui(app.fonts.ui_small), &text);
+            ui_text_small(frame, app, right - w, line3, &text, color, line3);
             w + 8.0
         } else {
             0.0
         };
-        if !owner.is_empty() {
+        if !item.full_name.is_empty() {
             let author = ellipsize(
                 frame,
-                owner,
+                &item.full_name,
                 app.fonts.ui_small,
                 (inner_w - status_w).max(0.0),
             );
@@ -312,77 +292,50 @@ fn draw_community_detail(app: &mut App, frame: &mut Frame<'_>, split: &PluginSpl
     let x = detail.x + DETAIL_PAD_X;
     let room = (detail.w - DETAIL_PAD_X * 2.0).max(0.0);
 
-    let (_, repo) = item
-        .full_name
-        .split_once('/')
-        .unwrap_or(("", item.full_name.as_str()));
-    let title_str = if item.installed.is_some() {
-        item.title.as_str()
-    } else {
-        repo
-    };
+    let title_line = split.title_line;
+    draw_market_title(app, frame, &item, title_line, true, detail);
 
-    // 标题行 + 可选「官方」标签。
-    let title_line = Rect::new(x, detail.y + DETAIL_PAD_Y, room, 24.0);
-    let title_size = app.fonts.ui + 5.0;
-    let official = is_official_repo(&item.full_name);
-    let pill_w = if official {
-        frame.measure(
-            Font::ui(app.fonts.ui_small),
-            t!("settings-plugin-official-badge"),
-        ) + 18.0
-    } else {
-        0.0
-    };
-    let title = ellipsize(frame, title_str, title_size, (room - pill_w).max(0.0));
-    let title_end = label(
-        frame,
-        app,
-        title_size,
-        (x, title_line),
-        &title,
-        p.text,
-        detail,
-    );
-    if official {
-        draw_official_pill(app, frame, title_end + 8.0, title_line, detail);
-    }
-
-    // 元信息行：可点击的 owner/repo ↗ 链接 · ★ 128 · 2026-11-20。
+    // 元信息行：可点击的 owner/repo ↗ 链接 · 版本 · 2026-11-20。
     let meta_line = Rect::new(x, title_line.bottom() + 4.0, room, 18.0);
-    let url_hovered = app.settings.hover == Some(SettingsPart::CommunityUrl(selected));
-    let repo_label = format!("{} ↗", item.full_name);
-    let repo_color = if url_hovered { p.accent } else { p.text_muted };
-    let mut mx = ui_text_small(frame, app, x, meta_line, &repo_label, repo_color, detail);
-    if url_hovered {
-        frame.rect_clipped(
-            Rect::new(x, meta_line.bottom() - 2.0, (mx - x).max(0.0), 1.0),
-            0.0,
-            p.accent.alpha(0.65),
-            detail,
+    let url = SettingsPart::CommunityUrl(selected);
+    if let Some(repo) = split.action_rect(url) {
+        let hovered = app.settings.hover == Some(url);
+        let color = if hovered { p.accent } else { p.text_muted };
+        let font = Font::ui(app.fonts.ui_small);
+        let repo_label = format!("{} ↗", item.full_name);
+        let text = ellipsize(frame, &repo_label, app.fonts.ui_small, repo.w);
+        let end = ui_text_small(frame, app, x, repo, &text, color, repo);
+        if hovered {
+            frame.rect_clipped(
+                Rect::new(x, repo.bottom() - 2.0, end - x, 1.0),
+                0.0,
+                p.accent.alpha(0.65),
+                repo,
+            );
+        }
+        let sep = "  ·  ";
+        let mx = ui_text_small(
+            frame,
+            app,
+            repo.right(),
+            meta_line,
+            sep,
+            p.text_dim,
+            meta_line,
         );
-    }
-    mx = ui_text_small(frame, app, mx, meta_line, "  ·  ", p.text_dim, detail);
-    icons::star(
-        frame,
-        (mx + 4.5, meta_line.y + meta_line.h / 2.0),
-        true,
-        p.warning.alpha(0.85),
-        detail,
-    );
-    let stars = item.stars.to_string();
-    mx = ui_text_small(
-        frame,
-        app,
-        mx + 13.0,
-        meta_line,
-        &stars,
-        p.text_muted,
-        detail,
-    );
-    if !item.pushed_at.is_empty() {
-        let updated = format!("  ·  {}", item.pushed_at);
-        ui_text_small(frame, app, mx, meta_line, &updated, p.text_dim, detail);
+        let version = ellipsize(
+            frame,
+            &item.version,
+            app.fonts.ui_small,
+            (meta_line.right() - mx).max(0.0),
+        );
+        let mx = ui_text_small(frame, app, mx, meta_line, &version, p.text_muted, meta_line);
+        if !item.pushed_at.is_empty() {
+            let updated = format!("{sep}{}", item.pushed_at);
+            if frame.measure(font, &updated) <= meta_line.right() - mx {
+                ui_text_small(frame, app, mx, meta_line, &updated, p.text_dim, meta_line);
+            }
+        }
     }
 
     // 操作栏（只保留主操作与 ⋯，去除与正文重复的文档按钮）。
@@ -390,12 +343,11 @@ fn draw_community_detail(app: &mut App, frame: &mut Frame<'_>, split: &PluginSpl
         let hovered = app.settings.hover == Some(part);
         match part {
             SettingsPart::Action(Setting::CommunityPlugin(_)) => {
-                let (text, role) = match (item.installed, item.update) {
-                    (None, _) => (t!("settings-plugin-community-install"), ButtonRole::Primary),
-                    (Some(_), true) => (t!("settings-plugin-update"), ButtonRole::Primary),
-                    (Some(_), false) => (t!("common-open"), ButtonRole::Normal),
+                let role = match item.action {
+                    CommunityAction::Open(_) | CommunityAction::Replace => ButtonRole::Normal,
+                    CommunityAction::Install | CommunityAction::Update(_) => ButtonRole::Primary,
                 };
-                draw_action_button(app, frame, rect, text, role, true, hovered);
+                draw_action_button(app, frame, rect, item.action.label(), role, true, hovered);
             }
             SettingsPart::CommunityMenu(_) => {
                 draw_button(frame, p, rect, detail, hovered, false);
@@ -410,7 +362,7 @@ fn draw_community_detail(app: &mut App, frame: &mut Frame<'_>, split: &PluginSpl
         }
     }
 
-    // 原生分段子标签：「详情」 | 「包含插件」（与主操作按钮合并在同一行）。
+    // 原生分段子标签：「详情」 | 「仓库说明」。
     let active_sub = app.settings.listed.market_detail_tab;
     draw_sub_tabs(app, frame, split, detail, |part| match part {
         SettingsPart::MarketDetailTab(kind) => Some((
@@ -423,32 +375,11 @@ fn draw_community_detail(app: &mut App, frame: &mut Frame<'_>, split: &PluginSpl
         _ => None,
     });
 
-    // 分隔线。
-    let div_y = split.sub_tab_track.bottom() + 10.0;
-    frame.rect(Rect::new(x, div_y, room, 1.0), p.separator);
-
-    // 可滚动正文区（内联 Markdown 渲染 + 免责声明）。
-    let scroll_area = Rect::new(
-        detail.x,
-        div_y + 1.0,
-        detail.w,
-        (detail.bottom() - div_y - 1.0).max(0.0),
-    );
+    let scroll_area = split.detail_body();
+    frame.rect(Rect::new(x, scroll_area.y - 1.0, room, 1.0), p.separator);
     let scroll = app.settings.plugin_detail_scroll;
     let start_y = scroll_area.y + 14.0 - scroll;
-    let doc_state = match active_sub {
-        MarketDetailTab::Readme => app
-            .settings
-            .community_readme_cache
-            .get(&item.full_name)
-            .cloned(),
-        MarketDetailTab::Contents => app
-            .settings
-            .community_overview_cache
-            .get(&item.full_name)
-            .cloned(),
-    };
-
+    let doc_state = app.market_readme(selected).cloned();
     let body_fade = app
         .settings
         .plugin_body_fade
@@ -469,25 +400,33 @@ fn draw_community_detail(app: &mut App, frame: &mut Frame<'_>, split: &PluginSpl
                         scroll_area,
                     );
                 }
-                Some(crate::app::CommunityInlineReadme::Loading) => {
+                state => {
+                    let loading = matches!(state, Some(crate::app::CommunityInlineReadme::Loading));
                     if active_sub == MarketDetailTab::Readme
                         && !item.description.is_empty()
                         && room > 20.0
                     {
-                        let lines = crate::layout::wrap_text(&item.description, room, |text| {
+                        for line in crate::layout::wrap_text(&item.description, room, |text| {
                             frame.measure(Font::ui(app.fonts.ui), text)
-                        });
-                        for line in lines {
-                            let at = Rect::new(x, y, room, 20.0);
-                            ui_text(frame, app, x, at, line, p.text, scroll_area);
+                        }) {
+                            ui_text(
+                                frame,
+                                app,
+                                x,
+                                Rect::new(x, y, room, 20.0),
+                                line,
+                                p.text,
+                                scroll_area,
+                            );
                             y += 20.0;
                         }
-                        y += 14.0;
+                        if loading {
+                            y += 14.0;
+                        }
                     }
-                    y = draw_readme_skeleton(app, frame, x, y, room, scroll_area);
-                }
-                _ => {
-                    if active_sub == MarketDetailTab::Contents {
+                    if loading {
+                        y = draw_readme_skeleton(app, frame, x, y, room, scroll_area);
+                    } else if active_sub == MarketDetailTab::Contents {
                         let empty = t!("settings-plugin-community-overview-none");
                         ui_text_small(
                             frame,
@@ -499,38 +438,10 @@ fn draw_community_detail(app: &mut App, frame: &mut Frame<'_>, split: &PluginSpl
                             scroll_area,
                         );
                         y += 24.0;
-                    } else if !item.description.is_empty() && room > 20.0 {
-                        let lines = crate::layout::wrap_text(&item.description, room, |text| {
-                            frame.measure(Font::ui(app.fonts.ui), text)
-                        });
-                        for line in lines {
-                            let at = Rect::new(x, y, room, 20.0);
-                            ui_text(frame, app, x, at, line, p.text, scroll_area);
-                            y += 20.0;
-                        }
                     }
                 }
             }
-
-            // 底部轻量免责声明（随正文滚动，内容短时停靠在底部）。
-            let notice = t!("settings-plugin-community-notice");
-            let notice_lines = crate::layout::wrap_text(notice, room, |text| {
-                frame.measure(Font::ui(app.fonts.ui_small), text)
-            });
-            let notice_h = notice_lines.len() as f32 * SETTINGS_DESC_LINE;
-            let natural_notice_y = y + 20.0;
-            let notice_y = (scroll_area.bottom() - DETAIL_PAD_Y - notice_h).max(natural_notice_y);
-            for (i, line) in notice_lines.into_iter().enumerate() {
-                let at = Rect::new(
-                    x,
-                    notice_y + i as f32 * SETTINGS_DESC_LINE,
-                    room,
-                    SETTINGS_DESC_LINE,
-                );
-                ui_text_small(frame, app, x, at, line, p.text_dim, scroll_area);
-            }
-            // 用未贴底的自然结束坐标计算内容高度，避免随 `scroll` 递增导致 `max_scroll` 无限增长。
-            y = natural_notice_y + notice_h + DETAIL_PAD_Y;
+            y += DETAIL_PAD_Y;
         });
     });
 
@@ -588,7 +499,22 @@ fn draw_installed_list(
             (row.row.right() - 10.0 - left).max(0.0),
             16.0,
         );
-        let sub = ellipsize(frame, detail, app.fonts.ui_small, line2.w);
+        // 详情中已有完整 ID，列表优先保留状态和版本。
+        let summary = if frame.measure(Font::ui(app.fonts.ui_small), detail) > line2.w
+            && let Some((summary, id)) = detail.rsplit_once(" · ")
+            && app
+                .settings
+                .listed
+                .plugin_details_page
+                .get(index)
+                .and_then(|info| info.id.as_deref())
+                == Some(id)
+        {
+            summary
+        } else {
+            detail
+        };
+        let sub = truncate_end(frame, summary, app.fonts.ui_small, line2.w);
         let color = if warning {
             p.warning
         } else if sub.contains('→') {
@@ -630,25 +556,9 @@ fn draw_installed_detail(
     let room = (detail.w - DETAIL_PAD_X * 2.0).max(0.0);
 
     // 标题。
-    let title_line = Rect::new(x, detail.y + DETAIL_PAD_Y, room, 24.0);
+    let title_line = split.title_line;
     let title_size = app.fonts.ui + 5.0;
-    let title_room = if split.sub_tabs.is_empty() {
-        let actions_left = split
-            .detail_actions
-            .iter()
-            .filter(|(_, part)| {
-                matches!(
-                    part,
-                    SettingsPart::PluginUpdate(_) | SettingsPart::PluginMenu(_)
-                )
-            })
-            .map(|(rect, _)| rect.x)
-            .fold(x + room, f32::min);
-        (actions_left - x - 12.0).max(0.0)
-    } else {
-        room
-    };
-    let title = ellipsize(frame, &name, title_size, title_room);
+    let title = ellipsize(frame, &name, title_size, title_line.w);
     label(
         frame,
         app,
@@ -656,7 +566,7 @@ fn draw_installed_detail(
         (x, title_line),
         &title,
         p.text,
-        detail,
+        title_line,
     );
 
     // 状态 · 版本 · ID。
@@ -671,11 +581,14 @@ fn draw_installed_detail(
     .flatten()
     .enumerate()
     {
-        if mx >= x + room {
-            break;
-        }
         if i > 0 {
-            mx = ui_text_small(frame, app, mx, meta_line, "  ·  ", p.text_dim, detail);
+            let sep = "  ·  ";
+            if mx + frame.measure(Font::ui(app.fonts.ui_small), sep) + app.fonts.ui_small
+                > meta_line.right()
+            {
+                break;
+            }
+            mx = ui_text_small(frame, app, mx, meta_line, sep, p.text_dim, meta_line);
         }
         let color = if i == 0 {
             if warning {
@@ -689,10 +602,10 @@ fn draw_installed_detail(
             p.text_muted
         };
         let chunk = ellipsize(frame, text, app.fonts.ui_small, (x + room - mx).max(0.0));
-        mx = ui_text_small(frame, app, mx, meta_line, &chunk, color, detail);
+        mx = ui_text_small(frame, app, mx, meta_line, &chunk, color, meta_line);
     }
 
-    // 操作栏（标题行右侧：更新 + ⋯）。
+    // 更新与更多操作。
     for &(rect, part) in &split.detail_actions {
         let hovered = app.settings.hover == Some(part);
         match part {
@@ -708,25 +621,7 @@ fn draw_installed_detail(
                 );
             }
             SettingsPart::PluginMenu(index) => {
-                let open = app.overlays.menu_button == Some(MenuButton::PluginMenu(index));
-                let pressed = app.pointer.settings_plugin_pressed == Some(part) && hovered;
-                draw_button(frame, p, rect, detail, hovered, pressed || open);
-                let focused = app.settings.keyboard
-                    && app.focus == Focus::Settings
-                    && app.settings.selected == Setting::PluginActions(index);
-                if focused {
-                    outline(frame, p.accent, rect, RADIUS_ROW, detail);
-                }
-                icons::more(
-                    frame,
-                    center(rect),
-                    if hovered || open {
-                        p.text
-                    } else {
-                        p.text_muted
-                    },
-                    detail,
-                );
+                super::draw_plugin_menu(app, frame, index, rect, detail)
             }
             _ => {}
         }
@@ -738,20 +633,8 @@ fn draw_installed_detail(
         _ => None,
     });
 
-    // 分隔线。
-    let div_y = if split.sub_tab_track.h > 0.0 {
-        split.sub_tab_track.bottom() + 10.0
-    } else {
-        detail.y + DETAIL_PAD_Y + 52.0
-    };
-    frame.rect(Rect::new(x, div_y, room, 1.0), p.separator);
-
-    let scroll_area = Rect::new(
-        detail.x,
-        div_y + 1.0,
-        detail.w,
-        (detail.bottom() - div_y - 1.0).max(0.0),
-    );
+    let scroll_area = split.detail_body();
+    frame.rect(Rect::new(x, scroll_area.y - 1.0, room, 1.0), p.separator);
     let scroll = app.settings.plugin_detail_scroll;
 
     let body_fade = app
@@ -899,19 +782,31 @@ fn draw_installed_detail(
     None
 }
 
-fn draw_marketplace_empty(app: &App, frame: &mut Frame<'_>, layout: &SettingsLayout, area: Rect) {
+fn draw_plugin_empty(app: &App, frame: &mut Frame<'_>, layout: &SettingsLayout, area: Rect) {
     let p = &*app.palette;
     let cx = area.x + area.w / 2.0;
 
-    if let Some(row) = layout.row(Setting::CommunityLoad) {
-        let prompt = t!("settings-plugin-starter-community-desc");
-        let pw = frame.measure(Font::ui(app.fonts.ui), prompt);
+    if let Some(row) = layout
+        .row(Setting::CommunityLoad)
+        .or_else(|| layout.row(Setting::PluginStarter))
+    {
+        let (prompt, button) = if row.setting == Setting::PluginStarter {
+            (
+                app.plugin_catalog_problem()
+                    .unwrap_or_else(|| Setting::PluginsEmpty.label()),
+                t!("settings-plugin-tab-marketplace"),
+            )
+        } else {
+            (t!("settings-plugin-community-prompt"), row.setting.label())
+        };
+        let prompt = ellipsize(frame, prompt, app.fonts.ui, row.row.w);
+        let pw = frame.measure(Font::ui(app.fonts.ui), &prompt);
         ui_text(
             frame,
             app,
             (cx - pw / 2.0).round(),
-            Rect::new(area.x, row.control.y - 30.0, area.w, 20.0),
-            prompt,
+            Rect::new(area.x, row.row.y, area.w, 20.0),
+            &prompt,
             p.text_muted,
             area,
         );
@@ -920,17 +815,23 @@ fn draw_marketplace_empty(app: &App, frame: &mut Frame<'_>, layout: &SettingsLay
             app,
             frame,
             row.control,
-            row.setting.label(),
+            button,
             ButtonRole::Primary,
             true,
             hovered,
         );
-    } else if let Some(row) = layout.row(Setting::CommunityStatus) {
-        let loading = matches!(app.settings.listed.community, CommunityView::Loading);
-        let text = match &app.settings.listed.community {
-            CommunityView::Loading => t!("settings-plugin-community-loading"),
-            _ if !app.settings.listed.plugin_filter.is_empty() => t!("settings-plugin-no-matches"),
-            _ => t!("settings-plugin-community-empty"),
+    } else if let Some(row) = layout
+        .row(Setting::CommunityStatus)
+        .or_else(|| layout.row(Setting::PluginsEmpty))
+    {
+        let loading = row.setting == Setting::CommunityStatus
+            && matches!(app.settings.listed.community, CommunityView::Loading);
+        let text = if loading {
+            t!("settings-plugin-community-loading")
+        } else if !app.settings.listed.plugin_filter.is_empty() {
+            t!("settings-plugin-no-matches")
+        } else {
+            t!("settings-plugin-community-empty")
         };
         let tw = frame.measure(Font::ui(app.fonts.ui), text);
         if loading {
@@ -959,7 +860,7 @@ fn draw_marketplace_empty(app: &App, frame: &mut Frame<'_>, layout: &SettingsLay
         let heading = t!("settings-plugin-error");
         let hw = frame.measure(Font::ui(app.fonts.ui), heading);
         let hx = (cx - (hw + 18.0) / 2.0).round();
-        let top = Rect::new(area.x, row.control.y - 52.0, area.w, 20.0);
+        let top = Rect::new(area.x, row.row.y, area.w, 20.0);
         icons::warning(frame, (hx + 6.0, top.y + top.h / 2.0), p.warning, area);
         ui_text(frame, app, hx + 18.0, top, heading, p.warning, area);
 
@@ -991,25 +892,6 @@ fn draw_marketplace_empty(app: &App, frame: &mut Frame<'_>, layout: &SettingsLay
             hovered,
         );
     }
-
-    // 底部居中轻量免责声明。
-    let notice = t!("settings-plugin-community-notice");
-    let max_w = (area.w - 48.0).clamp(120.0, 440.0);
-    let lines = crate::layout::wrap_text(notice, max_w, |s| {
-        frame.measure(Font::ui(app.fonts.ui_small), s)
-    });
-    let total_h = lines.len() as f32 * SETTINGS_DESC_LINE;
-    let y0 = area.bottom() - 20.0 - total_h;
-    for (i, line) in lines.into_iter().enumerate() {
-        let lw = frame.measure(Font::ui(app.fonts.ui_small), line);
-        let at = Rect::new(
-            (cx - lw / 2.0).round(),
-            y0 + i as f32 * SETTINGS_DESC_LINE,
-            lw,
-            SETTINGS_DESC_LINE,
-        );
-        ui_text_small(frame, app, at.x, at, line, p.text_dim, area);
-    }
 }
 
 /// 绘制右侧详情区的原生分段子标签（与顶部 `segment_track` 样式完全一致）。
@@ -1020,20 +902,18 @@ fn draw_sub_tabs(
     clip: Rect,
     describe: impl Fn(SettingsPart) -> Option<(bool, &'static str)>,
 ) {
-    if split.sub_tabs.is_empty() || split.sub_tab_track.h <= 0.0 {
+    if split.sub_tab_track.h <= 0.0 {
         return;
     }
     let p = &*app.palette;
     let to_slot = split
-        .sub_tabs
+        .detail_actions
         .iter()
         .find_map(|&(rect, part)| describe(part).and_then(|(active, _)| active.then_some(rect)));
     let active_slot = to_slot.map(|to| match app.settings.plugin_subtab_slide {
         Some((from_part, clock)) => split
-            .sub_tabs
-            .iter()
-            .find(|&&(_, part)| part == from_part)
-            .map_or(to, |&(from, _)| slide_rect(from, to, clock)),
+            .action_rect(from_part)
+            .map_or(to, |from| slide_rect(from, to, clock)),
         None => to,
     });
     crate::view::controls::segment_track(
@@ -1044,7 +924,7 @@ fn draw_sub_tabs(
         active_slot,
         clip,
     );
-    for &(rect, part) in &split.sub_tabs {
+    for &(rect, part) in &split.detail_actions {
         let Some((active, text)) = describe(part) else {
             continue;
         };
@@ -1057,9 +937,10 @@ fn draw_sub_tabs(
         } else {
             p.text_muted
         };
-        let tw = frame.measure(Font::ui(app.fonts.ui_small), text);
+        let text = truncate_end(frame, text, app.fonts.ui_small, (rect.w - 4.0).max(0.0));
+        let tw = frame.measure(Font::ui(app.fonts.ui_small), &text);
         let tx = (rect.x + (rect.w - tw) / 2.0).round();
-        ui_text_small(frame, app, tx, rect, text, color, clip);
+        ui_text_small(frame, app, tx, rect, &text, color, rect.intersect(clip));
     }
 }
 

@@ -22,26 +22,58 @@ const PLUGIN_CHECK_H: f32 = 20.0;
 /// 两行高的插件多选设置中第一个勾选框与行上沿的距离，使它与名称垂直居中对齐。
 const PLUGIN_CHECKS_TOP: f32 = 8.0;
 
-/// 社区插件列表中单行的展示数据。
+/// 插件列表中单行的展示数据。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CommunityPluginRow {
-    /// 行标题：已安装时为插件名称，否则为仓库全名。
+    /// 社区插件唯一标识。
+    pub id: String,
+    /// 按当前语言显示的插件名称。
     pub title: String,
     /// 仓库全名（`owner/name`）。
     pub full_name: String,
     /// 经过清理和截断的简介。
     pub description: String,
-    /// GitHub 星标数。
-    pub stars: u64,
-    /// 最近推送日期（`YYYY-MM-DD`），缺失时为空。
+    /// 插件版本号。
+    pub version: String,
+    /// 是否为官方收录插件。
+    pub official: bool,
+    /// 收录版本的提交日期（`YYYY-MM-DD`），缺失时为空。
     pub pushed_at: String,
-    /// 从该仓库根目录安装的插件在安装列表中的序号。
-    pub installed: Option<usize>,
-    /// 已安装的插件是否有可用更新。
-    pub update: bool,
+    /// 右侧操作按钮对应的动作。
+    pub action: CommunityAction,
 }
 
-/// 社区插件列表当前展示状态。
+/// 列表状态、按钮与点击行为使用同一个来源判断。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CommunityAction {
+    /// 未安装：点击安装。
+    Install,
+    /// 存在同名/替换来源：点击替换安装。
+    Replace,
+    /// 已安装：点击打开对应已安装插件序号。
+    Open(usize),
+    /// 有更新：点击更新对应已安装插件序号。
+    Update(usize),
+}
+
+impl CommunityAction {
+    /// 返回按钮展示文字。
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Install => t!("settings-plugin-community-install"),
+            Self::Replace => t!("cmd-replace"),
+            Self::Open(_) => t!("common-open"),
+            Self::Update(_) => t!("settings-plugin-update"),
+        }
+    }
+
+    /// 该动作是否会发起安装。
+    pub fn can_install(self) -> bool {
+        matches!(self, Self::Install | Self::Replace)
+    }
+}
+
+/// 插件列表当前展示状态。
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub enum CommunityView {
     /// 尚未请求列表。
@@ -49,7 +81,7 @@ pub enum CommunityView {
     NotLoaded,
     /// 正在请求列表。
     Loading,
-    /// 已加载仓库列表，可能为空。
+    /// 已加载插件列表，可能为空。
     Loaded(Vec<CommunityPluginRow>),
     /// 加载失败的原因。
     Error(String),
@@ -238,11 +270,7 @@ impl Listed {
     }
 
     /// 返回「已安装」右侧详情某个子标签对应的设置分组。
-    pub(super) fn plugin_tab_sections(
-        &self,
-        plugin: usize,
-        tab: InstalledDetailTab,
-    ) -> Vec<Section> {
+    fn plugin_tab_sections(&self, plugin: usize, tab: InstalledDetailTab) -> Vec<Section> {
         let mut sections = Vec::new();
         match tab {
             InstalledDetailTab::Overview => {}
@@ -312,10 +340,7 @@ impl Listed {
                 if installed.is_empty() {
                     installed.push(Setting::PluginsEmpty);
                     if self.plugin_filter.is_empty() {
-                        installed.extend(
-                            [PluginStarter::Official, PluginStarter::Community]
-                                .map(Setting::PluginStarter),
-                        );
+                        installed.push(Setting::PluginStarter);
                     }
                 }
                 sections.push(Section {
@@ -383,7 +408,7 @@ impl Listed {
         if let CommunityView::Loaded(items) = &self.community {
             self.community_matches
                 .extend(items.iter().enumerate().filter_map(|(index, item)| {
-                    let found = [&item.title, &item.full_name, &item.description];
+                    let found = [&item.id, &item.title, &item.full_name, &item.description];
                     found.into_iter().any(|text| matches(text)).then_some(index)
                 }));
         }
@@ -555,40 +580,6 @@ impl Listed {
                 let lines =
                     crate::wrap_text(text, room, |line| measure(line, SettingsText::Description));
                 Some(SETTINGS_ROW_TALL + lines.len().saturating_sub(1) as f32 * SETTINGS_DESC_LINE)
-            }
-            Setting::PluginStarter(starter) => {
-                let room = description_room(row, control);
-                let lines = crate::wrap_text(starter.description(), room, |line| {
-                    measure(line, SettingsText::Description)
-                });
-                Some(SETTINGS_ROW_TALL + lines.len().saturating_sub(1) as f32 * SETTINGS_DESC_LINE)
-            }
-            Setting::CommunityRetry => {
-                let text = match &self.community {
-                    CommunityView::Error(message) => message.as_str(),
-                    _ => "",
-                };
-                let room = description_room(row, control);
-                let lines =
-                    crate::wrap_text(text, room, |line| measure(line, SettingsText::Description));
-                Some(SETTINGS_ROW_TALL + lines.len().saturating_sub(1) as f32 * SETTINGS_DESC_LINE)
-            }
-            Setting::CommunityPlugin(index) => {
-                let CommunityView::Loaded(items) = &self.community else {
-                    return None;
-                };
-                let item = items.get(index)?;
-                let room = description_room(row, plugin_menu_rect(control));
-                let desc_lines = if item.description.is_empty() {
-                    0
-                } else {
-                    crate::wrap_text(&item.description, room, |line| {
-                        measure(line, SettingsText::Description)
-                    })
-                    .len()
-                };
-                let sub_lines = desc_lines + 1;
-                Some(SETTINGS_ROW_TALL + sub_lines.saturating_sub(1) as f32 * SETTINGS_DESC_LINE)
             }
             Setting::PluginHeader(_) => Some(SETTINGS_ROW_TALL + 8.0),
             Setting::PluginProvides(plugin) => self.plugin_provides_height(plugin, row, measure),

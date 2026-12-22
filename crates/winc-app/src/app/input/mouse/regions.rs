@@ -286,48 +286,17 @@ impl App {
                 self.pointer.settings_plugin_pressed = Some(part);
             }
             Some(SettingsPart::PluginTab(tab)) => {
-                let prev = self.settings.listed.plugin_tab;
-                if prev != tab {
-                    self.settings.listed.plugin_tab = tab;
-                    self.settings.scroll = 0.0;
-                    self.settings.plugin_detail_scroll = 0.0;
-                    self.settings.plugin_subtab_slide = None;
-                    self.settings.cache = None;
-                    if self.animations_on() {
-                        self.settings.plugin_tab_slide = Some((
-                            prev,
-                            crate::app::animation::Clock::new(crate::app::animation::DETAILS_FADE),
-                        ));
-                    }
-                    self.start_plugin_detail_fade();
-                    if tab == crate::layout::PluginTab::Marketplace {
-                        self.ensure_community_inline_readme(
-                            self.settings.listed.selected_community,
-                        );
-                    } else if tab == crate::layout::PluginTab::Installed {
-                        let sel = self.settings.listed.selected_installed;
-                        self.prepare_installed_plugin_detail(sel);
-                    }
+                if self.settings.listed.plugin_tab != tab {
+                    self.show_plugin_tab(tab);
                 }
             }
             Some(SettingsPart::MarketDetailTab(tab)) => {
                 let prev = self.settings.listed.market_detail_tab;
                 if prev != tab {
                     self.settings.listed.market_detail_tab = tab;
-                    self.settings.plugin_detail_scroll = 0.0;
-                    if self.animations_on() {
-                        self.settings.plugin_subtab_slide = Some((
-                            SettingsPart::MarketDetailTab(prev),
-                            crate::app::animation::Clock::new(crate::app::animation::DETAILS_FADE),
-                        ));
-                    }
-                    self.start_plugin_body_fade();
+                    self.switch_plugin_detail_tab(SettingsPart::MarketDetailTab(prev));
                     let sel = self.settings.listed.selected_community;
-                    if tab == crate::layout::MarketDetailTab::Contents {
-                        self.ensure_community_inline_overview(sel);
-                    } else {
-                        self.ensure_community_inline_readme(sel);
-                    }
+                    self.ensure_community_inline_readme(sel);
                 }
             }
             Some(SettingsPart::InstalledDetailTab(tab)) => {
@@ -335,14 +304,7 @@ impl App {
                 if prev != tab {
                     self.settings_leave_field();
                     self.settings.listed.installed_detail_tab = tab;
-                    self.settings.plugin_detail_scroll = 0.0;
-                    if self.animations_on() {
-                        self.settings.plugin_subtab_slide = Some((
-                            SettingsPart::InstalledDetailTab(prev),
-                            crate::app::animation::Clock::new(crate::app::animation::DETAILS_FADE),
-                        ));
-                    }
-                    self.start_plugin_body_fade();
+                    self.switch_plugin_detail_tab(SettingsPart::InstalledDetailTab(prev));
                     let sel = self.settings.listed.selected_installed;
                     self.prepare_installed_plugin_detail(sel);
                 }
@@ -351,9 +313,7 @@ impl App {
                 if self.settings.listed.selected_installed != index {
                     self.settings_leave_field();
                     self.settings.listed.selected_installed = index;
-                    self.settings.plugin_detail_scroll = 0.0;
-                    self.settings.plugin_subtab_slide = None;
-                    self.start_plugin_detail_fade();
+                    self.reset_plugin_detail();
                 }
                 self.settings.selected = crate::layout::Setting::Plugin(index);
                 self.prepare_installed_plugin_detail(index);
@@ -362,9 +322,7 @@ impl App {
                 if self.settings.listed.selected_community != index {
                     self.settings.listed.selected_community = index;
                     self.settings.listed.market_detail_tab = crate::layout::MarketDetailTab::Readme;
-                    self.settings.plugin_detail_scroll = 0.0;
-                    self.settings.plugin_subtab_slide = None;
-                    self.start_plugin_detail_fade();
+                    self.reset_plugin_detail();
                 }
                 self.settings.selected = crate::layout::Setting::CommunityPlugin(index);
                 self.ensure_community_inline_readme(index);

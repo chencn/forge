@@ -1,7 +1,8 @@
 //! 在目录、克隆的仓库或压缩包中查找插件。
 //!
-//! 根目录有普通的 `plugin.json` 时整个来源是一个插件。否则第一层子目录中每个含有普通
-//! `plugin.json` 的目录各是一个插件，以点号开头的目录和符号链接不参与查找。
+//! 可以选择单个插件目录、仓库根目录或 `plugins/` 目录。仓库中的插件位于
+//! `plugins/<目录>/`，压缩包额外允许一层仓库包装目录。查找不递归进入其他目录，
+//! 以点号开头的目录和符号链接不参与查找。
 
 use std::collections::BTreeSet;
 
@@ -66,8 +67,8 @@ pub(super) fn within_limit<T>(found: Vec<T>) -> Result<Vec<T>, String> {
     Ok(found)
 }
 
-/// 返回 `dir` 中的插件目录。根目录有 `plugin.json` 时只返回 `dir` 本身，否则返回第一层
-/// 子目录中的插件目录，没有找到时返回空列表。
+/// 返回 `dir` 中的插件目录。自身有 `plugin.json` 时只返回自身，有普通的 `plugins/`
+/// 目录时从其中查找，否则把 `dir` 作为插件集合目录，只查看直接子目录。
 ///
 /// # Errors
 ///
@@ -76,7 +77,12 @@ pub(crate) fn plugin_folders(dir: &Path) -> Result<Vec<PathBuf>, String> {
     if has_manifest(dir) {
         return Ok(vec![dir.to_path_buf()]);
     }
-    plugin_subfolders(dir)
+    let plugins = dir.join("plugins");
+    if fs::symlink_metadata(&plugins).is_ok_and(|metadata| metadata.is_dir()) {
+        plugin_subfolders(&plugins)
+    } else {
+        plugin_subfolders(dir)
+    }
 }
 
 /// 返回 `dir` 第一层子目录中的插件目录，按目录名排序。
@@ -84,7 +90,7 @@ pub(crate) fn plugin_folders(dir: &Path) -> Result<Vec<PathBuf>, String> {
 /// # Errors
 ///
 /// 目录无法读取或插件超过数量上限时返回原因。
-pub(super) fn plugin_subfolders(dir: &Path) -> Result<Vec<PathBuf>, String> {
+fn plugin_subfolders(dir: &Path) -> Result<Vec<PathBuf>, String> {
     let mut found = Vec::new();
     for entry in fs::read_dir(dir).map_err(path_problem(dir))? {
         let entry = entry.map_err(path_problem(dir))?;
@@ -102,23 +108,34 @@ pub(super) fn plugin_subfolders(dir: &Path) -> Result<Vec<PathBuf>, String> {
 
 /// 返回压缩包中各插件的目录前缀（以 `/` 结尾，位于根目录时为空串），按路径排序。
 ///
-/// 根目录有 `plugin.json` 时只有根目录。否则查找第一层目录，没有找到且包中只有一个顶层
-/// 目录时，在这个目录之下同样查找。
+/// 查找顺序与 [`plugin_folders`] 相同。没有找到且包中只有一个顶层目录时，在这个仓库
+/// 包装目录之下同样查找。
 ///
 /// # Errors
 ///
 /// 插件超过数量上限时返回原因。
 pub(super) fn zip_plugins(zip: &Archive<'_>) -> Result<Vec<String>, String> {
-    if zip.names().any(|name| name == MANIFEST) {
-        return Ok(vec![String::new()]);
-    }
-    let mut found = nested_plugins(zip, "");
+    let mut found = zip_plugins_at(zip, "");
     if found.is_empty()
         && let Some(top) = single_top(zip)
     {
-        found = nested_plugins(zip, &top);
+        found = zip_plugins_at(zip, &top);
     }
     within_limit(found)
+}
+
+/// 在压缩包的 `base` 目录下应用与本机目录相同的查找顺序。
+fn zip_plugins_at(zip: &Archive<'_>, base: &str) -> Vec<String> {
+    let manifest = format!("{base}{MANIFEST}");
+    if zip.names().any(|name| name == manifest) {
+        return vec![base.to_owned()];
+    }
+    let plugins = format!("{base}plugins/");
+    if zip.names().any(|name| name.starts_with(&plugins)) {
+        nested_plugins(zip, &plugins)
+    } else {
+        nested_plugins(zip, base)
+    }
 }
 
 /// 返回 `base` 之下第一层目录中含有 `plugin.json` 的目录前缀。
@@ -166,4 +183,24 @@ pub(super) fn found(source: String, mut items: Vec<Candidate>) -> Result<PluginF
         source,
         items,
     })))
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn repository_discovery_does_not_follow_plugin_directory_links() {
+        let temp = tempfile::tempdir().unwrap();
+        let source = temp.path().join("source");
+        let outside = temp.path().join("outside");
+        fs::create_dir_all(source.join("plugins")).unwrap();
+        fs::create_dir_all(outside.join("plugin")).unwrap();
+        fs::write(outside.join("plugin/plugin.json"), b"{}").unwrap();
+        std::os::unix::fs::symlink(outside.join("plugin"), source.join("plugins/linked")).unwrap();
+        assert!(plugin_folders(&source).unwrap().is_empty());
+        fs::remove_all(source.join("plugins")).unwrap();
+        std::os::unix::fs::symlink(&outside, source.join("plugins")).unwrap();
+        assert!(plugin_folders(&source).unwrap().is_empty());
+    }
 }

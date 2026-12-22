@@ -6,19 +6,15 @@ use crate::layout::PluginDoc;
 
 impl App {
     fn approval_at(&self, path: &Path) -> Option<PluginApproval> {
-        self.plugins
-            .as_ref()?
-            .catalog
-            .as_ref()?
-            .plugins
-            .iter()
-            .find(|plugin| plugin.folder == path)?
-            .approval()
+        self.plugin_in(path)?.approval()
     }
 
     pub(in crate::app) fn plugin_menu_entries(&self, path: &Path) -> Vec<MenuEntry> {
         let mut entries = vec![MenuEntry::Item(MenuCommand::OpenPluginFolder, true)];
-        entries.extend(self.plugin_doc_kinds(path).into_iter().map(|kind| {
+        let Some(plugin) = self.plugin_in(path) else {
+            return entries;
+        };
+        entries.extend(plugin.docs.kinds().into_iter().map(|kind| {
             let command = match kind {
                 PluginDoc::Overview => MenuCommand::ViewPluginOverview,
                 PluginDoc::Readme => MenuCommand::ViewPluginReadme,
@@ -26,11 +22,11 @@ impl App {
             };
             MenuEntry::Item(command, true)
         }));
-        if self.plugin_git_source_at(path).is_some() {
+        if self.plugin_git_update(plugin).is_some() {
             entries.push(MenuEntry::Item(MenuCommand::UpdatePluginFromGit, true));
         }
         entries.push(MenuEntry::Item(MenuCommand::RemovePlugin, true));
-        if let Some(approval) = self.approval_at(path)
+        if let Some(approval) = plugin.approval()
             && let Some(grants) =
                 self.state
                     .plugin_grants(approval.key(), &approval.version, &approval.permissions)
@@ -153,10 +149,7 @@ impl App {
         let Some(plugins) = self.plugins.as_ref() else {
             return;
         };
-        let Some(plugin) = (plugins.catalog.as_ref())
-            .and_then(|catalog| catalog.plugins.iter().find(|p| p.folder == folder))
-            .filter(|plugin| plugin.development)
-        else {
+        let Some(plugin) = self.plugin_in(folder) else {
             return;
         };
         let Some(approval) = plugin.approval() else {
@@ -174,10 +167,21 @@ impl App {
         if status(plugin, &self.state, active, plugins.project.as_ref()) != PluginStatus::On {
             return;
         }
+        let name = plugin.name().to_owned();
+        self.notify_plugin_permissions(&name, approval, pending);
+    }
+
+    /// 用一条提示列出插件等待允许的权限，点「允许」即可授予全部这些权限。
+    pub(super) fn notify_plugin_permissions(
+        &mut self,
+        name: &str,
+        approval: PluginApproval,
+        pending: Vec<Permission>,
+    ) {
         let labels: Vec<String> = pending.iter().map(Permission::label).collect();
         let message = t!(
             "settings-plugin-new-permissions",
-            name = plugin.name(),
+            name = name,
             permissions = labels.join(t!("settings-list-separator"))
         );
         let action = NoticeAction::GrantPluginPermissions(Box::new((approval, pending)));
