@@ -176,7 +176,7 @@ impl App {
             return false;
         };
         let part = inlay.hint.label.get(spot.part);
-        if jump && count == 1 {
+        if jump {
             let Some((location, name)) =
                 part.and_then(|p| Some((p.location.clone()?, p.value.clone())))
             else {

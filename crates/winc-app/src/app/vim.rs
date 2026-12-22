@@ -202,7 +202,7 @@ pub(crate) fn convert(
                     Key::Character(text) => text.chars().next().filter(char::is_ascii),
                     _ => None,
                 };
-                let c = base.or_else(|| crate::keymap::us_char(physical))?;
+                let c = base.or_else(|| winc_keymap::us_char(physical))?;
                 // `Ctrl` 与 `6` 的组合等同于 `Ctrl-^`，不论是否按住 `Shift`。
                 if ctrl && c == '6' {
                     return Some(winc_vim::Key::ctrl('^'));
@@ -212,7 +212,7 @@ pub(crate) fn convert(
             // 其余的按键以产生的字符识别，`Shift` 与 `Alt` 已体现在字符中；`Alt` 产生的非 ASCII
             // 字符不是布局所致，不按物理键位取字符。
             let c = if latin && !typed.is_ascii() && !modifiers.alt_key() {
-                match crate::keymap::us_char(physical) {
+                match winc_keymap::us_char(physical) {
                     Some(c) if modifiers.shift_key() => us_shifted(c),
                     Some(c) => c,
                     None => typed,
@@ -283,7 +283,7 @@ impl App {
         if self.bars.prompt_kind.is_vim() {
             self.layout.status
         } else {
-            crate::layout::goto_bar(self.overlay_area(), self.bars.prompt_kind.takes_text())
+            winc_layout::goto_bar(self.overlay_area(), self.bars.prompt_kind.takes_text())
         }
     }
 
@@ -1142,9 +1142,9 @@ impl App {
     /// 未完成的按键；插入模式与不适用时返回 `None`，由应用按原样执行。
     pub(in crate::app) fn vim_equivalent(
         &mut self,
-        action: crate::keymap::Action,
+        action: winc_keymap::Action,
     ) -> Option<&'static str> {
-        use crate::keymap::Action;
+        use winc_keymap::Action;
         self.vim_sync();
         let visual = match self.vim_mode()? {
             Mode::Insert => return None,

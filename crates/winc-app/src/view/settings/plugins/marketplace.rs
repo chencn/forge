@@ -6,15 +6,15 @@ use winc_i18n::t;
 use super::super::{center, draw_button, draw_switch, label};
 use crate::app::App;
 use crate::icons;
-use crate::layout::{
-    CommunityAction, CommunityView, DETAIL_PAD_X, DETAIL_PAD_Y, InstalledDetailTab,
-    MarketDetailTab, PluginSplit, PluginTab, Setting, SettingsLayout, SettingsPart, settings_thumb,
-};
-use crate::theme::*;
 use crate::view::{
     ButtonRole, ScrollArea, draw_action_button, ellipsize, text_icon_center_y, truncate_end,
     ui_text, ui_text_small,
 };
+use winc_layout::{
+    CommunityAction, CommunityView, DETAIL_PAD_X, DETAIL_PAD_Y, InstalledDetailTab,
+    MarketDetailTab, PluginSplit, PluginTab, Setting, SettingsLayout, SettingsPart, settings_thumb,
+};
+use winc_theme::*;
 
 /// 绘制顶部原生分段控件（市场 / 已安装 / 设置，与「外观 › 模式」一致）及右侧快捷操作按钮。
 pub(crate) fn draw_tab_bar(
@@ -146,7 +146,7 @@ pub(crate) fn draw_split_body(
 fn draw_market_title(
     app: &App,
     frame: &mut Frame<'_>,
-    item: &crate::layout::CommunityPluginRow,
+    item: &winc_layout::CommunityPluginRow,
     line: Rect,
     detail: bool,
     clip: Rect,
@@ -406,7 +406,7 @@ fn draw_community_detail(app: &mut App, frame: &mut Frame<'_>, split: &PluginSpl
                         && !item.description.is_empty()
                         && room > 20.0
                     {
-                        for line in crate::layout::wrap_text(&item.description, room, |text| {
+                        for line in winc_layout::wrap_text(&item.description, room, |text| {
                             frame.measure(Font::ui(app.fonts.ui), text)
                         }) {
                             ui_text(
@@ -702,7 +702,7 @@ fn draw_installed_detail(
                 // 拆分主描述与附加元信息（来源、机密设置等），避免整段用 `·` 拼接成一坨文字。
                 for (i, segment) in text.split(" · ").enumerate() {
                     if i == 0 && !segment.contains(": ") {
-                        for line in crate::layout::wrap_text(segment, room, |s| {
+                        for line in winc_layout::wrap_text(segment, room, |s| {
                             frame.measure(Font::ui(app.fonts.ui), s)
                         }) {
                             let at = Rect::new(x, y, room, 20.0);
@@ -711,7 +711,7 @@ fn draw_installed_detail(
                         }
                         y += 6.0;
                     } else {
-                        for line in crate::layout::wrap_text(segment, room, |s| {
+                        for line in winc_layout::wrap_text(segment, room, |s| {
                             frame.measure(Font::ui(app.fonts.ui_small), s)
                         }) {
                             let at = Rect::new(x, y, room, SETTINGS_DESC_LINE);
@@ -725,7 +725,7 @@ fn draw_installed_detail(
             }
 
             for problem in &info.problems {
-                let lines = crate::layout::wrap_text(problem, (room - 18.0).max(0.0), |s| {
+                let lines = winc_layout::wrap_text(problem, (room - 18.0).max(0.0), |s| {
                     frame.measure(Font::ui(app.fonts.ui_small), s)
                 });
                 icons::warning(

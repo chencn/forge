@@ -108,6 +108,20 @@ impl App {
         self.folders_changed();
     }
 
+    /// 调整附加目录的显示顺序，写回项目文件并保存工作区与会话状态，不触发磁盘移动或全量重建索引。
+    pub(in crate::app) fn reorder_extra_folder(&mut self, from: usize, to: usize) {
+        let moved =
+            (self.editor.workspace.as_mut()).is_some_and(|ws| ws.reorder_extra_folder(from, to));
+        if !moved {
+            return;
+        }
+        self.write_back_project();
+        self.remember_workspace();
+        self.remember_session();
+        self.relayout();
+        self.request_redraw();
+    }
+
     /// 返回 `path` 所在的目录（打开的目录或附加的目录）；不在其中时返回打开的目录。
     ///
     /// 新建、改名、移动以它为界，不越出所在的目录。
@@ -129,7 +143,7 @@ impl App {
         let mut name = crate::app::TextField::default();
         name.set_text(self.state.recent_alias(&folder).unwrap_or_default());
         let kind = crate::app::git::form::FormKind::RenameGroup(folder);
-        self.show_form_dialog(kind, name, crate::layout::DialogPart::Branch);
+        self.show_form_dialog(kind, name, winc_layout::DialogPart::Branch);
     }
 
     /// 更新指定目录的显示名称。
@@ -209,6 +223,7 @@ impl App {
         self.git_scan_repositories();
         self.index_folder();
         self.remember_session();
+        self.refresh_project_icon();
         self.update_window_title();
         self.relayout();
         self.request_redraw();
@@ -394,6 +409,10 @@ impl App {
             group.push(MenuEntry::Item(save, true));
         }
         if workspace.is_some() {
+            group.push(MenuEntry::Item(MenuCommand::ChangeProjectIcon, true));
+            if self.project_icon().is_some() {
+                group.push(MenuEntry::Item(MenuCommand::ResetProjectIcon, true));
+            }
             group.push(MenuEntry::Item(MenuCommand::RenameGroup, true));
             group.push(MenuEntry::Separator);
         }

@@ -461,11 +461,11 @@ impl App {
             if !parts.list.contains(x, y) {
                 return None;
             }
-            let row = parts.row_at(y, crate::layout::drawn_scroll(picker.scroll))?;
+            let row = parts.row_at(y, winc_layout::drawn_scroll(picker.scroll))?;
             Arc::clone(self.snippet_picker_entry(*picker.hits.get(row)?)?)
         } else {
             self.hits.suggest_card.filter(|card| card.contains(x, y))?;
-            let row = crate::layout::hit(&self.hits.suggest, x, y)?;
+            let row = winc_layout::hit(&self.hits.suggest, x, y)?;
             let suggest = &self.preview.markdown.suggest;
             let Some(Hit::LanguageServer(row)) = suggest.hits.get(row) else {
                 return None;

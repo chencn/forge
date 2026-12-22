@@ -113,7 +113,7 @@ fn deleting_selected_link_label_in_live_preview_removes_whole_link() {
 fn live_find_marks_follow_source_bytes_and_query_changes() {
     let text = "开头的中文段落\n\n第一处\n\n第二处\n";
     let (mut app, dir) = live_doc("md-find-marks", text);
-    assert!(app.run_action(crate::keymap::Action::Find));
+    assert!(app.run_action(winc_keymap::Action::Find));
     for query in ["第一处", "第二处"] {
         app.bars.find.input.set_text(query);
         app.bars.search.query = query.into();

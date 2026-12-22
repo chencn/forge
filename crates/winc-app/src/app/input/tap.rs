@@ -6,7 +6,7 @@ use winit::event::ElementState;
 use winit::keyboard::{Key, NamedKey};
 
 use super::*;
-use crate::keymap::{KeyCode, Lookup, Mods, RowId, Stroke};
+use winc_keymap::{KeyCode, Lookup, Mods, RowId, Stroke};
 
 /// 连按两下修饰键的最长间隔，取常见的系统双击间隔。
 const DOUBLE_TAP: Duration = Duration::from_millis(500);
@@ -30,7 +30,7 @@ impl App {
             Key::Named(NamedKey::Super) => Mods::META,
             _ => {
                 if state == ElementState::Pressed {
-                    self.taps = Taps::default();
+                    self.input.taps = Taps::default();
                 }
                 return;
             }
@@ -40,11 +40,11 @@ impl App {
                 // 修饰键状态的更新可能在按键事件之前或之后到达，两种都算单按。
                 let held = Mods::from_winit(self.pointer.modifiers);
                 let alone = held == bit || held == Mods::NONE;
-                self.taps.down = alone.then_some(bit);
+                self.input.taps.down = alone.then_some(bit);
             }
             ElementState::Pressed => {}
-            ElementState::Released if self.taps.down.take() == Some(bit) => self.tap(bit),
-            ElementState::Released => self.taps.last = None,
+            ElementState::Released if self.input.taps.down.take() == Some(bit) => self.tap(bit),
+            ElementState::Released => self.input.taps.last = None,
         }
     }
 
@@ -56,7 +56,7 @@ impl App {
             || self.overlays.has_dialog()
             || (self.settings.open && editing.is_none() && !self.settings.recording)
         {
-            self.taps.last = None;
+            self.input.taps.last = None;
             return;
         }
         let now = Instant::now();
@@ -64,7 +64,7 @@ impl App {
             key: KeyCode::Tap,
             mods: bit,
         };
-        match self.taps.last.take() {
+        match self.input.taps.last.take() {
             Some((last, at, target))
                 if last == bit && target == editing && now.duration_since(at) <= DOUBLE_TAP =>
             {
@@ -78,7 +78,7 @@ impl App {
                     let _ = (actions.into_iter()).any(|a| self.run_action(self.keyboard_action(a)));
                 }
             }
-            _ => self.taps.last = Some((bit, now, editing)),
+            _ => self.input.taps.last = Some((bit, now, editing)),
         }
     }
 }

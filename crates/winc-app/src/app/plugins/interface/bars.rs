@@ -8,7 +8,7 @@ use super::overflow::{MORE_BUTTON, place_toolbar};
 use super::selection::SelectionKey;
 use super::*;
 use crate::app::bar_buttons::PLACED;
-use crate::theme::{BUTTON, BUTTON_SMALL, TAB_GAP};
+use winc_theme::{BUTTON, BUTTON_SMALL, TAB_GAP};
 
 type ButtonId = (ButtonLocation, usize);
 
@@ -33,7 +33,7 @@ pub(crate) struct VisibleButton {
     pub(crate) index: usize,
     pub(crate) title: String,
     pub(crate) width: f32,
-    pub(crate) builtin: Option<crate::icons::LineIcon>,
+    pub(crate) builtin: Option<crate::icons::Icon>,
     pub(crate) svg: bool,
     pub(crate) pixels: Option<[Pixels; 2]>,
 }
@@ -302,7 +302,7 @@ impl App {
 
     /// 侧栏是否显示着文件视图。
     pub(super) fn file_tree_shown(&self) -> bool {
-        self.panels.sidebar.visible && self.panels.sidebar.view == crate::layout::SidebarView::Files
+        self.panels.sidebar.visible && self.panels.sidebar.view == winc_layout::SidebarView::Files
     }
 
     pub(crate) fn visible_plugin_buttons(&self, bar: ButtonLocation) -> &[VisibleButton] {
@@ -370,7 +370,7 @@ impl App {
     /// 返回位于该点的插件按钮。只返回当前显示列表中的按钮，按钮区域尚未随列表更新时也是如此。
     pub(in crate::app) fn plugin_button_at(&self, x: f32, y: f32) -> Option<ButtonId> {
         let hit =
-            |bar| crate::layout::hit(self.plugin_button_rects(bar), x, y).map(|index| (bar, index));
+            |bar| winc_layout::hit(self.plugin_button_rects(bar), x, y).map(|index| (bar, index));
         hit(ButtonLocation::TabBar)
             .or_else(|| hit(ButtonLocation::Toolbar))
             .or_else(|| hit(ButtonLocation::Sidebar))

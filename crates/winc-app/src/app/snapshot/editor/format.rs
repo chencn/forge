@@ -53,14 +53,6 @@ fn use_reindent(app: &mut App, dir: &Path) {
         .insert("rust".to_owned(), format!("'{}'", tool.display()));
 }
 
-fn text(app: &App) -> String {
-    app.editor
-        .active()
-        .unwrap()
-        .text_range(0, usize::MAX)
-        .unwrap()
-}
-
 #[test]
 fn edits_made_while_formatting_win() {
     let dir = format_folder("format-stale");
@@ -174,7 +166,7 @@ fn saving_formats_first_and_always_saves() {
     )
     .unwrap();
     app.run(Command::Insert("// raw  \n".into()));
-    app.run_action(crate::keymap::Action::SaveWithoutFormatting);
+    app.run_action(winc_keymap::Action::SaveWithoutFormatting);
     assert_eq!(app.formatting_count(), 0);
     assert!(on_disk().contains("// raw  \n"), "{}", on_disk());
     assert!(!app.editor.active().unwrap().is_dirty());

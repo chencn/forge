@@ -15,7 +15,7 @@ use winc_syntax::{Token, TokenKind};
 use super::*;
 use crate::app::editor::definition::{Place, Places, PlacesKind};
 use crate::app::{Focus, PICKER_ICON_X, PICKER_ROW, PICKER_TEXT_X, PickerPart, PlacesGhost};
-use crate::layout::PickerParts;
+use winc_layout::PickerParts;
 
 /// 文件名与行号之后、代码之前的间距（逻辑像素）。
 const CODE_GAP: f32 = 16.0;

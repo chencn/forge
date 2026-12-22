@@ -6,6 +6,9 @@
 //! 或 `.`，避免把时间（`12:30:45`）、`localhost:8080` 当成文件；文件是否存在由调用方按命令运行
 //! 时的目录查，链接还认不带行号的路径，其中的词不必带分隔符（目录、没有扩展名的文件）。
 
+use std::path::{Path, PathBuf};
+
+use super::helper::{bytes_path, reported_path};
 use winc_pty::protocol::Line;
 use winc_pty::width::cells as char_cells;
 
@@ -22,6 +25,26 @@ pub(crate) struct Location {
     pub line: Option<usize>,
     /// 列号，从 1 起；没写时为 `None`。
     pub col: Option<usize>,
+}
+
+/// 命令块的工作目录由 shell 报告，没有报告时沿用终端所在目录。
+pub(super) fn block_cwd(root: Option<&Path>, cwd: &[u8]) -> Option<PathBuf> {
+    if cwd.is_empty() {
+        root.map(PathBuf::from)
+    } else {
+        reported_path(root, bytes_path(cwd))
+    }
+}
+
+impl Location {
+    /// 报错中的绝对路径属于终端所在主机，相对路径按命令的工作目录解析。
+    pub(super) fn resolve(&self, root: Option<&Path>, cwd: Option<&Path>) -> Option<PathBuf> {
+        let path = reported_path(root, PathBuf::from(&self.path))?;
+        Some(match cwd {
+            Some(dir) if !path.is_absolute() => winc_backend::join(dir, &self.path),
+            _ => path,
+        })
+    }
 }
 
 /// 路径里可以有的字符（不含空格：带空格的路径无法识别，宁可漏掉也不乱认）。

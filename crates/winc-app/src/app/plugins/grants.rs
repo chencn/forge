@@ -2,7 +2,7 @@
 
 use super::*;
 use crate::app::input::context_menu::{MenuCommand, MenuEntry};
-use crate::layout::PluginDoc;
+use winc_layout::PluginDoc;
 
 impl App {
     fn approval_at(&self, path: &Path) -> Option<PluginApproval> {

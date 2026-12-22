@@ -4,7 +4,7 @@
 use winc_config::plugin::Permission;
 
 use super::*;
-use crate::keymap::parse_spec;
+use winc_keymap::parse_spec;
 
 fn load(app: &mut App, plugins: &Path, id: &str, permissions: &[Permission]) {
     app.config.plugins_enabled = Some(true);

@@ -6,7 +6,7 @@
 
 use super::*;
 use crate::app::{StickyRow, place_sticky_rows, sticky_limit};
-use crate::theme::SCROLLBAR_HIT;
+use winc_theme::SCROLLBAR_HIT;
 
 use super::super::editor::{draw_pinned_rows, draw_pinned_shadow, pinned_height};
 

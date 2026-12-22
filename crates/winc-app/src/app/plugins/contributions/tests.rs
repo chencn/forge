@@ -108,7 +108,7 @@ fn platform_disjoint_entries_coexist_and_only_overlapping_entries_conflict() {
     for (index, platform) in indices.iter().zip([Platform::Linux, Platform::Windows]) {
         assert!(active.commands[*index].platforms.contains(platform));
     }
-    let (stroke, second) = crate::keymap::parse_spec("ctrl+alt+j").unwrap();
+    let (stroke, second) = winc_keymap::parse_spec("ctrl+alt+j").unwrap();
     assert_eq!(
         active.shortcuts.has_key(stroke, second),
         Platform::LOCAL != Platform::Macos

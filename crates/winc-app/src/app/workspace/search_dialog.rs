@@ -7,6 +7,7 @@
 //! 位置浮窗（书签、用法、定义）的「在面板中显示」把条目放进面板，每种条目一个标签，与「搜索」标签
 //! 并列。
 
+mod dock;
 pub(crate) mod rows;
 mod session;
 
@@ -22,7 +23,7 @@ use super::global::SEARCH_DELAY;
 use super::picker::PICKER_ROW;
 use super::*;
 use crate::app::editor::definition::{Place, Places, PlacesKind};
-use crate::layout::{PanelButton, PickerParts};
+use winc_layout::{PanelButton, PickerParts};
 
 /// 对话框中输入框和预览标题行的高度（逻辑像素）。
 const FIELD_H: f32 = 28.0;
@@ -31,7 +32,7 @@ const PREVIEW_HEAD: f32 = 30.0;
 const INSET: f32 = 12.0;
 /// 卡片左右两边到内容的距离（逻辑像素），同其他对话框：输入框的边框、列表和预览中选中一行的
 /// 底色、标题的左边、关闭按钮里叉的右边都在这条线上。
-pub(crate) const SIDE: f32 = crate::theme::SETTINGS_PAD;
+pub(crate) const SIDE: f32 = winc_theme::SETTINGS_PAD;
 /// 快速打开面板的一行里，底色比行缩进的距离（逻辑像素，见 `draw_rows`）。
 const ROW_INSET: f32 = 6.0;
 /// 输入的文字、列表和预览的文件图标共用的左边（离卡片左边，逻辑像素）：输入框的边框往里
@@ -39,15 +40,25 @@ const ROW_INSET: f32 = 6.0;
 const TEXT_X: f32 = SIDE - ROW_INSET + crate::app::PICKER_ICON_X;
 /// 关闭按钮里叉的边长（逻辑像素）。
 pub(crate) const CLOSE_MARK: f32 = 7.0;
-/// 范围分段控件中一段的宽度（逻辑像素）。
-const SEGMENT_W: f32 = 72.0;
+/// 范围分段控件中一段的最小宽度与左右内边距（逻辑像素）。
+const SEGMENT_MIN_W: f32 = 52.0;
+const SEGMENT_PAD: f32 = 10.0;
+
+/// 范围分段控件三段的文案（整个项目、目录、当前文件）。
+pub(crate) fn search_scope_labels() -> [&'static str; 3] {
+    [
+        winc_i18n::t!("workspace-search-scope-project"),
+        winc_i18n::t!("workspace-search-scope-directory"),
+        winc_i18n::t!("workspace-search-scope-file"),
+    ]
+}
 /// 预览区上下的留白（逻辑像素）。
 pub(crate) const PREVIEW_PAD: f32 = 4.0;
 /// 边缘上可以拖动改变大小的宽度（逻辑像素）。
 const EDGE: f32 = 6.0;
 /// 对话框的默认大小和最小大小（逻辑像素）。
 const DEFAULT_SIZE: (f32, f32) = (760.0, 600.0);
-const MIN_SIZE: (f32, f32) = (480.0, 360.0);
+const MIN_SIZE: (f32, f32) = (520.0, 360.0);
 
 /// 对话框中可以点击的部位。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -110,6 +121,8 @@ pub(crate) struct DialogParts {
     pub bar: Rect,
     pub close: Rect,
     pub dock: Rect,
+    pub open_in_editor: Rect,
+    pub copy_all: Rect,
     /// 范围分段控件的底槽和其中的三段（整个项目、目录、当前文件）。
     pub track: Rect,
     pub scopes: [Rect; 3],
@@ -289,8 +302,8 @@ impl App {
     /// 「在文件中查找」打开在哪里：设置中没写时按键位方案，`idea`、`eclipse` 为对话框（Eclipse 的
     /// 「搜索」同样是对话框）。
     pub(crate) fn search_style(&self) -> winc_config::SearchStyle {
-        use crate::keymap::Preset;
         use winc_config::SearchStyle;
+        use winc_keymap::Preset;
         self.config.find_in_files.unwrap_or_else(|| {
             let keymap = self.config.keymap.as_deref().and_then(Preset::from_key);
             match keymap.unwrap_or_default() {
@@ -613,7 +626,7 @@ impl App {
             _ => self
                 .search_dialog
                 .open
-                .then(|| self.search_dialog_parts().list.list),
+                .then(|| self.search_dialog_body_parts().list.list),
         };
         if let Some(list) = list {
             self.advance_row_states(list.h);
@@ -699,529 +712,6 @@ impl App {
         self.open_path_then(&path, move |app| app.jump_to(line, col, len));
     }
 
-    /// 返回正在显示的结果列表的区域、滚动量和全部行的高度，供滚动条使用；对话框和辅助栏的
-    /// 「搜索」标签都没有显示时返回 `None`。
-    pub(crate) fn search_results_extent(&self) -> Option<(Rect, f32, f32)> {
-        if !self.search_dialog.open && !self.docked_search_shown() {
-            return None;
-        }
-        let list = self.shown_list().list;
-        let d = &self.search_dialog;
-        Some((list, d.scroll, d.hits.len() as f32 * PICKER_ROW))
-    }
-
-    /// 正在显示的结果列表：对话框打开时是对话框中的，否则是辅助栏中的。
-    fn shown_list(&self) -> PickerParts {
-        match self.docked_parts() {
-            Some(dock) if !self.search_dialog.open => dock.list,
-            _ => self.search_dialog_parts().list,
-        }
-    }
-
-    /// 把结果放进面板的「搜索」标签并关闭对话框（`⌘↩`，Windows、Linux 上为 `Ctrl+↩`）。
-    pub(in crate::app) fn dock_search_results(&mut self) {
-        self.close_search_dialog();
-        self.search_dialog.docked = true;
-        self.reveal_result_tab();
-    }
-
-    /// 打开辅助标签所在的面板，显示列出的结果标签，焦点放进结果列表。
-    fn reveal_result_tab(&mut self) {
-        let dock = self.aux_tab_dock(crate::app::AuxTab::Result(self.search_dialog.pinned));
-        if self.aux_tab_dock(crate::app::AuxTab::Outline) == dock {
-            self.panels.outline.in_panel = false;
-        }
-        self.reveal_aux_panel(dock);
-        self.search_dialog.in_panel = true;
-        self.set_focus(Focus::SearchDock);
-        self.relayout();
-        let selected = self.search_dialog.selected;
-        self.search_dialog_select(selected);
-        self.request_redraw();
-    }
-
-    /// 把位置浮窗列出的书签、用法或定义放进面板，关闭浮窗（浮窗中 `⌘↩`，Windows、Linux 上为
-    /// `Ctrl+↩`，或标题行的「在面板中显示」）。每种条目一个标签，已有同种的标签时换掉其中的条目。
-    ///
-    /// 列出的是浮窗中的全部条目，不受筛选文字影响；之后的修改不再反映到列表中（书签除外），与
-    /// 查找结果相同。
-    pub(in crate::app) fn pin_places(&mut self) {
-        let Some(places) = self.overlays.picker.places.clone() else {
-            return;
-        };
-        let kind = places.kind;
-        // 浮窗中的书签按打开浮窗时的当前文档排列。
-        let bookmarks = (kind == PlacesKind::Bookmarks).then(|| PinnedBookmarks {
-            first: self.overlays.picker.doc,
-            digest: Some(self.bookmarks_digest()),
-        });
-        self.close_picker();
-        let list = Listed {
-            // 用法和定义标出名字；书签没有标记，预览中只铺选中行的底色。
-            lens: (places.items.iter())
-                .map(|place| place.marks.first().map_or(0, |mark| mark.len()))
-                .collect(),
-            hits: (0..places.items.len()).collect(),
-            places: Some(places),
-            bookmarks,
-            ..Listed::default()
-        };
-        self.list_results();
-        let pins = &mut self.search_dialog.pins;
-        match pins.iter_mut().find(|(k, _)| *k == kind) {
-            Some(pin) => pin.1 = list,
-            None => pins.push((kind, list)),
-        }
-        self.list_pinned(kind);
-        self.reveal_result_tab();
-    }
-
-    /// 辅助栏列出的是书签时，工作区中的书签增删、有书签的文档修改，或文件打开、关闭之后重新
-    /// 列出：行号随修改移动，选中项超出范围时停在最后一条。没有变化时不做任何事，每次唤醒时
-    /// 调用。
-    fn refresh_pinned_bookmarks(&mut self) {
-        let Some(pinned) = self.search_dialog.pinned_bookmarks else {
-            return;
-        };
-        let digest = self.bookmarks_digest();
-        if pinned.digest == Some(digest) {
-            return;
-        }
-        let items = self.bookmark_places(pinned.first);
-        let now = PinnedBookmarks {
-            digest: Some(digest),
-            ..pinned
-        };
-        let d = &mut self.search_dialog;
-        d.lens = vec![0; items.len()];
-        d.hits = (0..items.len()).collect();
-        d.selected = d.selected.min(items.len().saturating_sub(1));
-        // 预览按（路径，行号）缓存：书签的行号不变而文字改了时同样要重新取。
-        d.context = None;
-        if let Some(places) = &mut d.places {
-            places.set_items(items);
-        }
-        d.pinned_bookmarks = Some(now);
-        self.request_redraw();
-    }
-
-    /// 列出查找结果：列出的是放进面板的条目时换下来存回它的标签。面板显示着该标签而没有「搜索」
-    /// 标签时改为显示终端。
-    fn list_results(&mut self) {
-        let d = &mut self.search_dialog;
-        let Some(kind) = d.pinned.take() else {
-            return;
-        };
-        if let Some(at) = d.pins.iter().position(|(k, _)| *k == kind) {
-            let mut list = std::mem::take(&mut d.pins[at].1);
-            d.swap_list(&mut list);
-            d.pins[at].1 = list;
-        }
-        if !d.docked {
-            d.in_panel = false;
-        }
-        d.version = None;
-        self.sync_search_dialog(false);
-    }
-
-    /// 列出放进面板的 `kind` 条目，查找结果换下来存着。
-    fn list_pinned(&mut self, kind: PlacesKind) {
-        if self.search_dialog.pinned == Some(kind) {
-            return;
-        }
-        self.list_results();
-        let d = &mut self.search_dialog;
-        let Some(at) = d.pins.iter().position(|(k, _)| *k == kind) else {
-            return;
-        };
-        let mut list = std::mem::take(&mut d.pins[at].1);
-        d.swap_list(&mut list);
-        d.pins[at].1 = list;
-        d.pinned = Some(kind);
-        self.refresh_pinned_bookmarks();
-    }
-
-    /// 面板里的结果标签，按标签栏上的顺序：「搜索」标签在前，其余按放进来的先后。
-    pub(crate) fn result_tabs(&self) -> Vec<ResultTab> {
-        let d = &self.search_dialog;
-        let pins = d.pins.iter().map(|(kind, _)| Some(*kind));
-        d.docked.then_some(None).into_iter().chain(pins).collect()
-    }
-
-    /// 在面板中显示结果标签 `tab`，焦点放进结果列表。显示放进来的条目时关闭对话框：对话框只列出
-    /// 查找结果。
-    pub(in crate::app) fn show_result_tab(&mut self, tab: ResultTab) {
-        match tab {
-            None => self.list_results(),
-            Some(kind) => {
-                if self.search_dialog.open {
-                    self.close_search_dialog();
-                }
-                self.list_pinned(kind);
-            }
-        }
-        self.reveal_result_tab();
-    }
-
-    /// 关闭结果标签 `tab`。关闭的是正在显示的标签时改为显示余下的最后一个辅助标签；没有了时
-    /// 显示终端，面板里也没有终端时一起收起（见 [`App::after_aux_tab_closed`]）。
-    pub(in crate::app) fn close_result_tab(&mut self, tab: ResultTab) {
-        let shown = self.docked_search_shown() && self.search_dialog.pinned == tab;
-        match tab {
-            None => self.search_dialog.docked = false,
-            Some(kind) => {
-                if self.search_dialog.pinned == Some(kind) {
-                    self.list_results();
-                }
-                self.search_dialog.pins.retain(|(k, _)| *k != kind);
-            }
-        }
-        let dock = self.aux_tab_dock(crate::app::AuxTab::Result(tab));
-        if shown {
-            self.search_dialog.in_panel = false;
-        }
-        if shown && !self.search_dialog.open {
-            return self.after_aux_tab_closed(dock);
-        }
-        if shown || !self.has_aux_tabs_in(dock) {
-            if self.focus_in_docked_search() {
-                self.set_focus(Focus::Editor);
-            }
-            if !self.terminal.dock_has_tabs(dock) && !self.has_aux_tabs_in(dock) {
-                self.set_dock_open(dock, false);
-            }
-        }
-        self.relayout();
-        self.request_redraw();
-    }
-
-    /// 辅助标签所在的面板正在显示结果标签。
-    pub(crate) fn docked_search_shown(&self) -> bool {
-        let d = &self.search_dialog;
-        let dock = self.aux_tab_dock(crate::app::AuxTab::Result(d.pinned));
-        (d.docked || d.pinned.is_some()) && d.in_panel && self.terminal.dock_visible(dock)
-    }
-
-    /// 显示结果标签的面板的卡片。
-    pub(crate) fn results_card(&self) -> Rect {
-        let tab = crate::app::AuxTab::Result(self.search_dialog.pinned);
-        self.terminal_dock_card(self.aux_tab_dock(tab))
-    }
-
-    /// 返回面板中结果标签各部件的位置；没有显示时返回 `None`。
-    pub(crate) fn docked_parts(&self) -> Option<DockParts> {
-        if !self.docked_search_shown() {
-            return None;
-        }
-        let card = self.results_card();
-        let top = card.y + crate::app::terminal::header_height(card);
-        let body = Rect::new(card.x, top, card.w, (card.bottom() - top).max(0.0));
-        use crate::app::{PICKER_PAD, PICKER_TEXT_X};
-        use crate::theme::{BAR_HEIGHT, BUTTON_GAP, BUTTON_SMALL};
-        let summary = Rect::new(body.x, body.y, body.w, BAR_HEIGHT);
-        let side = BUTTON_SMALL;
-        let square = |right: f32| {
-            let y = summary.y + (summary.h - side) / 2.0;
-            Rect::new(right - side, y, side, side)
-        };
-        let open_in_editor = square(summary.right() - 12.0);
-        let copy_all = square(open_in_editor.x - BUTTON_GAP);
-        let actions_divider = Rect::new(
-            copy_all.x - 6.0,
-            summary.y + (summary.h - 14.0) / 2.0,
-            1.0,
-            14.0,
-        );
-        let regex = square(actions_divider.x - 6.0);
-        let word = square(regex.x - BUTTON_GAP);
-        let case = square(word.x - BUTTON_GAP);
-        let x = body.x + PICKER_TEXT_X;
-        let query = Rect::new(x, summary.y, (case.x - 12.0 - x).max(0.0), summary.h);
-        let split = (body.x + body.w * 0.55).round();
-        // 列表放整数行，第一行与预览的第一行齐平。
-        let top = summary.bottom();
-        let room = (body.bottom() - top - 2.0 * PICKER_PAD).max(0.0);
-        let rows = (room / PICKER_ROW).floor().max(1.0);
-        let list = PickerParts {
-            bar: summary,
-            actions: Rect::new(body.x, top, 0.0, 0.0),
-            list: Rect::new(body.x, top + PICKER_PAD, split - body.x, rows * PICKER_ROW),
-            footer: Rect::new(body.x, body.bottom(), 0.0, 0.0),
-        };
-        let preview = Rect::new(
-            split,
-            top,
-            body.right() - split,
-            (body.bottom() - top).max(0.0),
-        );
-        Some(DockParts {
-            summary,
-            query,
-            options: [case, word, regex],
-            actions_divider,
-            copy_all,
-            open_in_editor,
-            list,
-            preview,
-        })
-    }
-
-    /// 返回辅助栏的「搜索」标签中 (`x`, `y`) 处的部位；没有显示或不在其中时返回 `None`。列出的是
-    /// 位置浮窗放进来的条目时，顶部一行只是标题，没有查询框和搜索选项。
-    pub(crate) fn docked_part_at(&self, x: f32, y: f32) -> Option<DialogPart> {
-        let dock = self.docked_parts()?;
-        let card = self.results_card();
-        if !card.contains(x, y) || y < dock.summary.y {
-            return None;
-        }
-        if dock.open_in_editor.contains(x, y) {
-            return Some(DialogPart::OpenInEditor);
-        }
-        if dock.copy_all.contains(x, y) {
-            return Some(DialogPart::CopyAll);
-        }
-        let searching = self.search_dialog.pinned.is_none();
-        if let Some(i) = (dock.options.iter().position(|r| r.contains(x, y))).filter(|_| searching)
-        {
-            return Some(DialogPart::Option(i));
-        }
-        if dock.summary.contains(x, y) {
-            return Some(if searching {
-                DialogPart::Query
-            } else {
-                DialogPart::Body
-            });
-        }
-        let row = (dock.list.list.contains(x, y))
-            .then(|| dock.list.row_at(y, self.search_dialog.scroll))
-            .flatten()
-            .filter(|&i| i < self.search_dialog.hits.len());
-        Some(row.map_or(DialogPart::Body, DialogPart::Row))
-    }
-
-    /// 处理在辅助栏的「搜索」标签中部位 `part` 上按下鼠标左键：查询框放进焦点，开关切换，单击
-    /// 一行选中，双击打开。
-    pub(in crate::app) fn press_docked_search(&mut self, part: DialogPart, x: f32, y: f32) {
-        match part {
-            DialogPart::Query => {
-                // 对话框与查询框共用同一段文字，先关掉对话框，点击按这里的框定位。
-                if self.search_dialog.open {
-                    self.close_search_dialog();
-                }
-                self.set_focus(Focus::SearchDialog);
-                self.click_field(x, y);
-                return self.request_redraw();
-            }
-            DialogPart::Option(i) => {
-                let buttons = [PanelButton::Case, PanelButton::Word, PanelButton::Regex];
-                self.toggle_search_dialog_option(buttons[i]);
-                return;
-            }
-            DialogPart::CopyAll => {
-                self.copy_all_docked_results();
-                return;
-            }
-            DialogPart::OpenInEditor => {
-                self.open_docked_results_in_editor();
-                return;
-            }
-            DialogPart::Row(i) => {
-                self.set_focus(Focus::SearchDock);
-                let double = self.click_count(x, y) == 2;
-                self.search_dialog_select(i);
-                if double {
-                    self.search_dialog_accept();
-                }
-            }
-            _ => self.set_focus(Focus::SearchDock),
-        }
-        self.request_redraw();
-    }
-
-    /// 辅助栏结果标签中是否有可复制/可导出的结果。
-    pub(crate) fn docked_has_results(&self) -> bool {
-        let d = &self.search_dialog;
-        !d.stale && !d.hits.is_empty()
-    }
-
-    /// 复制辅助栏结果列表中当前选中项所在行的完整文字。
-    pub(in crate::app) fn copy_docked_search_line(&mut self) {
-        let d = &self.search_dialog;
-        if d.stale {
-            return;
-        }
-        let Some(place) = d.places.as_ref().and_then(|p| p.items.get(d.selected)) else {
-            return;
-        };
-        let text = self
-            .place_line_text(place)
-            .unwrap_or_else(|| place.preview.clone());
-        self.copy_search_text(text);
-    }
-
-    /// 复制辅助栏结果列表中的全部匹配行（同一行多处匹配仅输出一次）。
-    pub(in crate::app) fn copy_all_docked_results(&mut self) {
-        if !self.docked_has_results() {
-            return;
-        }
-        let text = if self.search_dialog.pinned.is_none() {
-            self.collect_engine_lines(&self.search_dialog.engine)
-        } else {
-            self.collect_docked_places_lines()
-        };
-        self.copy_search_text(text);
-    }
-
-    /// 将辅助栏结果列表整理后打开到新的可编辑未命名标签页，便于复制、筛选或保存。
-    pub(in crate::app) fn open_docked_results_in_editor(&mut self) {
-        if !self.docked_has_results() {
-            return;
-        }
-        if self.search_dialog.pinned.is_none() {
-            let query = self.search_dialog.query.text().to_owned();
-            let (text, targets) = self.format_engine_results(&self.search_dialog.engine, &query);
-            self.open_formatted_search_results(&query, &text, targets);
-            return;
-        }
-        let Some(places) = self.search_dialog.places.as_ref() else {
-            return;
-        };
-        let title = places.name.clone();
-        let (text, targets) = self.format_docked_places_results(places);
-        self.open_formatted_search_results(&title, &text, targets);
-    }
-
-    /// 执行辅助栏结果列表的右键菜单命令。
-    pub(in crate::app) fn run_docked_search_command(
-        &mut self,
-        command: crate::app::input::context_menu::MenuCommand,
-        index: usize,
-    ) {
-        use crate::app::input::context_menu::MenuCommand;
-        let path = self
-            .search_dialog
-            .places
-            .as_ref()
-            .and_then(|p| p.items.get(index))
-            .map(|place| place.path.clone());
-        self.search_dialog_select(index);
-        match command {
-            MenuCommand::OpenFiles => self.search_dialog_accept(),
-            MenuCommand::Copy => self.copy_docked_search_line(),
-            MenuCommand::CopyAllSearchResults => self.copy_all_docked_results(),
-            MenuCommand::CopyPath | MenuCommand::CopyRelativePath => {
-                if let Some(path) = path.filter(|p| !p.as_os_str().is_empty()) {
-                    self.copy_path(&path, command == MenuCommand::CopyRelativePath);
-                }
-            }
-            MenuCommand::CopyFileName => {
-                if let Some(path) = path.filter(|p| !p.as_os_str().is_empty()) {
-                    self.copy_file_names(&[path]);
-                }
-            }
-            MenuCommand::RevealInTree => {
-                if let Some(path) = path.filter(|p| !p.as_os_str().is_empty()) {
-                    self.show_files();
-                    self.reveal_path(&path);
-                }
-            }
-            MenuCommand::OpenSearchInEditor => self.open_docked_results_in_editor(),
-            _ => {}
-        }
-    }
-
-    fn place_line_text(&self, place: &Place) -> Option<String> {
-        if place.path.as_os_str().is_empty() {
-            let id = self.search_dialog.pinned_bookmarks.and_then(|p| p.first)?;
-            let doc = self.editor.document(id)?;
-            let rope = doc.text().rope()?;
-            return (place.line < rope.len_lines())
-                .then(|| winc_core::text::line_slice(rope, place.line).to_string());
-        }
-        self.line_text(&place.path, place.line)
-    }
-
-    fn collect_docked_places_lines(&self) -> String {
-        let Some(places) = self.search_dialog.places.as_ref() else {
-            return String::new();
-        };
-        let mut out = String::new();
-        let mut last: Option<(&std::path::Path, usize)> = None;
-        for place in &places.items {
-            if last == Some((place.path.as_path(), place.line)) {
-                continue;
-            }
-            last = Some((place.path.as_path(), place.line));
-            let text = self
-                .place_line_text(place)
-                .unwrap_or_else(|| place.preview.clone());
-            if !out.is_empty() {
-                out.push('\n');
-            }
-            out.push_str(&text);
-        }
-        out
-    }
-
-    fn format_docked_places_results(
-        &self,
-        places: &Places,
-    ) -> (
-        String,
-        Vec<Option<crate::app::workspace::global::SearchEditorTarget>>,
-    ) {
-        use crate::app::workspace::global::SearchEditorTarget;
-        use std::fmt::Write;
-        let mut out = String::new();
-        let mut targets = Vec::new();
-        let _ = writeln!(out, "# {} ({})", places.name, places.items.len());
-        targets.push(None);
-        let mut last_path: Option<&std::path::Path> = None;
-        let mut last_line: Option<(&std::path::Path, usize)> = None;
-        let untitled = self
-            .search_dialog
-            .pinned_bookmarks
-            .and_then(|p| p.first)
-            .map(winc_editor::untitled_key);
-        for place in &places.items {
-            if last_line == Some((place.path.as_path(), place.line)) {
-                continue;
-            }
-            last_line = Some((place.path.as_path(), place.line));
-            let target_path = if place.path.as_os_str().is_empty() {
-                untitled.clone()
-            } else {
-                Some(place.path.clone())
-            };
-            if last_path != Some(place.path.as_path()) {
-                let label = if place.relative.is_empty() {
-                    place.path.to_string_lossy()
-                } else {
-                    std::borrow::Cow::Borrowed(place.relative.as_str())
-                };
-                out.push('\n');
-                targets.push(None);
-                let _ = writeln!(out, "{label}:");
-                targets.push(target_path.as_ref().map(|path| SearchEditorTarget {
-                    path: path.clone(),
-                    line: None,
-                    text_col: None,
-                }));
-                last_path = Some(place.path.as_path());
-            }
-            let full = self.place_line_text(place);
-            let text = full.as_deref().unwrap_or(&place.preview);
-            let prefix = format!("  {:>4}: ", place.line + 1);
-            let _ = writeln!(out, "{prefix}{text}");
-            targets.push(target_path.map(|path| SearchEditorTarget {
-                path,
-                line: Some(place.line),
-                text_col: full.is_some().then_some(prefix.len()),
-            }));
-        }
-        (out, targets)
-    }
-
     /// 焦点在辅助栏的「搜索」标签里：结果列表，或对话框关着时的查询。
     pub(in crate::app) fn focus_in_docked_search(&self) -> bool {
         match self.focus {
@@ -1291,11 +781,11 @@ impl App {
         };
         let track = preview.area;
         let Some(thumb) =
-            crate::layout::hscrollbar_thumb(track, preview.scroll, track.w + preview.max)
+            winc_layout::hscrollbar_thumb(track, preview.scroll, track.w + preview.max)
         else {
             return;
         };
-        let to = crate::layout::scroll_for_thumb(track.x, track.w, thumb.w, x, grab, preview.max);
+        let to = winc_layout::scroll_for_thumb(track.x, track.w, thumb.w, x, grab, preview.max);
         self.search_dialog.preview_x = Some(to.clamp(0.0, preview.max));
         self.request_redraw();
     }
@@ -1331,8 +821,23 @@ impl App {
     /// 里叉的右边；输入的文字、列表和预览的图标在它往里的同一列（[`TEXT_X`]）。顶边到标题行、
     /// 标题行到输入框、输入框到列表都隔 [`INSET`]。
     pub(crate) fn search_dialog_parts(&self) -> DialogParts {
+        let fonts = self.fonts();
+        let font = cpui_render::Font::ui(self.fonts.ui_small);
+        self.search_dialog_parts_with(|label| fonts.measure(font, label))
+    }
+
+    /// 仅读取不依赖范围分段宽度的区域（列表、预览等），避免重复测量文字或在绘制帧内借用字体系统。
+    pub(super) fn search_dialog_body_parts(&self) -> DialogParts {
+        self.search_dialog_parts_with(|_| 0.0)
+    }
+
+    /// 用调用方提供的文字测量函数计算对话框各部件的位置（绘制帧内须经 `frame.measure` 测量）。
+    pub(crate) fn search_dialog_parts_with(
+        &self,
+        mut measure: impl FnMut(&str) -> f32,
+    ) -> DialogParts {
         use crate::app::PICKER_PAD;
-        use crate::theme::{BUTTON, BUTTON_GAP, DIALOG_GAP};
+        use winc_theme::{BUTTON, BUTTON_GAP, DIALOG_GAP};
         let card = self.search_dialog_rect();
         let row = |y: f32, h: f32| Rect::new(card.x, y, card.w, h);
         // 列表、预览按快速打开面板的行排：行的底色从行内缩进 6，这里让行本身缩进 `SIDE - 6`。
@@ -1347,21 +852,36 @@ impl App {
         let header = row(card.y, INSET + BUTTON);
         let bar = row(card.y + INSET, BUTTON);
         let button = |right: f32| Rect::new(right - BUTTON, bar.y, BUTTON, BUTTON);
-        // 叉的右边对齐在 `SIDE`，按钮的悬停底色伸进边距。
+        // 叉的右边对齐在 `SIDE`，按钮的悬停底色伸进边距；右端从右往左：关闭、「在底部显示」、
+        // 「在编辑器中打开结果」、「复制全部匹配行」、范围。
         let close = button(card.right() - SIDE + (BUTTON - CLOSE_MARK) / 2.0);
         let dock = button(close.x - BUTTON_GAP);
-        let track_w = SEGMENT_W * 3.0 + 4.0;
+        let open_in_editor = button(dock.x - BUTTON_GAP);
+        let copy_all = button(open_in_editor.x - BUTTON_GAP);
+        let mut widths = search_scope_labels().map(|label| {
+            (measure(label) + SEGMENT_PAD * 2.0)
+                .ceil()
+                .max(SEGMENT_MIN_W)
+        });
+        let max_inner = (copy_all.x - 8.0 - (card.x + SIDE) - 4.0).max(0.0);
+        let sum: f32 = widths.iter().sum();
+        if sum > max_inner && sum > 0.0 {
+            let scale = max_inner / sum;
+            widths = widths.map(|sw| (sw * scale).floor());
+        }
+        let track_w = widths.iter().sum::<f32>() + 4.0;
         let track = Rect::new(
-            dock.x - 8.0 - track_w,
+            copy_all.x - 8.0 - track_w,
             bar.y + (bar.h - FIELD_H) / 2.0,
             track_w,
             FIELD_H,
         );
-        let segment = |i: f32| {
-            let x = track.x + 2.0 + i * SEGMENT_W;
-            Rect::new(x, track.y + 2.0, SEGMENT_W, track.h - 4.0)
-        };
-        let scopes = [segment(0.0), segment(1.0), segment(2.0)];
+        let mut sx = track.x + 2.0;
+        let scopes = widths.map(|sw| {
+            let rect = Rect::new(sx, track.y + 2.0, sw, track.h - 4.0);
+            sx += sw;
+            rect
+        });
 
         // 查询框内靠右依次是三个开关和「过滤」，都是正方形。
         let query_row = Rect::new(x, bar.bottom() + DIALOG_GAP, w, FIELD_H);
@@ -1412,6 +932,8 @@ impl App {
             bar,
             close,
             dock,
+            open_in_editor,
+            copy_all,
             track,
             scopes,
             query_row,
@@ -1430,7 +952,7 @@ impl App {
         let dialog = self
             .search_dialog
             .open
-            .then(|| self.search_dialog_parts().preview.h);
+            .then(|| self.search_dialog_body_parts().preview.h);
         let dock = self.docked_parts().map(|dock| dock.preview.h);
         let h = dialog.into_iter().chain(dock).fold(0.0, f32::max) - 2.0 * PREVIEW_PAD;
         // 最后一行可能只露出一部分，也要取来（见 `draw_context`）。
@@ -1481,6 +1003,12 @@ impl App {
         if parts.dock.contains(x, y) {
             return Some(DialogPart::Dock);
         }
+        if parts.open_in_editor.contains(x, y) {
+            return Some(DialogPart::OpenInEditor);
+        }
+        if parts.copy_all.contains(x, y) {
+            return Some(DialogPart::CopyAll);
+        }
         if parts.query_row.contains(x, y) {
             return Some(DialogPart::Query);
         }
@@ -1523,6 +1051,14 @@ impl App {
         let rect = self.search_dialog_rect();
         match part {
             DialogPart::Dock => return self.dock_search_results(),
+            DialogPart::CopyAll => return self.copy_all_docked_results(),
+            DialogPart::OpenInEditor => {
+                if self.docked_has_results() {
+                    self.close_search_dialog();
+                    self.open_docked_results_in_editor();
+                }
+                return;
+            }
             DialogPart::Close => return self.close_search_dialog(),
             DialogPart::Title => {
                 self.pointer.drag = Drag::SearchDialog {
@@ -1573,7 +1109,7 @@ impl App {
                     self.search_dialog_changed(true);
                 }
             }
-            DialogPart::CopyAll | DialogPart::OpenInEditor | DialogPart::Body => {}
+            DialogPart::Body => {}
         }
         // 焦点已在查询或文件掩码中时留在原处。
         if !matches!(self.focus, Focus::SearchDialog | Focus::SearchMask) {

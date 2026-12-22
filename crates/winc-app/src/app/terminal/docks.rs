@@ -252,17 +252,8 @@ impl App {
     ///
     /// 只改面板，不新建、不关标签。
     pub(in crate::app) fn set_dock_open(&mut self, dock: Dock, open: bool) {
-        // 底部工具窗口互斥：终端、运行、Git 日志同一时刻只显示一个。展开默认停靠栏
-        // （终端/运行）时先收起 Git 面板，即使面板本来就开着也要收起，避免两者叠在底部。
-        if open && dock == Dock::Primary {
-            self.dismiss_git_panel_for_bottom();
-        }
         if open == self.terminal.dock(dock).open {
             return;
-        }
-        if !open && dock == Dock::Primary {
-            // 面板收起后不再处于运行工具窗口模式，下次普通打开显示终端标签。
-            self.run.pane_open = false;
         }
         // 换位置动画的前半段仍在原处收起默认面板，该处也是另一侧面板的目标位置。
         // 展开另一侧面板前结束换位置动画，使两个面板在各自的位置上显示。
@@ -275,6 +266,10 @@ impl App {
                 .is_some_and(|motion| motion.moved)
         {
             self.terminal.primary.motion = None;
+        }
+        if !open && dock == Dock::Primary {
+            // 面板收起后不再处于运行工具窗口模式，下次普通打开显示终端标签。
+            self.run.pane_open = false;
         }
         let from = self.dock_shown(dock).0;
         let selected =
@@ -339,7 +334,7 @@ impl App {
     pub(in crate::app) fn toggle_other_terminal_dock(&mut self) {
         if self.terminal.other.open {
             self.set_dock_open(Dock::Other, false);
-        } else if self.terminal.dock_has_tabs(Dock::Other) {
+        } else if self.terminal_enabled() && self.terminal.dock_has_tabs(Dock::Other) {
             self.reveal_terminal_dock(Dock::Other);
             self.set_dock_open(Dock::Other, true);
             self.focus_terminal_dock(Dock::Other);
@@ -468,7 +463,8 @@ impl App {
     }
 
     /// 最大化面板 `dock` 后焦点放进其中：正显示辅助标签时放进它（结果列表、大纲等），标签不换成
-    /// 终端。调试面板最大化时以 [`Focus::Debug`] 占位，避免按键和输入法写入被遮挡的编辑区。
+    /// 终端。调试面板和问题面板最大化时以 [`Focus::Debug`] 占位，避免按键和输入法写入被遮挡的
+    /// 编辑区。
     pub(in crate::app) fn focus_maximized_dock(&mut self, dock: Dock) {
         match self.shown_aux_tab_in(dock) {
             Some(crate::app::AuxTab::Result(_)) => self.set_focus(Focus::SearchDock),

@@ -11,7 +11,7 @@ impl App {
         let old = std::mem::replace(&mut self.config, config);
         let new = &self.config;
         if old.keymap != new.keymap || old.shortcuts != new.shortcuts {
-            for problem in crate::keymap::install_from(new) {
+            for problem in winc_keymap::install_from(new) {
                 eprintln!("winc: {problem}");
             }
             self.keymap_changed();
@@ -24,7 +24,9 @@ impl App {
             || (old.markdown_font != new.markdown_font || old.markdown_size != new.markdown_size)
             || (old.ui_font_weight != new.ui_font_weight
                 || old.editor_font_weight != new.editor_font_weight
-                || old.terminal_font_weight != new.terminal_font_weight);
+                || old.terminal_font_weight != new.terminal_font_weight)
+            || (old.editor_font_features != new.editor_font_features
+                || old.terminal_font_features != new.terminal_font_features);
         let theme = (old.theme != new.theme || old.dark_theme != new.dark_theme)
             || old.light_theme != new.light_theme;
         let tab_width = (old.tab_width != new.tab_width)
@@ -102,10 +104,11 @@ impl App {
             crate::app::remote::hosts::install(new);
         }
 
-        // 窗口字体同步。语言变化时按新配置与插件语言包同步生效语言（见 `sync_active_locale`，
-        // 其中已处理字形变化时的字体重载；这里保留返回值供下方字体同步判断）。
-        let line_height = old.editor_line_height != new.editor_line_height;
+        let line_height = old.editor_line_height != new.editor_line_height
+            || old.terminal_line_height != new.terminal_line_height;
+        // 窗口字体同步。
         let glyph_language = language && self.sync_active_locale();
+
         if fonts || glyph_language {
             // 别的窗口已经用上了这些字体，这里也用得上；万一用不上，留着原来的字体。
             let _ = self.apply_fonts();
@@ -206,6 +209,8 @@ impl App {
         }
         if old.system_proxy != self.config.system_proxy
             || old.network_proxy != self.config.network_proxy
+            || old.network_proxy_git != self.config.network_proxy_git
+            || old.network_proxy_ai != self.config.network_proxy_ai
         {
             winc_editor::proxy::configure(&self.config);
         }
@@ -217,9 +222,6 @@ impl App {
         }
         if git {
             self.git_folder_changed();
-            // Git 模块开关变化会改变三项视图设置的默认值，重载配置后重新应用。
-            self.apply_commit_layout();
-            self.apply_staging_view();
         } else if git_program {
             self.git_program_changed();
         } else if scan_depth {
@@ -290,6 +292,7 @@ impl App {
     /// 界面语言改变后更新设置浮层中预先写好的文字：格式化页和语言服务器页的各行、出错提示，
     /// 以及含有旧文字的快照。
     pub(in crate::app) fn settings_locale_changed(&mut self) {
+        self.sync_terminal_labels();
         #[cfg(target_os = "macos")]
         if self.window.handle.is_some() {
             crate::macos::relocalize_app_menu();
@@ -297,8 +300,16 @@ impl App {
         }
         if self.plugins_enabled() {
             self.relocalize_plugins();
-            self.settings.local_readme_cache.clear();
+            self.refresh_community_view();
             self.settings.community_readme_cache.clear();
+            self.settings.local_readme_cache.clear();
+            self.ensure_market_detail();
+            if self.settings.open
+                && self.settings.selected.page() == winc_layout::SettingsPage::Plugins
+                && self.settings.listed.plugin_tab == winc_layout::PluginTab::Installed
+            {
+                self.ensure_local_plugin_readme(self.settings.listed.selected_installed);
+            }
             self.settings.plugin_md_layout = None;
         }
         if !self.settings.open {

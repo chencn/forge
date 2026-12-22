@@ -92,6 +92,8 @@ impl App {
             Setting::AiVerifyCertificate => self.config.ai_verify_certificate != Some(false),
             Setting::SystemTitleBar => self.config.ui_native_title_bar == Some(true),
             Setting::GitModule => self.git_enabled(),
+            Setting::ProxyGit => self.config.network_proxy_git != Some(false),
+            Setting::ProxyAi => self.config.network_proxy_ai != Some(false),
             Setting::GitConfirmPush => self.config.git_confirm_push != Some(false),
             Setting::GitRememberCredentials => self.config.git_remember_credentials != Some(false),
             Setting::GitTrustAllRepositories => {
@@ -107,14 +109,12 @@ impl App {
             }
             Setting::GitTree => self.git_commit_tree_on(),
             Setting::GitStagingArea => self.config.git_staging_area_on(),
-            Setting::GitConfirmCommitAll => self.config.git_confirm_commit_all_on(),
+            Setting::GitConfirmCommitAll => self.config.git_confirm_commit_all != Some(false),
             Setting::GitCombinedDiff => self.config.git_combined_diff == Some(true),
             Setting::TerminalModule => self.terminal_enabled(),
             Setting::RemoteModule => self.remote_enabled(),
             Setting::LspModule => self.lsp_enabled(),
             Setting::PluginsModule => self.plugins_enabled(),
-            Setting::ProxyGit => self.config.network_proxy_git != Some(false),
-            Setting::ProxyAi => self.config.network_proxy_ai != Some(false),
             Setting::DebugModule => self.debug_enabled(),
             Setting::PluginCheckUpdates => self.config.plugins_check_updates != Some(false),
             Setting::Plugin(index) | Setting::PluginHeader(index) => self.plugin_on(index),
@@ -277,6 +277,14 @@ impl App {
             Setting::AiVerifyCertificate => self.config.ai_verify_certificate = Some(on),
             Setting::SystemTitleBar => self.config.ui_native_title_bar = Some(on),
             Setting::GitModule => self.config.git_enabled = Some(on),
+            Setting::ProxyGit => {
+                self.config.network_proxy_git = Some(on);
+                winc_editor::proxy::configure(&self.config);
+            }
+            Setting::ProxyAi => {
+                self.config.network_proxy_ai = Some(on);
+                winc_editor::proxy::configure(&self.config);
+            }
             Setting::GitConfirmPush => self.config.git_confirm_push = Some(on),
             Setting::GitRememberCredentials => {
                 self.config.git_remember_credentials = Some(on);
@@ -305,14 +313,6 @@ impl App {
             Setting::RemoteModule => self.config.remote_enabled = Some(on),
             Setting::LspModule => self.config.lsp_enabled = Some(on),
             Setting::PluginsModule => self.config.plugins_enabled = Some(on),
-            Setting::ProxyGit => {
-                self.config.network_proxy_git = Some(on);
-                winc_editor::proxy::configure(&self.config);
-            }
-            Setting::ProxyAi => {
-                self.config.network_proxy_ai = Some(on);
-                winc_editor::proxy::configure(&self.config);
-            }
             Setting::DebugModule => {
                 self.config.debug_enabled = Some(on);
                 if on && !self.terminal_enabled() {
@@ -436,9 +436,6 @@ impl App {
         }
         if setting == Setting::GitModule {
             self.git_folder_changed();
-            // 三项视图设置的默认值随 Git 模块开关变化，切换后立即按当前默认值应用。
-            self.apply_commit_layout();
-            self.apply_staging_view();
         }
         if setting == Setting::GitTrustAllRepositories {
             self.git_trust_all_changed();

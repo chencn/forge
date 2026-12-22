@@ -37,7 +37,7 @@ impl App {
 
     /// 返回在后台线程上读取并解码图片 `path`（文件中写的地址为 `url`）的函数：文档内嵌的图片
     /// 取内嵌的数据，网址的图片先下载，其余从磁盘读取。
-    pub(super) fn markdown_image_reader(
+    pub(in crate::app) fn markdown_image_reader(
         &self,
         path: &Path,
         url: &str,

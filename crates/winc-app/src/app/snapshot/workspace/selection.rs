@@ -83,7 +83,7 @@ fn delete_key_trashes_the_selection_and_a_selected_folder_covers_its_children() 
     assert_eq!(selected_names(&app), ["src", "main.rs", "a.txt"]);
     assert_eq!(app.tree_targets(), [root.join("src"), root.join("a.txt")]);
 
-    app.run_action(crate::keymap::Action::DeleteFile);
+    app.run_action(winc_keymap::Action::DeleteFile);
     assert!(!root.join("src").exists());
     assert!(!root.join("a.txt").exists());
     let moved = format!("已将 2 项移到{}", crate::app::snapshot::trash_name());
@@ -105,7 +105,7 @@ fn cut_and_paste_in_the_tree_moves_the_selection_once() {
     click_row_with(&mut app, a, ModifiersState::empty());
     click_row_with(&mut app, short, command_modifiers());
     app.focus = Focus::Tree;
-    app.run_action(crate::keymap::Action::Cut);
+    app.run_action(winc_keymap::Action::Cut);
     assert_eq!(
         *app.link.shared.cut_files.borrow(),
         [root.join("a.txt"), root.join("short.rs")]
@@ -120,7 +120,7 @@ fn cut_and_paste_in_the_tree_moves_the_selection_once() {
     let lib = row_of(&app, "lib");
     click_row_with(&mut app, lib, ModifiersState::empty());
     app.focus = Focus::Tree;
-    app.run_action(crate::keymap::Action::Paste);
+    app.run_action(winc_keymap::Action::Paste);
     assert!(root.join("lib/a.txt").is_file());
     assert!(root.join("lib/short.rs").is_file());
     assert!(!root.join("a.txt").exists() && !root.join("short.rs").exists());
@@ -131,8 +131,8 @@ fn cut_and_paste_in_the_tree_moves_the_selection_once() {
     let docker = row_of(&app, "Dockerfile");
     click_row_with(&mut app, docker, ModifiersState::empty());
     app.focus = Focus::Tree;
-    app.run_action(crate::keymap::Action::Cut);
-    app.run_action(crate::keymap::Action::Copy);
+    app.run_action(winc_keymap::Action::Cut);
+    app.run_action(winc_keymap::Action::Copy);
     assert!(app.link.shared.cut_files.borrow().is_empty());
 
     std::fs::remove_dir_all(&dir).unwrap();

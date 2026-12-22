@@ -335,7 +335,19 @@ impl App {
             return;
         }
 
-        if let Some(ws) = &self.editor.workspace {
+        // 监视通知丢失时 paths 可能为空。先登记规则，随后只扫描一次目录。
+        let mut relisted = changes.rescan && self.refresh_exclude();
+        if !changes.rescan {
+            for path in changes
+                .paths
+                .iter()
+                .filter(|p| p.ends_with(".winc/config.json"))
+            {
+                relisted |= self.project_config_changed(path);
+            }
+        }
+
+        if !relisted && let Some(ws) = &self.editor.workspace {
             let scan = ws.scan((!changes.rescan).then_some(changes.paths.as_slice()));
             if !scan.dirs().is_empty() {
                 self.spawn_scan(scan, None);
@@ -357,16 +369,28 @@ impl App {
             self.load_project_plugins();
         }
         self.snippet_paths_changed(changes.rescan, &changes.paths);
+        let icon_changed = self.editor.root().is_some_and(|root| {
+            changes.rescan
+                || changes
+                    .paths
+                    .iter()
+                    .any(|path| project_icon::is_icon_path(root, path))
+        });
+        if icon_changed {
+            self.reload_project_icon();
+        }
         self.sync_documents(|path| changes.rescan || changes.paths.iter().any(|p| p == path));
+        self.git_paths_changed(&changes);
         // 全局搜索只重搜变化涉及的文件：打开的目录较大（例如整个主目录）时，其他程序持续写入，
         // 每次都全部重搜的开销过大。只有系统报告丢失通知（`rescan`）时才全部重搜。
-        if changes.rescan {
-            self.files_changed_under_results();
-        } else {
-            self.results_touched(&changes.paths);
+        if !relisted {
+            if changes.rescan {
+                self.files_changed_under_results();
+            } else {
+                self.results_touched(&changes.paths);
+            }
+            self.overlays.picker.index.apply(changes);
         }
-        self.git_paths_changed(&changes);
-        self.overlays.picker.index.apply(changes);
 
         self.relayout();
         self.clamp_scroll();

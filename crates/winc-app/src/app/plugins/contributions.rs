@@ -1,4 +1,4 @@
-//! 合并已启用插件提供的主题、界面语言包、文件类型、工具和快捷键。
+//! 合并已启用插件提供的主题、文件类型、工具和快捷键。
 
 use winc_config::plugin::{
     self, ContextVariable, Permission, Platform, Platforms, Reference, SystemText,
@@ -14,14 +14,11 @@ use super::snippets::{CatalogSnippets, SnippetIndex};
 use super::syntax::{CatalogSyntax, SyntaxPlan, WindowLanguages, collect_languages};
 use super::*;
 use crate::app::debug::Adapter;
-use crate::theme::ThemeEntry;
+use winc_theme::ThemeEntry;
 
 /// 各语言的插件工具：适用的系统、工具、来源插件的名称、插件指定的存放程序的目录，以及插件
 /// 需要的程序。
-type ToolEntry<T> = (Platforms, T, Arc<str>, Bins, Requires);
-type ToolTable<T> = BTreeMap<&'static str, Vec<ToolEntry<T>>>;
-/// 插件提供的调试适配器，按调试器类型名分组。
-type DebuggerTable = BTreeMap<String, Vec<ToolEntry<Adapter>>>;
+type ToolTable<T> = BTreeMap<&'static str, Vec<(Platforms, T, Arc<str>, Bins, Requires)>>;
 
 /// 插件指定的存放程序的目录（`localBin`），没有指定时为 `None`。
 pub(in crate::app) type Bins = Option<Arc<[String]>>;
@@ -37,6 +34,11 @@ pub(crate) struct LoadedLocalization {
     pub(crate) sources: Vec<(String, String)>,
 }
 
+/// 单个工具或调试适配器的归属记录（适用平台、值、插件名、本地目录、前置依赖）。
+type ToolEntry<T> = (Platforms, T, Arc<str>, Bins, Requires);
+/// 插件声明的调试适配器表，按调试器 `type` 归类。
+type DebuggerTable = BTreeMap<String, Vec<ToolEntry<Adapter>>>;
+
 /// 当前窗口允许使用的插件贡献。
 #[derive(Debug, Default, PartialEq)]
 pub(in crate::app) struct Contributions {
@@ -47,6 +49,7 @@ pub(in crate::app) struct Contributions {
     format: ToolTable<(String, Option<bool>)>,
     fix: ToolTable<String>,
     lsp: ToolTable<Vec<winc_config::LspCommand>>,
+    /// 插件声明的调试适配器，按调试器 `type` 归类，同一语言下允许多个不同类型的调试器共存。
     debug: DebuggerTable,
     pub(super) shortcuts: Shortcuts,
     pub(super) interface: interface::Interface,
@@ -1163,7 +1166,7 @@ impl App {
                 .plugins
                 .as_mut()
                 .and_then(|plugins| plugins.base_themes.take())
-                .unwrap_or_else(|| Arc::clone(&self.themes));
+                .unwrap_or_else(|| Arc::clone(&self.appearance.themes));
             self.apply_plugin_themes(base);
         }
         if localizations_changed {
@@ -1198,9 +1201,8 @@ impl App {
         }
         self.cancel_chord();
         // 插件行的序号随贡献变化，正在修改或标出的插件行不再对应原来的目标。
-        let plugin_row = |row: Option<crate::keymap::RowId>| {
-            matches!(row, Some(crate::keymap::RowId::Plugin(_)))
-        };
+        let plugin_row =
+            |row: Option<winc_keymap::RowId>| matches!(row, Some(winc_keymap::RowId::Plugin(_)));
         if plugin_row(self.settings.key_edit.as_ref().map(|edit| edit.row)) {
             self.cancel_key_edit();
         }

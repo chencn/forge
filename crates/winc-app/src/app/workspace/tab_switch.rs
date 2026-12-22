@@ -7,7 +7,7 @@ use winit::event::MouseButton;
 use winit::keyboard::{Key, ModifiersState, NamedKey};
 
 use super::*;
-use crate::keymap::{self, Action, Context, Lookup};
+use winc_keymap::{Action, Context, Lookup};
 
 /// 记录的最近使用的标签页数（个）；更早的不再参与排序，按标签栏的顺序排在后面。
 ///
@@ -81,6 +81,10 @@ impl App {
             .filter(|d| d.path.is_some() && !d.is_pinned() && !d.is_dirty())
             .filter(|d| Some(d.id) != active)
             .collect();
+        // 空的关闭请求也会重新排版并要求重绘，下一帧又会检查上限。
+        if closable.is_empty() {
+            return;
+        }
         closable.sort_by_key(|d| std::cmp::Reverse(rank(&d.id)));
         let ids = closable.iter().take(tabs.len() - limit).map(|d| d.id);
         self.close_tabs(ids.collect());
@@ -183,8 +187,9 @@ impl App {
     fn switch_key(&self, key: &Key, event: &winit::event::KeyEvent) -> Option<bool> {
         let base = self.key_base(event);
         let stroke = self.stroke_of(key, &base, event.physical_key, event.location)?;
-        let table = keymap::current();
-        let Lookup::Run(actions) = keymap::lookup(&table, stroke, None, Context::Editor) else {
+        let table = winc_keymap::current();
+        let Lookup::Run(actions) = winc_keymap::lookup(&table, stroke, None, Context::Editor)
+        else {
             return None;
         };
         actions.iter().find_map(|action| match action {

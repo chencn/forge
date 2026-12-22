@@ -10,6 +10,11 @@ impl App {
         cfg!(unix) && !self.format.formatter.is_ready() && std::env::var_os("TERM").is_none()
     }
 
+    /// 在远端主机的主目录 `home`（虚拟路径）新建终端标签，不打开目录。
+    pub(in crate::app) fn new_terminal_on_host(&mut self, home: &Path) {
+        self.new_terminal_tab_in(os_bytes(home.as_os_str()));
+    }
+
     /// 这一批待启动的终端使用的远端主机。
     fn terminal_hosts(&self) -> impl Iterator<Item = winc_backend::Target> + '_ {
         let cwd = self.terminal_cwd();
@@ -60,7 +65,7 @@ impl App {
             let folder = self
                 .editor
                 .active()
-                .and_then(|doc| doc.path.as_deref())
+                .and_then(|doc| self.document_file_target(doc.id))
                 .and_then(|path| workspace.folder_of(path))
                 .unwrap_or(&workspace.root);
             return os_bytes(folder.as_os_str());

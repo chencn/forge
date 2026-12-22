@@ -250,3 +250,36 @@ fn a_windows_host_gets_a_command_its_login_shell_understands() {
         r"Set-Location -LiteralPath 'C:\Users\me\My App'; & 'C:\Program Files\Git\bin\bash.exe' '--login' '-i'"
     );
 }
+
+#[test]
+fn a_docker_container_opens_docker_exec_locally_and_over_ssh() {
+    let local = winc_backend::Target::docker("my-dev", None).unwrap();
+    let local_at =
+        winc_backend::locate(&winc_backend::virtual_path(&local, b"/workspace")).unwrap();
+    let launch = remote_launch(&local_at, Integration::Off, None, None, None);
+    assert_eq!(launch.program.as_deref(), Some(&b"docker"[..]));
+    let args: Vec<String> = launch
+        .args
+        .into_iter()
+        .map(|a| String::from_utf8(a).unwrap())
+        .collect();
+    assert_eq!(&args[..5], ["exec", "-it", "my-dev", "sh", "-c"]);
+    assert!(args[5].starts_with("cd '/workspace' && "));
+
+    let host = winc_backend::Target::new("alice@devbox:2222").unwrap();
+    let remote = winc_backend::Target::docker("gpu-box", Some(&host)).unwrap();
+    let remote_at =
+        winc_backend::locate(&winc_backend::virtual_path(&remote, b"/srv/app")).unwrap();
+    let launch = remote_launch(&remote_at, Integration::Off, None, None, None);
+    assert_eq!(launch.program.as_deref(), Some(&b"ssh"[..]));
+    let args: Vec<String> = launch
+        .args
+        .into_iter()
+        .map(|a| String::from_utf8(a).unwrap())
+        .collect();
+    assert!(args.windows(2).any(|w| w == ["-p", "2222"]));
+    assert!(args.contains(&"alice@devbox".to_owned()));
+    let cmd = args.last().unwrap();
+    assert!(cmd.starts_with("docker exec -it 'gpu-box' sh -c "));
+    assert!(cmd.contains("/srv/app"));
+}

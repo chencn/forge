@@ -209,8 +209,7 @@ pub(super) fn draw_suggest(app: &mut App, frame: &mut Frame<'_>) {
             }
             // 标题使用 Markdown 文件的图标。
             _ => {
-                let (glyph, colors) =
-                    crate::theme::file_kind(if headings { "a.md" } else { &name });
+                let (glyph, colors) = winc_theme::file_kind(if headings { "a.md" } else { &name });
                 let icon = MenuIcon::File(glyph, colors);
                 let (iw, ih) = icon.size();
                 let at = (column + (ICON - iw) / 2.0, cy - ih / 2.0);

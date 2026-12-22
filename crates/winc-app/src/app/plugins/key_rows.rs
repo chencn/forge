@@ -8,7 +8,7 @@ use std::collections::BTreeMap;
 use winc_config::plugin::{KeybindingTarget, Platform};
 
 use super::*;
-use crate::keymap::{Action, Keys, PluginTargetKind, RowId, Target, When};
+use winc_keymap::{Action, Keys, PluginTargetKind, RowId, Target, When};
 
 /// 用户条目指向的、当前窗口中存在的插件目标。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -43,7 +43,7 @@ impl<'c> UserKeys<'c> {
         let mut out = UserKeys::default();
         for (id, specs) in &config.shortcuts {
             let keys = parse_keys(specs);
-            let target = match crate::keymap::parse_target(id) {
+            let target = match winc_keymap::parse_target(id) {
                 Target::Action(_) => {
                     out.all.extend(keys);
                     continue;
@@ -119,7 +119,7 @@ pub(crate) struct KeyRows {
     /// 按插件名称、再按清单顺序排列的行。
     pub(crate) rows: Arc<[PluginKeyRow]>,
     /// 与 `rows` 一一对应的「快捷键」页的行。
-    pub(crate) page: Arc<[crate::keymap::Row]>,
+    pub(crate) page: Arc<[winc_keymap::Row]>,
     /// 已开启并在当前窗口中生效的插件在安装列表中的序号。
     pub(crate) enabled: Vec<usize>,
 }
@@ -222,7 +222,7 @@ pub(super) fn collect<'a>(
     let enabled = plugins.iter().map(|&(index, _)| index).collect();
     plugins.sort_by(|a, b| a.1.name.cmp(&b.1.name).then(a.0.cmp(&b.0)));
     let owner = |target: &str| -> Option<&str> {
-        match crate::keymap::parse_target(target) {
+        match winc_keymap::parse_target(target) {
             Target::Plugin(parsed) => match parsed.kind {
                 PluginTargetKind::Command => (active.command_ids.get(target))
                     .and_then(|indices| indices.first())
@@ -310,13 +310,13 @@ pub(super) fn collect<'a>(
 }
 
 /// 返回与 `rows` 一一对应的「快捷键」页的行。
-fn page_rows(rows: &[PluginKeyRow]) -> Arc<[crate::keymap::Row]> {
+fn page_rows(rows: &[PluginKeyRow]) -> Arc<[winc_keymap::Row]> {
     (rows.iter().enumerate())
-        .map(|(index, row)| crate::keymap::Row {
+        .map(|(index, row)| winc_keymap::Row {
             id: RowId::Plugin(index),
             when: row.when,
             keys: (row.keys.iter())
-                .map(|&keys| crate::keymap::keys_label(keys, crate::keymap::Os::CURRENT))
+                .map(|&keys| winc_keymap::keys_label(keys, winc_keymap::Os::CURRENT))
                 .collect(),
             title: Some(Arc::clone(&row.title)),
         })
@@ -329,7 +329,7 @@ pub(super) fn manifest_rows(index: usize, plugin: &Plugin, config: &Config) -> V
     let name = plugin.name.as_str();
     let mut user = UserKeys::default();
     for (id, specs) in &config.shortcuts {
-        if let Target::Plugin(parsed) = crate::keymap::parse_target(id)
+        if let Target::Plugin(parsed) = winc_keymap::parse_target(id)
             && parsed.owned_by(&plugin.id)
         {
             user.targets
@@ -350,7 +350,7 @@ pub(super) fn manifest_rows(index: usize, plugin: &Plugin, config: &Config) -> V
             (_, None) => body.to_owned(),
         }
     };
-    let own = |target: &str| match crate::keymap::parse_target(target) {
+    let own = |target: &str| match winc_keymap::parse_target(target) {
         Target::Plugin(parsed) => parsed.owned_by(&plugin.id),
         _ => false,
     };
@@ -364,7 +364,7 @@ pub(super) fn manifest_rows(index: usize, plugin: &Plugin, config: &Config) -> V
     }
     for binding in &plugin.keybindings {
         let Some(keys) = (binding.platforms.contains(Platform::LOCAL))
-            .then(|| crate::keymap::parse_spec(&binding.key))
+            .then(|| winc_keymap::parse_spec(&binding.key))
             .flatten()
         else {
             continue;
@@ -410,7 +410,7 @@ fn parse_keys(specs: &[String]) -> Vec<Keys> {
     let mut keys: Vec<Keys> = Vec::new();
     for parsed in specs
         .iter()
-        .filter_map(|spec| crate::keymap::parse_spec(spec))
+        .filter_map(|spec| winc_keymap::parse_spec(spec))
     {
         if !keys.contains(&parsed) {
             keys.push(parsed);

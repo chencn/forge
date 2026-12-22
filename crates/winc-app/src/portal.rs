@@ -13,6 +13,8 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, Ordering};
 
+use winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
+use winit::window::Window;
 use zbus::blocking::{Connection, Proxy};
 use zbus::zvariant::{OwnedObjectPath, OwnedValue, Value};
 
@@ -42,17 +44,55 @@ fn folder_bytes(dir: &Path) -> Vec<u8> {
     bytes
 }
 
+/// 桌面门户文件对话框的活动守卫。
+///
+/// 存在期间既阻止同一窗口重复弹出门户面板，也在 Wayland 下保持导出的 `zxdg_exported_v2`
+/// 对象存活；对话框结束后释放即可撤销导出。
+pub struct ParentWindow {
+    _wayland: Option<crate::wayland::ExportedToplevel>,
+}
+
+impl ParentWindow {
+    /// 为 `window` 准备门户规范格式的 `parent_window` 标识及配套守卫（不可用时标识为空串）。
+    pub fn prepare(window: Option<&Window>) -> (String, Self) {
+        let Some(window) = window else {
+            return (String::new(), Self { _wayland: None });
+        };
+        if let Some(exported) = crate::wayland::export_toplevel(window) {
+            let handle = format!("wayland:{}", exported.handle());
+            return (
+                handle,
+                Self {
+                    _wayland: Some(exported),
+                },
+            );
+        }
+        let handle = window
+            .window_handle()
+            .ok()
+            .and_then(|raw| match raw.as_raw() {
+                RawWindowHandle::Xlib(h) if h.window != 0 => Some(format!("x11:{:x}", h.window)),
+                RawWindowHandle::Xcb(h) => Some(format!("x11:{:x}", h.window.get())),
+                _ => None,
+            })
+            .unwrap_or_default();
+        (handle, Self { _wayland: None })
+    }
+}
+
 /// 在后台显示门户的面板，用户选完后以结果调用 `done`。
 ///
+/// `parent_window` 为门户规范格式的父窗口标识（见 [`ParentWindow`]），空串表示不依附窗口。
 /// 结果为：选中时 `Ok(Some(路径))`；取消时 `Ok(None)`；门户不可用（没有会话总线、没有安装
 /// xdg-desktop-portal 或其文件选择后端，或者要选目录而门户不支持）时 `Err(None)`；其他错误为
 /// `Err(Some(原因))`。
 pub fn choose(
     choose: Choose<'_>,
     title: &str,
+    parent_window: String,
     done: impl FnOnce(Result<Option<PathBuf>, Option<String>>) + Send + 'static,
 ) {
-    let request = Request::from(choose, title);
+    let request = Request::from(choose, title, parent_window);
     std::thread::spawn(move || done(request.run()));
 }
 
@@ -109,6 +149,7 @@ fn no_chooser(error: &zbus::Error) -> bool {
 struct Request {
     method: &'static str,
     title: String,
+    parent_window: String,
     directory: bool,
     name: Option<String>,
     dir: Option<Vec<u8>>,
@@ -117,7 +158,7 @@ struct Request {
 }
 
 impl Request {
-    fn from(choose: Choose<'_>, title: &str) -> Request {
+    fn from(choose: Choose<'_>, title: &str, parent_window: String) -> Request {
         match choose {
             Choose::Open {
                 directory,
@@ -126,6 +167,7 @@ impl Request {
             } => Request {
                 method: "OpenFile",
                 title: title.to_owned(),
+                parent_window,
                 directory,
                 name: None,
                 dir: dir.map(folder_bytes),
@@ -137,6 +179,7 @@ impl Request {
             Choose::Save { name, dir, types } => Request {
                 method: "SaveFile",
                 title: title.to_owned(),
+                parent_window,
                 directory: false,
                 name: Some(name.to_owned()),
                 dir: dir.map(folder_bytes),
@@ -211,8 +254,11 @@ impl Request {
         if let Some(filter) = &self.filter {
             options.insert("filters", Value::new(vec![filter.clone()]));
         }
-        // 第一个参数是父窗口的标识；不提供时面板不依附于窗口，仍然可以显示。
-        let _: OwnedObjectPath = chooser.call(self.method, &("", self.title.as_str(), options))?;
+        // 第一个参数是父窗口的标识；不可用时传空串，面板不依附窗口但仍可显示。
+        let _: OwnedObjectPath = chooser.call(
+            self.method,
+            &(self.parent_window.as_str(), self.title.as_str(), options),
+        )?;
 
         let Some(message) = responses.next() else {
             return Ok(Answer::Chosen(None));

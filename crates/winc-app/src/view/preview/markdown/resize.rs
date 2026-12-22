@@ -4,7 +4,7 @@ use cpui_render::{Color, Font, Frame, Rect, Stroke};
 
 use crate::app::preview::markdown::MarkdownPreview;
 use crate::app::preview::markdown::resize::{ImageAt, OUTLINE_GAP};
-use crate::theme::Palette;
+use winc_theme::Palette;
 
 /// 绘制悬停图片的把手或拖动中的新大小；`images` 是本帧绘制的可调整图片，
 /// `size` 是尺寸文字的字号。

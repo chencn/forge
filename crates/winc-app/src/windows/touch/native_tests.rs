@@ -69,13 +69,14 @@ fn native_touch_uses_system_move_resize_and_snap() {
                         .with_min_inner_size(PhysicalSize::new(200, 150)),
                 )
                 .unwrap();
-            WindowInput::new(&window, true, Box::new(|_| {}))
+            WindowInput::new(&window, true, Box::new(|_| {}), Box::new(|| {}))
                 .unwrap()
                 .update(WindowHitTest {
                     caption_height: 48.0,
                     resize_border: 4.0,
                     control_gap: 0.0,
                     client: vec![Rect::new(10.0, 8.0, 50.0, 32.0)],
+                    new_file_area: None,
                 });
             let RawWindowHandle::Win32(handle) = window.window_handle().unwrap().as_raw() else {
                 unreachable!()

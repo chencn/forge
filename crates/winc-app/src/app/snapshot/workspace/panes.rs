@@ -2,7 +2,7 @@
 //! 以及随现场保存和恢复。
 
 use super::*;
-use crate::keymap::Action;
+use winc_keymap::Action;
 
 #[test]
 fn closing_a_document_removes_it_from_every_pane() {

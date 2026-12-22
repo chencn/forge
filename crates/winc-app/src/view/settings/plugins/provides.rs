@@ -1,7 +1,7 @@
 //! 插件设置页「提供」一组的绘制：左列为贡献的种类，右列为各项名称，一行放不下时分列排开。
 
 use super::*;
-use crate::layout::{PROVIDES_GAP, ProvidesValue, provides_layout};
+use winc_layout::{PROVIDES_GAP, ProvidesValue, provides_layout};
 
 /// 绘制插件 `plugin` 的「提供」一行，排版与布局计算行高时相同。
 pub(super) fn draw_provides(

@@ -3,6 +3,28 @@
 use super::*;
 use crate::app::input::context_menu::{MenuCommand, MenuTarget};
 
+/// 同一提交换了身份后重算本人的历史；未创建首个提交的分支没有历史。
+#[test]
+fn history_tracks_identity_and_unborn_branches() {
+    let Some((mut app, root)) = git_app("git-history-identity", false) else {
+        return;
+    };
+    app.run_action(Action::ShowCommit);
+    paint(&mut app);
+    assert_eq!(app.git.own_messages, ["first"]);
+    git_in(&root, &["config", "user.email", "second@example.invalid"]);
+    app.git_refresh();
+    app.poll_git();
+    assert_eq!(app.git.my_email, "second@example.invalid");
+    assert!(app.git.own_messages.is_empty());
+    assert!(!app.git.authors.is_empty());
+    git_in(&root, &["symbolic-ref", "HEAD", "refs/heads/empty"]);
+    app.git_refresh();
+    app.poll_git();
+    assert!(app.git.authors.is_empty());
+    let _ = std::fs::remove_dir_all(root);
+}
+
 /// 最近一次提交的完整信息。
 fn last_message(root: &Path) -> String {
     let out = Command::new("git")

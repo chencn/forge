@@ -5,7 +5,7 @@ use winc_config::plugin::ButtonLocation;
 use super::*;
 use crate::app::input::context_menu::{MenuCommand, MenuTarget};
 use crate::app::plugins::MORE_BUTTON;
-use crate::keymap::Action;
+use winc_keymap::Action;
 
 /// 第一个插件四个按钮的清单，`buttons` 是另加的按钮。
 fn first_plugin(buttons: &str) -> String {

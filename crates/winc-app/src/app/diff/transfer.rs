@@ -40,6 +40,8 @@ struct CopyStep {
     document: DocumentId,
     /// 这一步完成后文档的版本号；文档之后另有修改时不再经比较标签撤销或重做。
     revision: u64,
+    /// 这一步开始前文档的版本号；与前一步的 `revision` 相同时两步之间没有其他修改。
+    base: u64,
 }
 
 /// 等待目标文档读入时保留的复制操作。
@@ -404,6 +406,7 @@ impl App {
         }
         let doc = &mut self.editor.documents[destination];
         let inserted = with_line_ending(&transfer.inserted, doc.line_ending.as_str());
+        let base = doc.revision;
         if let Err(reason) = replace_lines(doc, transfer.lines, inserted.into_owned()) {
             if transfer.opened && !self.editor.has_tab(transfer.destination) {
                 self.close_documents(&[transfer.destination]);
@@ -415,6 +418,7 @@ impl App {
             tab: transfer.tab,
             document: transfer.destination,
             revision: doc.revision,
+            base,
         };
         let pos = doc.selection.head.min(doc.text().end_pos());
         let transfers = &mut self.disk.compares.transfers;
@@ -462,13 +466,39 @@ impl App {
         }
         let (page, tab_width) = (self.page_lines(), self.editor.active_tab_width());
         let doc = &mut self.editor.documents[index];
+        let before = doc.revision;
         let command = if redo { Command::Redo } else { Command::Undo };
         doc.execute(command, page, tab_width);
+        let after = doc.revision;
+        let transfers = &mut self.disk.compares.transfers;
+        if after == before {
+            let steps = if redo {
+                &mut transfers.redo
+            } else {
+                &mut transfers.undo
+            };
+            steps.insert(at, step);
+            return;
+        }
+        // 撤销、重做同样使版本号增加：前一步与这一步之间没有其他修改时，文档已回到前一步完成后
+        // 的内容，前一步改用当前的版本号，以便连续撤销或重做。
+        let remaining = if redo {
+            &mut transfers.redo
+        } else {
+            &mut transfers.undo
+        };
+        if let Some(prev) = remaining
+            .iter_mut()
+            .rfind(|s| s.tab == tab && s.document == step.document)
+            .filter(|s| s.revision == step.base)
+        {
+            prev.revision = after;
+        }
         let done = CopyStep {
-            revision: doc.revision,
+            revision: after,
+            base: before,
             ..step
         };
-        let transfers = &mut self.disk.compares.transfers;
         (if redo {
             &mut transfers.undo
         } else {

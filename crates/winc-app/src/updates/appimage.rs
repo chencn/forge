@@ -1,5 +1,5 @@
 //! Linux 等 Unix 平台：以 AppImage 运行时（环境变量 `APPIMAGE` 指向 AppImage 文件）由应用自己
-//! 更新。更新包是新的 AppImage，下载到原文件旁边，核对后改名替换原文件；重新启动时等本进程
+//! 更新。更新包是新版的 AppImage，下载到原文件旁边，核对后改名替换原文件；重新启动时等本进程
 //! 结束后运行新文件。
 
 #![allow(
@@ -20,7 +20,7 @@ use super::{Item, cannot_write, download, verify};
 /// appcast 中本平台更新包的 `sparkle:os`。
 pub const OS: &str = "linux";
 /// 各通道地址下本平台的 appcast 文件名；macOS 的 `appcast.xml` 由 Sparkle 的工具整个重新
-/// 生成，各平台分开放。Linux 的两种架构各有一份，`x86_64` 使用 `appcast-linux.xml`。
+/// 生成，各平台分开放。Linux 的两种架构各有一份，`x86_64` 沿用原来的名字。
 pub const FEED_FILE: &str = if cfg!(all(target_os = "linux", target_arch = "aarch64")) {
     "appcast-linux-arm64.xml"
 } else {
@@ -68,13 +68,18 @@ pub fn prepare(
     result.map(|()| appimage.to_owned())
 }
 
+/// AppImage 在退出前已完成替换，没有退出后异步安装的错误日志。
+pub fn take_last_error() -> Option<String> {
+    None
+}
+
 /// 进程退出前：要求过重新启动（`relaunch`）时，交给一个 shell 等本进程结束后运行新的
-/// AppImage；否则不做什么，下次启动时运行新文件。
+/// AppImage；否则不做什么，下次启动时即是新版本。
 ///
-/// 等到本进程结束再启动，避免新文件把自己交给仍在运行的进程（单实例，见 `instance`）。
-pub fn after_exit(appimage: &Path, relaunch: bool) {
+/// 等到本进程结束再启动，新版本才不会把自己交给仍在运行的旧进程（单实例，见 `instance`）。
+pub fn after_exit(appimage: &Path, relaunch: bool) -> bool {
     if !relaunch {
-        return;
+        return false;
     }
     let script = r#"while kill -0 "$1" 2>/dev/null; do sleep 0.2; done; exec "$2""#;
     let spawned = Command::new("sh")
@@ -86,7 +91,11 @@ pub fn after_exit(appimage: &Path, relaunch: bool) {
         .stderr(Stdio::null())
         .process_group(0)
         .spawn();
-    if let Err(e) = spawned {
-        eprintln!("winc: 无法重新启动：{e}");
+    match spawned {
+        Ok(_) => true,
+        Err(e) => {
+            eprintln!("winc: 无法重新启动：{e}");
+            false
+        }
     }
 }

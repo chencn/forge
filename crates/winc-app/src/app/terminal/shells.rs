@@ -394,6 +394,30 @@ impl App {
         first.into_iter().chain(others).collect()
     }
 
+    /// 正在看的终端在远端主机上、而打开的目录不在那台主机时，返回这个终端的当前目录。
+    fn foreign_terminal_cwd(&self) -> Option<&[u8]> {
+        let cwd = &self.terminal.tab()?.cwd;
+        let at = winc_backend::locate(&super::helper::bytes_path(cwd))?;
+        let own = self.editor.root().and_then(winc_backend::locate);
+        (own.map(|own| own.target) != Some(at.target)).then_some(cwd.as_slice())
+    }
+
+    /// 终端面板「+」菜单列出的 shell：正在看的终端在别的主机上时是那台主机的 shell，其余同
+    /// [`App::terminal_shell_list`]。
+    pub(crate) fn terminal_menu_shells(&self) -> Vec<ShellChoice> {
+        let at = self.foreign_terminal_cwd();
+        match at.and_then(|cwd| winc_backend::locate(&super::helper::bytes_path(cwd))) {
+            Some(at) => crate::app::remote::shells(&at.target),
+            None => self.terminal_shell_list(),
+        }
+    }
+
+    /// 「+」右边的菜单是否显示：能选的 shell 不止一个，或远程模块开着（菜单里有「在 SSH 主机上
+    /// 新建终端」）。
+    pub(crate) fn terminal_menu_shown(&self) -> bool {
+        self.terminal_menu_shells().len() > 1 || self.remote_enabled()
+    }
+
     /// 打开「+」右边的 shell 菜单。
     pub(in crate::app) fn open_terminal_shell_menu(&mut self) {
         let menu = (self.hits.terminal.iter()).find(|(_, hit)| *hit == HeaderHit::ShellMenu);
@@ -404,10 +428,12 @@ impl App {
         self.open_button_menu(MenuButton::TerminalShells, MenuTarget::TerminalShells, at);
     }
 
-    /// 用菜单里第 `index` 个 shell 新建一个终端标签。
+    /// 用菜单里第 `index` 个 shell 新建一个终端标签。菜单列的是别的主机的 shell 时，新终端在
+    /// 那台主机上，从正在看的终端的当前目录启动。
     pub(in crate::app) fn new_terminal_with_shell(&mut self, index: usize) {
-        if let Some(shell) = self.terminal_shell_list().into_iter().nth(index) {
-            self.new_terminal_tab_with(Vec::new(), Some(shell.command));
+        if let Some(shell) = self.terminal_menu_shells().into_iter().nth(index) {
+            let cwd = self.foreign_terminal_cwd().map(<[u8]>::to_vec);
+            self.new_terminal_tab_with(cwd.unwrap_or_default(), Some(shell.command));
         }
     }
 }

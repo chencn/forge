@@ -4,7 +4,7 @@
 use super::*;
 use crate::app::MenuButton;
 use crate::app::terminal::strip::LIST_GAP;
-use crate::theme::TREE_ROW;
+use winc_theme::TREE_ROW;
 
 pub(super) fn draw_list(app: &mut App, frame: &mut Frame<'_>) {
     let Some(list) = app.terminal_tab_list() else {
@@ -86,7 +86,7 @@ fn draw_new(app: &mut App, frame: &mut Frame<'_>, list: Rect, clip: Rect) {
         (list.w - TAB_GAP * 2.0).max(0.0),
         TREE_ROW,
     );
-    let shell_menu = app.terminal_shell_list().len() > 1;
+    let shell_menu = app.terminal_menu_shown();
     let group = row;
     let menu = shell_menu.then(|| {
         let width = BUTTON.min(group.w);

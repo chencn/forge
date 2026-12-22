@@ -4,7 +4,7 @@ use winc_config::plugin::InputType;
 use winit::keyboard::{Key, NamedKey};
 
 use super::*;
-use crate::layout::{PluginInputPart, plugin_input_option_at};
+use winc_layout::{PluginInputPart, plugin_input_option_at};
 
 impl App {
     /// 处理插件输入对话框中的导航与确认按键，已处理时返回 `true`。

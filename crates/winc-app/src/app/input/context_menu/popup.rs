@@ -726,7 +726,7 @@ impl App {
                     *numbered += 1;
                     let key = command
                         .shortcut(context)
-                        .map(|s| s.label(keymap::Os::CURRENT))
+                        .map(|s| s.label(winc_keymap::Os::CURRENT))
                         .unwrap_or_default();
                     let check = self.menu_check(*command);
                     let danger = matches!(command, MenuCommand::MarkdownBlock(BlockOp::Delete));

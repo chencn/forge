@@ -6,13 +6,15 @@
 //! 按键仍作为快捷键派发。
 
 use std::cell::{Cell, RefCell};
-use std::sync::{Arc, Weak};
+use std::rc::{Rc, Weak};
 
 use objc2::runtime::Bool;
+use ropey::Rope;
+use winc_core::Selection;
 use winit::event::{ElementState, KeyEvent};
 use winit::keyboard::Key;
 
-use super::files::rust_string;
+use super::files::{ns_string, rust_string};
 use super::*;
 use crate::app::UserEvent;
 use crate::winc::WindowProxy;
@@ -20,20 +22,47 @@ use crate::winc::WindowProxy;
 type InsertText = extern "C-unwind" fn(*mut AnyObject, Sel, *mut AnyObject, NSRange);
 type KeyDown = extern "C-unwind" fn(*mut AnyObject, Sel, *mut AnyObject);
 type DoCommand = extern "C-unwind" fn(*mut AnyObject, Sel, Sel);
+type SelectedRange = extern "C-unwind" fn(*mut AnyObject, Sel) -> NSRange;
+type Substring = extern "C-unwind" fn(*mut AnyObject, Sel, NSRange, *mut NSRange) -> *mut AnyObject;
+type FirstRect = extern "C-unwind" fn(*mut AnyObject, Sel, NSRange, *mut NSRange) -> CGRect;
 
 /// 被替换前的方法实现。
 struct Originals {
     insert_text: InsertText,
     key_down: KeyDown,
     do_command: DoCommand,
+    selected_range: SelectedRange,
+    substring: Substring,
+    first_rect: FirstRect,
 }
 
 /// 被替换前的方法实现；内容视图类缺少其中任一方法时为 `None`，不做替换。
 static ORIGINALS: OnceLock<Option<Originals>> = OnceLock::new();
 
+/// 与窗口同寿命的输入上下文。只共享文档快照，输入法查询时才读取局部文字。
+pub struct InputContext {
+    window: objc2::rc::Weak<AnyObject>,
+    proxy: Option<WindowProxy>,
+    editor: RefCell<Option<(Rope, Selection)>>,
+}
+
+impl InputContext {
+    /// 按事件更新，连续按键之间可能还没有重绘。
+    pub fn update(&self, editor: Option<(&Rope, Selection)>) {
+        let mut current = self.editor.borrow_mut();
+        if let (Some((rope, selection)), Some((next, range))) = (&mut *current, editor)
+            && rope.is_instance(next)
+        {
+            *selection = range;
+            return;
+        }
+        *current = editor.map(|(rope, selection)| (rope.clone(), selection));
+    }
+}
+
 thread_local! {
-    /// 内容视图地址对应的事件代理及窗口的弱引用。
-    static WINDOWS: RefCell<Vec<(usize, Weak<Window>, WindowProxy)>> = const { RefCell::new(Vec::new()) };
+    /// 内容视图地址对应的输入上下文，窗口关闭后自动失效。
+    static WINDOWS: RefCell<Vec<(usize, Weak<InputContext>)>> = const { RefCell::new(Vec::new()) };
     /// 当前按键中输入法直接提交、尚未用于按键事件的文字。
     static INSERTED: RefCell<Option<String>> = const { RefCell::new(None) };
     /// 正在处理的按键的修饰键标志；不在按键过程中时为 `None`。
@@ -45,24 +74,38 @@ thread_local! {
 /// `NSEventModifierFlagControl` 与 `NSEventModifierFlagCommand`（`<AppKit/NSEvent.h>`）。
 const SHORTCUT_FLAGS: usize = 1 << 18 | 1 << 20;
 
-/// 替换窗口内容视图类的 `keyDown:`、`insertText:replacementRange:` 和 `doCommandBySelector:`。
-///
-/// 只替换一次；必须在窗口接收按键之前调用。
-pub fn hook_text_input(window: &Arc<Window>, proxy: WindowProxy) {
-    if let Some(view) = ns_view(window) {
-        install(view.class());
-        WINDOWS.with_borrow_mut(|windows| {
-            windows.retain(|(_, window, _)| window.strong_count() != 0);
-            windows.push((
-                std::ptr::from_ref(view) as usize,
-                Arc::downgrade(window),
-                proxy,
-            ));
-        });
-    }
+/// 在窗口接收按键之前接入内容视图的输入法消息。
+pub fn hook_text_input(window: &Window, proxy: Option<WindowProxy>) -> Option<Rc<InputContext>> {
+    Some(register(ns_view(window)?, ns_window(window)?, proxy))
 }
 
-/// 替换 `class` 的三个方法；缺少其中任一方法时不做替换。
+fn register(view: &AnyObject, window: &AnyObject, proxy: Option<WindowProxy>) -> Rc<InputContext> {
+    install(view.class());
+    let view = std::ptr::from_ref(view) as usize;
+    let context = Rc::new(InputContext {
+        window: objc2::rc::Weak::new(window),
+        proxy,
+        editor: RefCell::default(),
+    });
+    WINDOWS.with_borrow_mut(|windows| {
+        windows.retain(|(id, client)| *id != view && client.strong_count() != 0);
+        windows.push((view, Rc::downgrade(&context)));
+    });
+    context
+}
+
+/// 按内容视图查找仍然存活的窗口。
+fn client(view: *mut AnyObject) -> Option<Rc<InputContext>> {
+    WINDOWS.with_borrow(|windows| {
+        windows
+            .iter()
+            .find(|(id, _)| *id == view as usize)?
+            .1
+            .upgrade()
+    })
+}
+
+/// 替换内容视图的输入法方法；缺少其中任一方法时不做替换。
 fn install(class: &AnyClass) {
     ORIGINALS.get_or_init(|| {
         let method = |selector| {
@@ -73,8 +116,11 @@ fn install(class: &AnyClass) {
         let insert = method(sel!(insertText:replacementRange:))?;
         let key = method(sel!(keyDown:))?;
         let command = method(sel!(doCommandBySelector:))?;
-        // SAFETY: 三个方法均存在，替换后返回的原实现非空。各函数指针类型与对应方法的声明一致：
-        // 无返回值，参数依次为 self、_cmd 与其余参数（文字对象和 `NSRange`、`NSEvent`、选择器）；
+        let selected = method(sel!(selectedRange))?;
+        let substring = method(sel!(attributedSubstringForProposedRange:actualRange:))?;
+        let rect = method(sel!(firstRectForCharacterRange:actualRange:))?;
+        // SAFETY: 方法均存在，返回的原实现非空。各函数的参数和返回值与 NSResponder 和
+        // NSTextInputClient 的声明一致，选区和矩形按值返回，子串返回自动释放的对象。
         // 这些类型与 `Imp` 同为 `extern "C-unwind"` 函数指针，大小相同。
         unsafe {
             use std::mem::transmute;
@@ -83,7 +129,20 @@ fn install(class: &AnyClass) {
             let key = ffi::method_setImplementation(key, transmute::<KeyDown, Imp>(key_down))?;
             let command =
                 ffi::method_setImplementation(command, transmute::<DoCommand, Imp>(do_command))?;
+            let selected = ffi::method_setImplementation(
+                selected,
+                transmute::<SelectedRange, Imp>(selected_range),
+            )?;
+            let substring = ffi::method_setImplementation(
+                substring,
+                transmute::<Substring, Imp>(attributed_substring),
+            )?;
+            let rect =
+                ffi::method_setImplementation(rect, transmute::<FirstRect, Imp>(first_rect))?;
             Some(Originals {
+                first_rect: transmute::<Imp, FirstRect>(rect),
+                selected_range: transmute::<Imp, SelectedRange>(selected),
+                substring: transmute::<Imp, Substring>(substring),
                 insert_text: transmute::<Imp, InsertText>(insert),
                 key_down: transmute::<Imp, KeyDown>(key),
                 do_command: transmute::<Imp, DoCommand>(command),
@@ -98,6 +157,112 @@ fn originals() -> &'static Originals {
         .get()
         .and_then(Option::as_ref)
         .expect("方法已替换")
+}
+
+/// 组字期间的范围属于 winit 管理的标记文本，继续使用原实现。
+fn context(view: *mut AnyObject) -> Option<Rc<InputContext>> {
+    // SAFETY: 主线程调用，view 是实现 NSTextInputClient 的内容视图。
+    let marked: Bool = unsafe { msg_send![view, hasMarkedText] };
+    if marked.as_bool() {
+        return None;
+    }
+    client(view)
+}
+
+fn utf16_range(text: &Rope, start: usize, end: usize) -> NSRange {
+    let location = text.char_to_utf16_cu(start);
+    NSRange {
+        location,
+        length: text.char_to_utf16_cu(end) - location,
+    }
+}
+
+extern "C-unwind" fn selected_range(this: *mut AnyObject, cmd: Sel) -> NSRange {
+    if let Some(context) = context(this)
+        && let Some((text, selection)) = &*context.editor.borrow()
+    {
+        let range = selection.clamped(text.len_chars()).range();
+        return utf16_range(text, range.start, range.end);
+    }
+    (originals().selected_range)(this, cmd)
+}
+
+/// 按 UTF-16 码元截取光标周围的文字。限制单次查询，避免输入法请求整篇文档时复制大文件。
+fn surrounding(text: &Rope, selection: Selection, request: NSRange) -> Option<(String, NSRange)> {
+    // 光标前后各取至多 2048 个码元，兼顾长句和输入法请求整篇文字的情况。
+    const LIMIT: usize = 2048;
+    let end = request
+        .location
+        .saturating_add(request.length)
+        .min(text.len_utf16_cu());
+    let caret = text.char_to_utf16_cu(selection.head.min(text.len_chars()));
+    let start = request.location.max(caret.saturating_sub(LIMIT));
+    let end = end.min(caret.saturating_add(LIMIT));
+    if start >= end {
+        return None;
+    }
+    let from = text.utf16_cu_to_char(start);
+    let mut to = text.utf16_cu_to_char(end);
+    // 请求端点落在代理对中间时向外扩到完整字符，并告知实际范围。
+    if text.char_to_utf16_cu(to) < end {
+        to += 1;
+    }
+    Some((
+        text.slice(from..to).to_string(),
+        utf16_range(text, from, to),
+    ))
+}
+
+extern "C-unwind" fn attributed_substring(
+    this: *mut AnyObject,
+    cmd: Sel,
+    range: NSRange,
+    actual: *mut NSRange,
+) -> *mut AnyObject {
+    let slice = context(this).and_then(|context| {
+        let current = context.editor.borrow();
+        let (text, selection) = current.as_ref()?;
+        surrounding(text, *selection, range)
+    });
+    let Some((text, returned)) = slice else {
+        return (originals().substring)(this, cmd, range, actual);
+    };
+    let Some(string) = ns_string(&text) else {
+        return std::ptr::null_mut();
+    };
+    // SAFETY: AppKit 传入的 actual 为空或可写。initWithString: 复制有效的 NSString；
+    // 返回的 +1 对象按 NSTextInputClient 的约定自动释放。
+    unsafe {
+        let object: objc2::rc::Allocated<AnyObject> = msg_send![class!(NSAttributedString), alloc];
+        let attributed: Retained<AnyObject> = msg_send![object, initWithString: &*string];
+        if let Some(actual) = actual.as_mut() {
+            *actual = returned;
+        }
+        Retained::autorelease_return(attributed)
+    }
+}
+
+/// 释放窗口时，输入法仍可能向内容视图查询光标位置。winit 转换屏幕坐标需要窗口存活，
+/// 因此只在能持有该窗口直到查询结束时调用原实现。
+extern "C-unwind" fn first_rect(
+    this: *mut AnyObject,
+    cmd: Sel,
+    range: NSRange,
+    actual: *mut NSRange,
+) -> CGRect {
+    if let Some(_window) = client(this).and_then(|context| context.window.load()) {
+        return (originals().first_rect)(this, cmd, range, actual);
+    }
+    // SAFETY: AppKit 传入的 actual 为空或可写。窗口已关闭，没有对应的文字范围。
+    unsafe {
+        if let Some(actual) = actual.as_mut() {
+            *actual = NSRange {
+                location: isize::MAX as usize,
+                length: 0,
+            };
+        }
+    }
+    CGRect::ZERO
 }
 
 /// 实现 `- keyDown:`：记录按键的修饰键，再调用原实现。
@@ -149,14 +314,12 @@ extern "C-unwind" fn insert_text(
         return;
     };
     // 字符面板在按键过程外插入未标记的文字，原实现不会为这类文字派发提交事件。
-    if !marked && !in_key {
-        WINDOWS.with_borrow(|windows| {
-            if let Some((_, _, proxy)) = windows.iter().find(|(address, window, _)| {
-                *address == this as usize && window.strong_count() != 0
-            }) {
-                let _ = proxy.send_event(UserEvent::NativeText(text));
-            }
-        });
+    if !marked
+        && !in_key
+        && let Some(client) = client(this)
+        && let Some(proxy) = &client.proxy
+    {
+        let _ = proxy.send_event(UserEvent::NativeText(text));
     }
     if marked && in_key {
         COMMITTED.set(true);

@@ -7,7 +7,7 @@ use winc_i18n::t;
 use super::*;
 use crate::app::input::context_menu::{MenuCommand, MenuEntry};
 use crate::app::plugins::{CommunityError, MAX_DOC_BYTES, confined_path, parse_readme};
-use crate::layout::{MarketDetailTab, PluginDoc};
+use winc_layout::{MarketDetailTab, PluginDoc};
 
 const DOCS: &str = r#"{"id":"acme.docs","name":"Docs","version":"1.0.0","winc":">=0.2.0"}"#;
 const BARE: &str = r#"{"id":"acme.bare","name":"Bare","version":"1.0.0","winc":">=0.2.0"}"#;

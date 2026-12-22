@@ -310,8 +310,8 @@ fn draw_section_header(
 
 /// 返回工具栏和段头上按钮 `hit` 的悬停提示（按钮矩形和提示文本）；段头本身没有提示。
 pub(in crate::view) fn tooltip(app: &App, hit: CombinedHit) -> Option<(Rect, String)> {
-    use crate::keymap::Action;
-    use crate::layout::with_key;
+    use winc_keymap::Action;
+    use winc_layout::with_key;
     let rect = app.hits.combined.iter().find(|(_, h)| *h == hit)?.0;
     let tip = match hit {
         CombinedHit::OpenFile(_) => t!("git-combined-open-file").to_owned(),

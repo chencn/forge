@@ -8,6 +8,20 @@ mod transfer;
 
 use super::*;
 
+#[cfg(windows)]
+#[test]
+fn standalone_settings_allows_native_resize_below_the_title_bar() {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{HTBOTTOM, HTCLIENT, HTRIGHT};
+    let mut app = blank_app(false);
+    app.window.settings_only = true;
+    app.window.controls = true;
+    app.open_settings();
+    let hit = app.window_hit_test();
+    assert_eq!(hit.hit(799.0, 300.0, 800.0, 600.0, false), HTRIGHT);
+    assert_eq!(hit.hit(400.0, 599.0, 800.0, 600.0, false), HTBOTTOM);
+    assert_eq!(hit.hit(400.0, 599.0, 800.0, 600.0, true), HTCLIENT);
+}
+
 #[test]
 fn settings_window_header_clears_window_controls() {
     let mut app = blank_app(false);
@@ -25,7 +39,7 @@ fn settings_window_header_clears_window_controls() {
     shoot_if_asked(&mut app, "settings-window-plugins");
     let layout = app.settings_layout();
     let tools = layout.row(Setting::InstallPlugin).unwrap();
-    let search = crate::layout::plugin_search_rect(tools);
+    let search = winc_layout::plugin_search_rect(tools);
     assert_eq!(app.window_control_rects().count(), 3);
     let items = [keys.search, keys.record, search, tools.control];
     let end = app.layout.controls.x - 8.0;
@@ -72,7 +86,7 @@ fn remote_settings_page_shows_global_defaults_and_host_overrides() {
 
 #[test]
 fn palette_shortcuts_outline_toggle_and_open_global_config() {
-    use crate::keymap::Action;
+    use winc_keymap::Action;
 
     let dir = search_folder("keymap-commands-preview");
     let config_path = dir.join("config.json");
@@ -102,7 +116,7 @@ fn palette_shortcuts_outline_toggle_and_open_global_config() {
     assert_eq!(app.settings.selected.page(), SettingsPage::Keys);
     assert_eq!(
         app.settings.key_edit.as_ref().map(|e| e.row),
-        Some(crate::keymap::RowId::Action(Action::CollapseAllFolders))
+        Some(winc_keymap::RowId::Action(Action::CollapseAllFolders))
     );
     shoot_if_asked(&mut app, "settings-keys-jump-light");
 

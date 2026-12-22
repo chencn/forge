@@ -66,6 +66,8 @@ fn a_jump_waits_for_its_tab_and_is_dropped_when_the_tab_closes() {
     assert_eq!(app.editor.active().unwrap().selection.head, 0);
     assert_eq!(app.disk.loads.then.len(), 1);
     app.activate_tab(index);
+    // 已读完但待执行跳转尚未运行时，不把文件开头记入后退历史。
+    app.track_navigation();
     // 绘制下一帧之前又有跳转：记录的跳转先执行，以后一次为准。
     app.jump_to(40, 0, 0);
     app.run_when_loaded();

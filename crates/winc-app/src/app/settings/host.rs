@@ -7,7 +7,7 @@ use winc_config::RemoteHost;
 use super::*;
 use crate::app::input::context_menu::ContextMenu;
 use crate::app::terminal::shells::ShellChoice;
-use crate::layout::kept;
+use winc_layout::kept;
 
 impl App {
     /// 按打开的目录和配置重新列出主机的设置：打开设置、配置文件改动和提交主机的设置之后调用。

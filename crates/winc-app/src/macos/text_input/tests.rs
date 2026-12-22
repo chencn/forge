@@ -50,13 +50,47 @@ extern "C-unwind" fn interpret_key(this: *mut AnyObject, _: Sel, _: *mut AnyObje
     LOG.with_borrow_mut(|log| log.push("key"));
 }
 
-/// 注册模拟内容视图的类，并替换其中的方法。
-fn probe_class() -> &'static AnyClass {
+/// 两个测试共用同一类，输入法方法只替换一次。
+fn probe_view() -> (Retained<AnyObject>, Rc<InputContext>) {
+    static CLASS: std::sync::LazyLock<&AnyClass> = std::sync::LazyLock::new(build_probe);
+    // SAFETY: 模拟视图的 new 返回持有的新实例。
+    let view: Retained<AnyObject> = unsafe { msg_send![*CLASS, new] };
+    let context = register(&view, &view, None);
+    (view, context)
+}
+
+fn build_probe() -> &'static AnyClass {
+    extern "C-unwind" fn no_selection(_: *mut AnyObject, _: Sel) -> NSRange {
+        NSRange {
+            location: isize::MAX as usize,
+            length: 0,
+        }
+    }
+    extern "C-unwind" fn no_text(
+        _: *mut AnyObject,
+        _: Sel,
+        _: NSRange,
+        _: *mut NSRange,
+    ) -> *mut AnyObject {
+        std::ptr::null_mut()
+    }
+    extern "C-unwind" fn no_rect(_: *mut AnyObject, _: Sel, _: NSRange, _: *mut NSRange) -> CGRect {
+        CGRect::ZERO
+    }
     let mut builder = ClassBuilder::new(c"WincTextInputProbe", class!(NSObject)).unwrap();
     type Flag = extern "C-unwind" fn(*mut AnyObject, Sel) -> Bool;
     type Plain = extern "C-unwind" fn(*mut AnyObject, Sel);
     // SAFETY: 每个函数的参数依次为 self、_cmd 与方法的其余参数，返回类型与声明一致。
     unsafe {
+        builder.add_method(sel!(selectedRange), no_selection as SelectedRange);
+        builder.add_method(
+            sel!(firstRectForCharacterRange:actualRange:),
+            no_rect as FirstRect,
+        );
+        builder.add_method(
+            sel!(attributedSubstringForProposedRange:actualRange:),
+            no_text as Substring,
+        );
         builder.add_method(sel!(hasMarkedText), has_marked_text as Flag);
         builder.add_method(sel!(unmarkText), unmark_text as Plain);
         builder.add_method(
@@ -66,9 +100,7 @@ fn probe_class() -> &'static AnyClass {
         builder.add_method(sel!(doCommandBySelector:), record_command as DoCommand);
         builder.add_method(sel!(keyDown:), interpret_key as KeyDown);
     }
-    let class = builder.register();
-    install(class);
-    class
+    builder.register()
 }
 
 /// 创建修饰键为 `flags` 的按下事件。
@@ -109,6 +141,12 @@ fn commits_reset_the_input_state_for_the_next_key() {
             sel!(doCommandBySelector:),
             "v@::".to_owned(),
         ),
+        (c"NSTextView", sel!(selectedRange), format!("{range}@:")),
+        (
+            c"NSTextView",
+            sel!(attributedSubstringForProposedRange:actualRange:),
+            format!("@@:{range}^{range}"),
+        ),
         (c"NSTextView", sel!(hasMarkedText), format!("{bool}@:")),
         (c"NSTextView", sel!(unmarkText), "v@:".to_owned()),
         (
@@ -121,10 +159,8 @@ fn commits_reset_the_input_state_for_the_next_key() {
         assert_eq!(method_encoding(class, selector, true), encoding);
     }
 
-    let class = probe_class();
     autoreleasepool(|_| {
-        // SAFETY: `new` 返回持有的新实例。
-        let view: Retained<AnyObject> = unsafe { msg_send![class, new] };
+        let (view, _context) = probe_view();
         let view = Retained::as_ptr(&view).cast_mut();
         let run = |marked: bool, act: &dyn Fn()| {
             MARKED.set(marked);
@@ -164,5 +200,41 @@ fn commits_reset_the_input_state_for_the_next_key() {
         assert_eq!(run(true, &|| press(0)), ["insert", "command", "key"]);
         // 没有组字时按 `⌘S`：没有提交，不复位。
         assert_eq!(run(false, &|| press(command)), ["command", "key"]);
+    });
+}
+
+#[test]
+fn input_method_reads_the_previous_quote_by_utf16_offset() {
+    autoreleasepool(|_| {
+        let (view, context) = probe_view();
+        let text = Rope::from_str("文😀“后");
+        context.update(Some((&text, Selection::point(3))));
+        // SAFETY: 模拟视图实现了 NSTextInputClient 的查询方法。actual 在调用期间可写，
+        // 返回的属性字符串及其文字在自动释放池内读取。
+        unsafe {
+            let selected = || -> NSRange { msg_send![&*view, selectedRange] };
+            let caret = selected();
+            assert_eq!(caret.location, 4);
+            let mut actual = caret;
+            // 从代理对中间开始查询，实际范围应包含完整字符和紧邻光标的引号。
+            let request = NSRange {
+                location: caret.location - 2,
+                length: 2,
+            };
+            let substring = |actual: *mut NSRange| -> *mut AnyObject {
+                msg_send![&*view, attributedSubstringForProposedRange: request, actualRange: actual]
+            };
+            let result = substring(&raw mut actual);
+            assert!(!result.is_null());
+            let string: *mut AnyObject = msg_send![result, string];
+            assert_eq!(
+                rust_string(string.as_ref().unwrap()).as_deref(),
+                Some("😀“")
+            );
+            assert_eq!((actual.location, actual.length), (1, 3));
+            context.update(None);
+            assert_eq!(selected().location, isize::MAX as usize);
+            assert!(substring(std::ptr::null_mut()).is_null());
+        }
     });
 }

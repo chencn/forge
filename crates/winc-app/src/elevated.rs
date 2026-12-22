@@ -213,7 +213,7 @@ fn write_in_place(copy: &Path, target: &Path) -> io::Result<()> {
 
 /// 保存 `path` 失败、原因为 `error` 时能否以管理员身份重试：是本机的文件，且是系统拒绝了写入。
 ///
-/// 文档只读等应用自己的拒绝不算；远端主机上和 WSL 发行版中的文件不经本机的管理员权限。
+/// 文档只读等 winc 自己的拒绝不算；远端主机上和 WSL 发行版中的文件不经本机的管理员权限。
 pub fn can_retry(path: &Path, error: &io::Error) -> bool {
     error.kind() == io::ErrorKind::PermissionDenied
         && error.raw_os_error().is_some()
@@ -342,7 +342,7 @@ fn run_as_admin(exe: &Path, args: &[OsString], owner: Owner, _: &str) -> Result<
     let mut info: SHELLEXECUTEINFOW = unsafe { std::mem::zeroed() };
     info.cbSize = size_of::<SHELLEXECUTEINFOW>() as u32;
     info.fMask = SEE_MASK_NOCLOSEPROCESS | SEE_MASK_FLAG_NO_UI;
-    // 对话框属于应用的窗口，出现在它前面，不只在任务栏上闪烁。
+    // 对话框属于 winc 的窗口，出现在它前面，不只在任务栏上闪烁。
     info.hwnd = owner.0 as _;
     info.lpVerb = verb.as_ptr();
     info.lpFile = file.as_ptr();
@@ -551,7 +551,7 @@ mod tests {
         let os_denied = io::Error::from_raw_os_error(if cfg!(windows) { 5 } else { 13 });
         let local = Path::new("/etc/hosts");
         assert!(can_retry(local, &os_denied));
-        // 应用自己的拒绝（文档只读）不是系统的拒绝。
+        // winc 自己的拒绝（文档只读）不是系统的拒绝。
         assert!(!can_retry(local, &denied));
         assert!(!can_retry(local, &io::Error::other("full")));
         let target = winc_backend::Target::new("host").unwrap();

@@ -42,8 +42,8 @@ fn deleting_a_custom_theme_confirms_the_file_and_persists_the_fallback() {
     app.new_theme(true);
     app.set_named_theme(false, 1);
     app.new_theme(false);
-    assert_ne!(app.palette, app.themes.list(false)[0].palette);
-    app.run_action(crate::keymap::Action::SplitRight);
+    assert_ne!(app.palette, app.appearance.themes.list(false)[0].palette);
+    app.run_action(winc_keymap::Action::SplitRight);
     assert!(app.editor.panes.is_split());
     app.open_settings();
     app.settings.motion = None;
@@ -104,11 +104,16 @@ fn deleting_a_custom_theme_confirms_the_file_and_persists_the_fallback() {
             .iter()
             .all(|pane| !pane.tabs.contains(&edited_tab))
     );
-    assert!(app.themes.index_of(false, "my-theme-2").is_none());
-    assert!(app.themes.index_of(false, "another").is_some());
+    assert!(
+        app.appearance
+            .themes
+            .index_of(false, "my-theme-2")
+            .is_none()
+    );
+    assert!(app.appearance.themes.index_of(false, "another").is_some());
     assert_eq!(app.config.light_theme, None);
     assert_eq!(app.theme_slot(false), 0);
-    assert_eq!(*app.palette, *app.themes.list(false)[0].palette);
+    assert_eq!(*app.palette, *app.appearance.themes.list(false)[0].palette);
     assert_eq!(app.config.dark_theme.as_deref(), Some("my-theme"));
 
     let (saved, problems) =
@@ -163,7 +168,7 @@ fn vscode_theme_preview_cancel_save_copy_and_replace() {
     app.settings_show_page(SettingsPage::Appearance);
     let original = app.palette.clone();
     shoot_if_asked(&mut app, "vscode-theme-import-entry");
-    app.settings.theme_sources = vec![crate::theme::vscode::Source {
+    app.settings.theme_sources = vec![winc_theme::vscode::Source {
         name: "Evening".to_owned(),
         extension: "example.colors".to_owned(),
         path: path.clone(),
@@ -193,7 +198,7 @@ fn vscode_theme_preview_cancel_save_copy_and_replace() {
 
     app.set_theme_choice(winc_config::ThemeChoice::Auto);
     let before_save = std::time::Instant::now();
-    let (stale, _) = crate::theme::Themes::load(Some(&root.join("themes")));
+    let (stale, _) = winc_theme::Themes::load(Some(&root.join("themes")));
     app.on_picked(Pick::ImportTheme, Some(path.clone()));
     click_appearance(&mut app, SettingsPart::Action(Setting::SaveTheme));
     assert_eq!(app.config.dark_theme.as_deref(), Some("vscode-evening"));
@@ -202,7 +207,12 @@ fn vscode_theme_preview_cancel_save_copy_and_replace() {
         before_save,
         Box::new((stale, Vec::new())),
     ));
-    assert!(app.themes.index_of(true, "vscode-evening").is_some());
+    assert!(
+        app.appearance
+            .themes
+            .index_of(true, "vscode-evening")
+            .is_some()
+    );
     let file = root.join("themes/vscode-evening.json");
     let first = std::fs::read_to_string(&file).unwrap();
     write_source("#162436");
@@ -216,7 +226,7 @@ fn vscode_theme_preview_cancel_save_copy_and_replace() {
     assert_eq!(app.config.dark_theme.as_deref(), Some("vscode-evening"));
     assert_ne!(std::fs::read_to_string(&file).unwrap(), first);
     std::fs::remove_file(path).unwrap();
-    let (loaded, warnings) = crate::theme::Themes::load(Some(&root.join("themes")));
+    let (loaded, warnings) = winc_theme::Themes::load(Some(&root.join("themes")));
     assert!(warnings.is_empty());
     let saved = &loaded.list(true)[loaded.index_of(true, "vscode-evening").unwrap()];
     assert_eq!(*saved.palette, *app.palette);
@@ -237,10 +247,10 @@ fn choosing_an_app_icon_is_saved_and_the_default_leaves_the_config() {
         Config::parse(&text).0.app_icon
     };
 
-    let point = settings_point(&app, SettingsPart::AppIcon(AppIcon::WhiteBlack));
+    let point = settings_point(&app, SettingsPart::AppIcon(AppIcon::WhiteBlue));
     click(&mut app, point);
-    assert_eq!(app.app_icon(), AppIcon::WhiteBlack);
-    assert_eq!(saved(), Some(AppIcon::WhiteBlack));
+    assert_eq!(app.app_icon(), AppIcon::WhiteBlue);
+    assert_eq!(saved(), Some(AppIcon::WhiteBlue));
 
     let point = settings_point(&app, SettingsPart::AppIcon(AppIcon::Blue));
     click(&mut app, point);

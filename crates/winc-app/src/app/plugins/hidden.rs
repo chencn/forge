@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 use winc_config::plugin::{Platform, Platforms, When};
 
 use super::*;
-use crate::keymap::Action;
+use winc_keymap::Action;
 
 /// 显示条件 `when` 中不成立的一项。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

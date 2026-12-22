@@ -724,6 +724,13 @@ impl App {
             .unwrap_or(0)
     }
 
+    /// 首次安排备份或重试时按待写内容的大小确定间隔，等待期间不再遍历文档计算大小。
+    fn schedule_backup(&mut self, now: Instant) -> Instant {
+        let due = now + backup_delay(self.largest_pending_backup());
+        self.backup.due = Some(due);
+        due
+    }
+
     /// 事件循环空闲时调用：文档修改后等待一段时间（[`backup_delay`]，内容越大等待越久），再在后台
     /// 写备份。
     ///
@@ -742,14 +749,19 @@ impl App {
         if self.backup.job.is_some() {
             return None;
         }
-        let delay = backup_delay(self.largest_pending_backup());
-        let due = *self.backup.due.get_or_insert(now + delay);
+        let Some(due) = self.backup.due else {
+            return Some(self.schedule_backup(now));
+        };
         if now < due {
             return Some(due);
         }
         self.backup.due = None;
 
         let (writes, removes, _) = self.backup_plan(false);
+        // 备份锁被其他实例占用时按原间隔重试，无需派发空任务再唤醒界面。
+        if writes.is_empty() && removes.is_empty() {
+            return Some(self.schedule_backup(now));
+        }
         for (id, revision, snapshot) in &writes {
             let header = Some(snapshot.header().to_owned());
             self.mark_written(*id, snapshot.file.clone(), *revision, header);

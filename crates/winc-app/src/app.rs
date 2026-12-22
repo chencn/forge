@@ -2,7 +2,7 @@
 //!
 //! 各项功能的方法按主题分在子模块里：子模块只读取和修改 `App` 的字段，不持有自己的长期状态；
 //! `view/` 读取这些状态绘制一帧。事件从 `winit` 的事件循环进入，经 `keyboard`、`mouse` 转成
-//! [`Action`](crate::keymap::Action)，或直接修改状态。
+//! [`Action`](winc_keymap::Action)，或直接修改状态。
 
 pub(crate) mod animation;
 pub(crate) mod bar_buttons;
@@ -64,7 +64,8 @@ pub use hover::{Hover, RailButton, ToolbarButton};
 pub(crate) use input::context_menu::MenuLabel;
 pub(crate) use input::context_menu::{
     CHECK_COLUMN, GRID_COLS, ICON_COLUMN, MenuIcon, POPUP_PAD, PopupCell, PopupLevel, PopupMenu,
-    PopupRow, ProjectAction, folder_level, grid_below, grid_from_below,
+    PopupRow, ProjectAction, ProjectActionRow, ProjectRow, RecentProjectRow, RunRow, folder_level,
+    grid_below, grid_from_below,
 };
 pub use input::context_menu::{ContextMenu, MenuButton, MenuCommand};
 pub use input::palette::palette;
@@ -75,7 +76,7 @@ use lifecycle::appearance::{
     editor_font_weight, font_specs, forced_theme, terminal_font_weight, ui_font_weight,
     unusable_font,
 };
-pub(crate) use lifecycle::appearance::{font_set, new_font_system};
+pub(crate) use lifecycle::appearance::{font_set, font_system_from_preload, new_font_system};
 pub(crate) use lifecycle::backup::{
     Prepared, prepare_restore, restore_at_launch, restore_prepared,
 };
@@ -106,8 +107,7 @@ pub(crate) use workspace::outline::{
 };
 pub use workspace::outline::{OutlineKind, OutlineState, OutlineTarget};
 pub use workspace::picker::{
-    PICKER_ICON_X, PICKER_MAX_ROWS, PICKER_PAD, PICKER_ROW, PICKER_TEXT_X, PLACES_FOOTER,
-    PlacesGhost,
+    PICKER_ICON_X, PICKER_MAX_ROWS, PICKER_PAD, PICKER_ROW, PICKER_TEXT_X, PlacesGhost,
 };
 pub use workspace::recent::RecentChange;
 pub(crate) use workspace::recent::{Parent, Recent, parents, recent_host};
@@ -147,13 +147,13 @@ use winc_config::{Config, Session, State, ThemeChoice, resolve_font_list};
 
 use crate::bench::{Bench, Next};
 use crate::field::{TextField, Unit};
-use crate::layout::{
+use crate::view;
+use winc_layout::{
     Layout, PanelButton, RowAction, Scrollbar, SearchButton, Setting, SettingControl,
     SettingsLayout, SettingsPage, SettingsPart, SidebarView, THEME_CHOICES, TreeTool,
     editor_content_height, scroll_to_show,
 };
-use crate::theme::*;
-use crate::view;
+use winc_theme::*;
 
 /// 交给逐个执行的线程的一个任务（见 [`App::spawn_ordered_then`]）。
 type OrderedTask = Box<dyn FnOnce() + Send>;
@@ -161,6 +161,8 @@ type OrderedTask = Box<dyn FnOnce() + Send>;
 /// 后台线程和系统回调（面板、菜单、提示框）送回事件循环的事件。
 #[derive(Debug)]
 pub enum UserEvent {
+    /// 已在后台解析待移动文档的路径。
+    TabsResolved(crate::winc::WindowKey, Vec<crate::winc::MovingTab>),
     /// 语言服务器有事件等待本窗口处理。
     Lsp(u64),
     /// 后台完成服务器查找、项目估算或进程采样。
@@ -230,6 +232,12 @@ pub enum UserEvent {
         allow(dead_code)
     )]
     SystemThemeChanged(Theme),
+    /// 其他程序把文件拖进窗口的进展，由窗口自己的放下目标发出（见 `crate::windows::FileDrop`）。
+    #[cfg(windows)]
+    FileDrag(crate::windows::FileDrag),
+    /// Windows 顶栏标签区空白处双击，开启 `editor.newFileOnDoubleClick` 时新建未命名文件。
+    #[cfg(windows)]
+    TitleBarNewFile,
     /// Linux 上桌面的窗口按钮排布变了，参数是新的排布（见 `crate::gnome`）。
     #[cfg_attr(not(all(unix, not(target_os = "macos"))), allow(dead_code))]
     WindowControlsChanged(WindowControls),
@@ -275,7 +283,7 @@ pub enum UserEvent {
     CommunityPluginsAllowed,
     /// 用户确认安装指定的已弃用版本。
     InstallDeprecated(String, String),
-    /// 后台已完成插件列表的获取和解析。
+    /// 后台已完成社区插件列表的获取和解析。
     CommunityPluginsLoaded(u64, Box<plugins::CommunityOutcome>),
     /// 后台已完成从 Git 安装的插件的更新检查。
     PluginUpdatesChecked(Box<plugins::PluginUpdateReport>),
@@ -310,6 +318,8 @@ pub enum UserEvent {
     OpenFolderIn(PathBuf, bool, bool),
     /// 「要在哪里打开」提示框中选择了「添加到此项目」：该目录加入当前项目。
     AttachFolder(PathBuf),
+    /// 「是否移入未命名文档」提示框中选择了「移入」：在此窗口打开目录，未命名文档随之移入。
+    OpenFolderWithUntitled(PathBuf),
     /// 后台格式化已有结果。
     Formatted,
     /// 后台发送的 `.http` 请求已有结果。
@@ -385,8 +395,6 @@ pub enum UserEvent {
     Copied(Vec<PathBuf>, Vec<String>, Arc<winc_editor::Copying>),
     /// 文件树中选中的文件已在后台整理成提示词，待写入剪贴板。
     PromptCopied(Result<winc_editor::Prompt, workspace::PromptCopyError>),
-    /// 把错误详情的原文写入剪贴板。
-    CopyError(String),
     /// 窗口已关闭时点击了程序坞中的图标（macOS）：重新显示窗口。
     #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
     Reopen,
@@ -414,6 +422,8 @@ pub enum UserEvent {
     GitSwitchBranch(winc_editor::git::Branch, bool),
     /// 确认框中确认强制推送当前分支。
     GitForcePush,
+    /// 确认框中确认推送对话框的强制推送。
+    GitForcePushDialog,
     /// 新增 TODO 的确认框：仍然提交（`true`）或取消。
     GitCommitTodo(bool),
     /// 暂存全部更改的确认框：暂存并提交（第一项为 `true`）或取消；第二项为勾选了「不再询问」。
@@ -440,6 +450,8 @@ pub enum UserEvent {
     GitQuestion,
     /// 后台到远端主机的连接已建立或已失败。
     RemoteConnected,
+    /// 用户在错误的详情中选择了复制原文。
+    CopyError(String),
     /// 远程选择面板在后台读好了一个目录。
     RemoteListed,
     /// 后台为目录菜单读好了一个远端目录。
@@ -496,7 +508,7 @@ pub enum UserEvent {
     /// 要粘贴到本机终端标签的图片已在后台存为文件：标签，文件的路径或失败的原因。
     TerminalImageSaved(u16, Result<PathBuf, String>),
     /// 确认框中确认日志中对一个提交的操作（签出该提交、硬重置）。
-    GitLogConfirmed(git::log::LogConfirmed),
+    GitLogConfirmed(PathBuf, git::log::LogConfirmed),
     /// 确认框中确认移除参数所指的工作树；第二个参数是一并删除的分支（勾选「同时删除分支」时）。
     GitRemoveWorktree(PathBuf, Option<String>),
     /// 提示框中选定了打开工作树的方式：目录、是否在新窗口、是否记住。
@@ -518,6 +530,10 @@ pub enum UserEvent {
     RunConfigsLoaded,
     /// 后台读好了远端目录的项目配置。
     ProjectConfigRead,
+    /// 后台读好了当前目录的项目图标。
+    ProjectIconRead,
+    /// 后台保存了用户选择的项目图标；失败时为原因。
+    ProjectIconSaved(Result<(), String>),
     /// 后台检查完刚打开的配置文档。
     ConfigChecked(DocumentId, Box<settings::diagnostics::Checked>),
     /// 后台读好了恢复标签要用的备份和文件信息。
@@ -583,10 +599,6 @@ pub enum Focus {
     TerminalFind,
     /// 终端标签上的重命名输入框。
     TerminalRename,
-    /// Maven 工具窗口的自定义执行目标输入框。
-    MavenGoal,
-    /// Maven 工具窗口的添加 profile 输入框。
-    MavenProfile,
     /// 快速打开的输入框（⌘P）。
     Picker,
     /// 在文件中查找的对话框的查询输入框。
@@ -623,8 +635,12 @@ pub enum Focus {
     PluginInput,
     /// 文件标签页上的内联重命名输入框。
     TabRename,
-    /// 调试面板最大化时占位，避免按键与输入法写入被遮挡的编辑区。
+    /// 调试面板或问题面板最大化时占位，避免按键与输入法写入被遮挡的编辑区。
     Debug,
+    /// Maven 工具窗口的自定义执行目标输入框。
+    MavenGoal,
+    /// Maven 工具窗口的添加 profile 输入框。
+    MavenProfile,
 }
 
 impl Focus {
@@ -965,8 +981,6 @@ pub struct App {
     pub(crate) plugin_runtime: plugins::PluginRuntime,
     /// 配置与状态文件的写回：文件的路径、配置文件当前的内容和配置的版本号。
     pub(crate) store: settings::Store,
-    /// 配置中的主题选择；`Auto` 时跟随系统外观。
-    pub theme_choice: ThemeChoice,
     /// 最近打开的目录和各目录的现场。
     pub state: State,
     /// 未保存内容的备份，用于退出后恢复。
@@ -977,10 +991,8 @@ pub struct App {
     pub opened_terminal: Option<PathBuf>,
 
     // 外观
-    /// 同一进程内各窗口共享的主题列表。
-    pub(crate) themes: Arc<Themes>,
-    /// 最近一次在本窗口修改主题文件后重新读取目录的时刻。
-    pub(crate) themes_edited_at: Option<Instant>,
+    /// 主题选择、共享主题列表与背景图状态。
+    pub(crate) appearance: lifecycle::appearance::AppearanceState,
     /// 当前主题的颜色。
     pub palette: Arc<Palette>,
     /// 界面字体和等宽字体的字体、字号。
@@ -993,8 +1005,8 @@ pub struct App {
     pub focus: Focus,
     /// 鼠标与修饰键的状态：位置、悬停与拖动的目标、按下时所在的控件。
     pub(crate) pointer: input::Pointer,
-    /// 当前的触摸接触点与正在识别的触摸手势。
-    touch: input::touch::TouchState,
+    /// 触摸手势、两段组合键与连按修饰键的状态。
+    pub(crate) input: input::InputState,
     /// 系统窗口及其状态。
     pub window: lifecycle::window::WindowState,
 
@@ -1025,8 +1037,6 @@ pub struct App {
     pub(crate) motion: animation::Motions,
     /// 更新日志的状态：待显示的更新提示、所在的标签和要显示的版本范围。
     pub(crate) release_notes: release_notes::ReleaseNotes,
-    /// 窗口背景图的状态。
-    pub(crate) wallpaper: lifecycle::wallpaper::WallpaperState,
     /// 状态栏键路径的缓存与扫描记录。
     pub key_path: status::breadcrumb::KeyPath,
     /// 侧栏及其中的面板：文件树、搜索、大纲，以及文件树中的重命名和拖入。
@@ -1063,10 +1073,6 @@ pub struct App {
     pub(crate) disk: workspace::DiskState,
     /// 本窗口最近关闭的标签、最近切换到的文件和最近使用的命令。
     pub(crate) history: workspace::History,
-    /// 两段组合键（如 `⌘K ⌘S`）的第一段，正在等待第二段。
-    pub(crate) pending_chord: Option<input::keyboard::PendingChord>,
-    /// 单按修饰键的状态，用于连按两下修饰键的快捷键。
-    pub(crate) taps: input::tap::Taps,
     /// 「首次设置」中快捷键一页的状态。
     pub(crate) setup: setup::SetupKeys,
 
@@ -1116,6 +1122,7 @@ impl App {
     ///
     /// 文件树的可见行变化后都会请求重绘：其中尚未读取的目录在此交给后台（[`App::fetch_tree`]）。
     pub(crate) fn request_redraw(&mut self) {
+        self.frame.incremental.damage = lifecycle::damage::FrameDamage::Full;
         self.frame.dirty = true;
         self.fetch_tree();
     }
@@ -1228,7 +1235,15 @@ impl App {
             UserEvent::TreeScanned => self.poll_tree_scans(),
             UserEvent::RunConfigsLoaded => self.poll_run_configs(),
             UserEvent::ProjectConfigRead => self.poll_remote_projects(),
+            UserEvent::ProjectIconRead => self.poll_project_icon(),
             UserEvent::TabsPrepared => self.poll_prepared_tabs(),
+            UserEvent::TabsResolved(to, tabs) => {
+                if let Some(from) = self.link.key {
+                    self.link
+                        .shared
+                        .request(crate::winc::Request::MoveTabs(from, to, tabs));
+                }
+            }
             UserEvent::Saved => self.poll_saves(),
             UserEvent::Loaded => self.poll_loads(),
             UserEvent::HexCopied => self.poll_hex_copy(),
@@ -1341,6 +1356,9 @@ impl App {
     /// 按住鼠标时切换到其他应用不会收到松开事件；若不结束拖动，切回后即使未按键，
     /// 移动鼠标时分隔条、选区、滚动条和标签仍会跟随移动。
     fn drop_drags(&mut self) {
+        if let Some(alert) = &mut self.overlays.alert {
+            alert.armed = None;
+        }
         self.cancel_tree_drag();
         self.cancel_commit_drag();
         self.cancel_tab_drag();

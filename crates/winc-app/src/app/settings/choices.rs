@@ -74,10 +74,10 @@ impl App {
 
     /// 切换主题并记住选择。
     pub(in crate::app) fn set_theme_choice(&mut self, choice: ThemeChoice) {
-        if choice != self.theme_choice {
+        if choice != self.appearance.theme_choice {
             self.settings.mode_slide = self
                 .clock(super::animation::VIEW_SLIDE)
-                .map(|clock| (self.theme_choice, clock));
+                .map(|clock| (self.appearance.theme_choice, clock));
         }
         self.config.theme = Some(choice);
         self.apply_theme(choice);
@@ -92,7 +92,7 @@ impl App {
             .map(|choice| {
                 (
                     choice.clone(),
-                    crate::layout::locale_label(choice).into_owned(),
+                    winc_layout::locale_label(choice).into_owned(),
                 )
             })
             .collect();
@@ -124,7 +124,7 @@ impl App {
                 return name;
             }
         }
-        crate::layout::locale_label(choice).into_owned()
+        winc_layout::locale_label(choice).into_owned()
     }
 
     /// 按当前配置与已启用插件语言包同步正在生效的界面语言，返回汉字字形语言是否随之变化。
@@ -164,7 +164,13 @@ impl App {
                 .find(|loc| loc.id.eq_ignore_ascii_case(tag)),
             winc_i18n::LocaleChoice::Auto => {
                 for sys in winc_i18n::Locale::system_tags() {
-                    // 内置语言（含繁体中文）能对应的系统语言直接用内置语言。
+                    // 内置语言只有简体中文，系统语言为繁体中文时先用插件提供的繁体中文。
+                    if winc_i18n::Locale::is_traditional_chinese(&sys)
+                        && let Some(loc) = (localizations.iter())
+                            .find(|loc| winc_i18n::Locale::is_traditional_chinese(&loc.id))
+                    {
+                        return Some(loc);
+                    }
                     if winc_i18n::Locale::matching(&sys).is_some() {
                         return None;
                     }

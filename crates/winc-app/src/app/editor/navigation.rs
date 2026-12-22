@@ -125,8 +125,8 @@ impl App {
         let Some(doc) = self.editor.active() else {
             return;
         };
-        // 正在读取的标签只有空的占位内容，光标位置不是真实位置：读完之后再记。已标记的跳转保留。
-        if doc.is_pending() {
+        // 正在读取或尚有待执行跳转的标签光标仍停在文件开头，此时不记录，避免后退先停在第一行。
+        if doc.is_pending() || self.disk.loads.then.iter().any(|(id, _)| *id == doc.id) {
             return;
         }
         let key = (doc.id, doc.selection.head, doc.revision);

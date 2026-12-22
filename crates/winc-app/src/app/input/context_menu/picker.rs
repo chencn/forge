@@ -45,6 +45,7 @@ impl App {
             branches: Vec::new(),
             stashes: Vec::new(),
             popup: Some(popup),
+            log_root: None,
         });
         self.set_hover(Hover::None);
         self.update_cursor_icon();

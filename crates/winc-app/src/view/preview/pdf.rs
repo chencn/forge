@@ -9,7 +9,7 @@ use cpui_render::{Font, Frame, Rect};
 
 use crate::app::preview::pdf::{GAP, PdfTool, ZOOM_RANGE};
 use crate::app::{App, Hover};
-use crate::theme::{Palette, RADIUS_POPUP};
+use winc_theme::{Palette, RADIUS_POPUP};
 
 /// 页面与缩略图的占位底色：深色主题贴合编辑器底色，浅色主题保持纸张纯白。
 fn page_bg(p: &Palette) -> cpui_render::Color {

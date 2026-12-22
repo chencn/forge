@@ -197,11 +197,12 @@ impl Winc {
         let Some(template) = self.template.as_mut() else {
             return;
         };
-        if self
-            .windows
-            .iter()
-            .any(|slot| slot.app.themes_edited_at.is_some_and(|time| time > started))
-        {
+        if self.windows.iter().any(|slot| {
+            slot.app
+                .appearance
+                .themes_edited_at
+                .is_some_and(|time| time > started)
+        }) {
             if let Some(watcher) = &self.theme_watcher {
                 let _ = watcher.wake.try_send(());
             }
@@ -211,10 +212,10 @@ impl Winc {
             template.themes = Arc::new(themes);
         }
         for slot in &mut self.windows {
-            if slot.app.themes != template.themes {
+            if slot.app.appearance.themes != template.themes {
                 slot.app.reload_themes(Arc::clone(&template.themes));
             } else {
-                slot.app.themes = Arc::clone(&template.themes);
+                slot.app.appearance.themes = Arc::clone(&template.themes);
             }
         }
 

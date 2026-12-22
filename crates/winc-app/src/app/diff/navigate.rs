@@ -93,7 +93,7 @@ impl App {
     }
 
     /// 当前标签的差异：普通的差异标签，或「未提交的更改」的当前段（该段还没比较好时没有）。
-    fn active_diff_view(&self) -> Option<&DiffView> {
+    pub(in crate::app) fn active_diff_view(&self) -> Option<&DiffView> {
         if let Some(view) = self.editor.active().and_then(|d| d.diff.as_deref()) {
             return Some(view);
         }

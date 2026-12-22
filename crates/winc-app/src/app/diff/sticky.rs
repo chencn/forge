@@ -33,6 +33,7 @@ impl App {
         if let Some(source) = source {
             let tab_width = self.editor.active_tab_width();
             let doc = &mut self.editor.documents[source];
+            let line = line.min(doc.text().line_count().saturating_sub(1));
             let col = doc.x_to_col(line, units, tab_width);
             let pos = doc.text().line_col_to_pos(line, col);
             doc.collapse_selections();

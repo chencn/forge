@@ -90,12 +90,12 @@ pub struct ModuleFx {
     pub other_terminal: Presence,
     /// 状态栏右端的 Git 面板开关：Git 模块开着、有仓库且日志在 Git 面板中时出现。
     pub git_panel: Presence,
+    /// 标签栏最右端的调试面板开关和设置分类栏中的「调试」一项，随调试模块出现、消失。
+    pub debug: Presence,
     /// 设置分类栏中的「Git」一项，随 Git 模块出现、消失。
     pub git: Presence,
-    /// 设置分类栏中的「语言服务器」一项，随语言服务器模块出现、消失。
+    /// 状态栏右端问题面板的开关和设置分类栏中的「语言服务器」一项，随语言服务器模块出现、消失。
     pub lsp: Presence,
-    /// 设置分类栏中的「调试」一项，随调试模块出现、消失。
-    pub debug: Presence,
     /// 状态栏的分支名。
     pub branch: Presence,
     /// 最近一帧画的分支名：分支名消失（模块关了、仓库状态清掉了）以后淡出用。
@@ -118,9 +118,9 @@ impl ModuleFx {
             || self.remote.moving()
             || self.other_terminal.moving()
             || self.git_panel.moving()
+            || self.debug.moving()
             || self.git.moving()
             || self.lsp.moving()
-            || self.debug.moving()
             || self.branch.moving()
             || self.preview.moving()
             || self.browser.moving()
@@ -137,9 +137,9 @@ impl App {
         let remote = self.remote_enabled();
         let git = self.git_enabled();
         let lsp = self.lsp_enabled();
-        let debug = self.debug_enabled();
         let other_terminal = self.other_terminal_button();
         let git_panel = self.git_panel_button();
+        let debug = self.debug_enabled();
         let branch = self.git.status.as_ref().is_some_and(|s| s.head.is_some());
         let preview = self.editor.active().is_some_and(|d| d.can_preview());
         let browser = self.browser_page().is_some();
@@ -150,9 +150,9 @@ impl App {
             || fx.remote.shown != remote
             || fx.other_terminal.shown != other_terminal
             || fx.git_panel.shown != git_panel
+            || fx.debug.shown != debug
             || fx.git.shown != git
             || fx.lsp.shown != lsp
-            || fx.debug.shown != debug
             || fx.branch.shown != branch
             || fx.preview.shown != preview
             || fx.browser.shown != browser
@@ -170,9 +170,9 @@ impl App {
         fx.remote.track(remote, clock);
         fx.other_terminal.track(other_terminal, clock);
         fx.git_panel.track(git_panel, clock);
+        fx.debug.track(debug, clock);
         fx.git.track(git, clock);
         fx.lsp.track(lsp, clock);
-        fx.debug.track(debug, clock);
         fx.branch.track(branch, clock);
         if !branch && !fx.branch.moving() {
             fx.branch_label = None;

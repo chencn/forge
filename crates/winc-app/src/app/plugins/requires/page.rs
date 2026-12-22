@@ -5,7 +5,7 @@ use winc_config::plugin;
 
 use super::super::contributions::plugin_bins;
 use super::*;
-use crate::layout::{RequiredListed, RequiredParts, RequiredRow, RequiredStatus, SettingRow};
+use winc_layout::{RequiredListed, RequiredParts, RequiredRow, RequiredStatus, SettingRow};
 
 /// 插件页查找需要的程序的状态。
 #[derive(Default)]

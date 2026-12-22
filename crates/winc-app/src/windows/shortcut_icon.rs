@@ -1,4 +1,5 @@
-//! 快捷方式上的应用图标：把设置中选的款式写进指向本程序的快捷方式。
+//! 快捷方式上的应用图标与 `System.AppUserModel.ID`：把设置中选的款式和显式 `AppUserModelID` 写进
+//! 指向本程序的快捷方式。
 //!
 //! 窗口自绘标题栏，窗口上设置的图标看不到。固定在任务栏上的图标，以及从开始菜单、桌面启动时
 //! 显示的图标取自快捷方式，因此选了非默认的款式后，把该款式生成多尺寸的 `.ico` 放进数据目录，
@@ -17,11 +18,14 @@ use std::sync::Mutex;
 
 use winc_backend::fs;
 use winc_config::AppIcon;
+use windows::Win32::Foundation::PROPERTYKEY;
 use windows::Win32::Storage::FileSystem::WIN32_FIND_DATAW;
+use windows::Win32::System::Com::StructuredStorage::PROPVARIANT;
 use windows::Win32::System::Com::{
     CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED, CoCreateInstance, CoInitializeEx,
     CoTaskMemFree, CoUninitialize, IPersistFile, STGM_READ,
 };
+use windows::Win32::UI::Shell::PropertiesSystem::IPropertyStore;
 use windows::Win32::UI::Shell::{
     FOLDERID_Desktop, FOLDERID_Programs, FOLDERID_RoamingAppData, IShellLinkW, KF_FLAG_DEFAULT,
     SHCNE_ASSOCCHANGED, SHCNE_UPDATEITEM, SHCNF_IDLIST, SHCNF_PATHW, SHChangeNotify,
@@ -34,6 +38,12 @@ const ICON_FILE: &str = "app-icon.ico";
 
 /// 任务栏固定项的快捷方式所在的目录，相对于漫游的应用数据目录。
 const PINNED: &str = r"Microsoft\Internet Explorer\Quick Launch\User Pinned\TaskBar";
+
+/// 快捷方式的应用用户模型标识属性（`PKEY_AppUserModel_ID`，`<propkey.h>`）。
+const APP_USER_MODEL_ID: PROPERTYKEY = PROPERTYKEY {
+    fmtid: GUID::from_u128(0x9f4c2855_9f79_4b39_a8d0_e1d42de1d5f3),
+    pid: 5,
+};
 
 /// 读取快捷方式路径的缓冲区长度（UTF-16 码元）：Windows 的路径上限 32767 加上结尾的 NUL。
 const PATH: usize = 32_768;
@@ -101,18 +111,14 @@ enum Outcome {
     Failed,
 }
 
-/// 写入或删除 `file` 并改写各快捷方式，再通知外壳刷新图标。
+/// 写入或删除 `file` 并改写各快捷方式（同步图标款式与 `System.AppUserModel.ID`），再通知外壳刷新。
 ///
 /// 必须在已初始化 COM 的线程上调用。
 fn apply(icon: AppIcon, file: &Path, ico: impl FnOnce() -> Option<Vec<u8>>) {
     let default = icon == AppIcon::default();
+    let has_icon_file = fs::is_file(file);
     let mut refreshed = false;
-    if default {
-        // 没有生成过 `.ico`，快捷方式不会指向它。
-        if !fs::is_file(file) {
-            return;
-        }
-    } else {
+    if !default {
         let Some(bytes) = ico() else {
             return;
         };
@@ -149,7 +155,7 @@ fn apply(icon: AppIcon, file: &Path, ico: impl FnOnce() -> Option<Vec<u8>>) {
             Outcome::Skipped => {}
         }
     }
-    if default && !failed {
+    if default && has_icon_file && !failed {
         let _ = fs::remove_file(file);
     }
     if refreshed {
@@ -238,10 +244,12 @@ fn path_of(buffer: &[u16]) -> PathBuf {
     PathBuf::from(OsString::from_wide(&buffer[..end]))
 }
 
-/// 在快捷方式 `link` 指向 `exe` 时改写它的图标并保存。
+/// 在快捷方式 `link` 指向 `exe` 时同步它的图标与 `System.AppUserModel.ID` 并保存。
 ///
 /// 款式不是默认时图标指向 `file`（序号 0）。默认时只处理图标指向 `file` 的快捷方式，改回 `exe`
-/// （序号 0），不动安装包或用户自己设的其他图标。读不出的快捷方式不处理。
+/// （序号 0），不动安装包或用户自己设的其他图标。同时确保 `System.AppUserModel.ID` 与进程显式声明的
+/// [`super::APP_USER_MODEL_ID`] 一致，使任务栏在 Scoop 联接目录或文件关联启动时正确归并图标。
+/// 读不出的快捷方式不处理。
 ///
 /// # Safety
 ///
@@ -267,23 +275,41 @@ unsafe fn retarget(link: &Path, exe: &Path, file: &Path, default: bool) -> Outco
             return Outcome::Skipped;
         }
 
+        let mut changed = false;
         let mut index = 0;
         if shell.GetIconLocation(&mut buffer, &mut index).is_err() {
             return Outcome::Failed;
         }
         let on_file = same(&path_of(&buffer), file);
-        if default && !on_file {
-            return Outcome::Skipped;
+        let update_icon = if default {
+            on_file
+        } else {
+            !on_file || index != 0
+        };
+        if update_icon {
+            let to = if default { exe } else { file };
+            if shell
+                .SetIconLocation(&HSTRING::from(to.as_os_str()), 0)
+                .is_err()
+            {
+                return Outcome::Failed;
+            }
+            changed = true;
         }
-        if !default && on_file && index == 0 {
+
+        let wanted = PROPVARIANT::from(super::APP_USER_MODEL_ID);
+        if let Ok(store) = shell.cast::<IPropertyStore>()
+            && store.GetValue(&APP_USER_MODEL_ID).ok().as_ref() != Some(&wanted)
+            && store.SetValue(&APP_USER_MODEL_ID, &wanted).is_ok()
+            && store.Commit().is_ok()
+        {
+            changed = true;
+        }
+
+        if !changed {
             return Outcome::Current;
         }
-        let to = if default { exe } else { file };
-        if shell
-            .SetIconLocation(&HSTRING::from(to.as_os_str()), 0)
-            .is_ok()
-            && persist.Save(&name, true).is_ok()
-        {
+        if persist.Save(&name, true).is_ok() {
             Outcome::Saved
         } else {
             Outcome::Failed

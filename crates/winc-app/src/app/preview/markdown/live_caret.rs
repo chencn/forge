@@ -201,7 +201,7 @@ impl App {
                 if self.live_blank_line(line) {
                     target = rope.line_to_char(line);
                 } else if !blank(line) {
-                    target = line_end(rope, line);
+                    target = rope.line_end(line);
                 }
             }
         }
@@ -318,7 +318,7 @@ impl App {
                 if self.live_blank_line(above) {
                     rope.line_to_char(above)
                 } else {
-                    line_end(rope, above)
+                    rope.line_end(above)
                 }
             }
             _ => start + hidden,
@@ -445,17 +445,17 @@ impl App {
     }
 
     /// 将光标向下（`down`）或向上移动一个显示行，或 `by` 逻辑像素；移出第一行、最后一行时
-    /// 移到文档的开头、末尾。
-    pub(super) fn live_vertical(&mut self, down: bool, by: Option<f32>) {
+    /// 移到文档的开头、末尾。无法取得排版或光标坐标时返回 `false`，交由普通编辑逻辑处理。
+    pub(super) fn live_vertical(&mut self, down: bool, by: Option<f32>) -> bool {
         let extend = self.pointer.modifiers.shift_key();
         let Some(source) = self.live_caret_source() else {
-            return;
+            return false;
         };
         let Some(laid) = self.preview.markdown.layout.as_ref() else {
-            return;
+            return false;
         };
         let Some((x, y, h)) = laid.caret_point(source) else {
-            return;
+            return false;
         };
         let head = self.editor.active().map_or(0, |d| d.selection.head);
         let goal = match self.preview.markdown.goal {
@@ -496,14 +496,14 @@ impl App {
         }
         // 文档以代码块、表格、分隔线等结束：再向下时在其后另起一段，光标有处可去。
         if moved.is_none() && down && !extend && self.live_append_paragraph() {
-            return;
+            return true;
         }
         // 仍在原来的行上（已是第一行或最后一行）时，移到文档的开头或末尾。
         let Some(doc) = self.editor.active_mut() else {
-            return;
+            return false;
         };
         let Some(rope) = doc.text().rope() else {
-            return;
+            return false;
         };
         let pos = match moved {
             Some(s) => rope.byte_to_char(s.min(rope.len_bytes())),
@@ -521,6 +521,7 @@ impl App {
         self.start_live_editing();
         self.reset_blink();
         self.request_redraw();
+        true
     }
 
     /// 处理可编辑预览上的鼠标按下：将文档的光标放到点中的字上；双击选中一个词，三击选中

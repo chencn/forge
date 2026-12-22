@@ -24,11 +24,11 @@ use crate::app::{
     App, Click, DOUBLE_CLICK, Drag, Focus, Hover, MenuCommand, TreeDrag, WindowControl,
     resize_cursor, tree_max_scroll,
 };
-use crate::layout::{
+use winc_layout::{
     RowAction, Scrollbar, SettingControl, SettingsPart, SidebarView, hit, hscrollbar_thumb,
     scroll_for_thumb, scrollbar_thumb, settings_thumb, settings_track,
 };
-use crate::theme::*;
+use winc_theme::*;
 
 /// 触控板调整字号时，每调整一档所需的滚动距离（逻辑像素）。
 ///
@@ -46,6 +46,9 @@ impl App {
     /// 左键按在关闭按钮上、或中键按在标签上之后，松开时鼠标仍在同一个标签上才关闭该标签；
     /// 左键按在窗口按钮上之后，松开时鼠标仍在同一个按钮上才执行该按钮。
     pub(in crate::app) fn on_mouse_up(&mut self, button: MouseButton) {
+        if button == MouseButton::Left && self.alert_mouse_up() {
+            return;
+        }
         if button == MouseButton::Left {
             self.release_button();
         }
@@ -122,7 +125,6 @@ impl App {
         let was_divider = matches!(
             self.pointer.drag,
             Drag::Splitter { .. }
-                | Drag::MavenDivider { .. }
                 | Drag::TerminalDivider { .. }
                 | Drag::GitPanelDivider { .. }
                 | Drag::SplitDivider { .. }
@@ -132,6 +134,7 @@ impl App {
                 | Drag::TerminalListEdge { .. }
                 | Drag::OutlineDivider { .. }
                 | Drag::CommitDrawerDivider { .. }
+                | Drag::MavenDivider { .. }
         );
         let persist_layout = matches!(
             self.pointer.drag,
@@ -190,20 +193,31 @@ impl App {
     ///
     /// 触控板的手势阶段 `phase` 用于区分两次手势：调整字号与滚动的方向都在手势开始时确定。
     pub(in crate::app) fn on_wheel_event(&mut self, delta: MouseScrollDelta, phase: TouchPhase) {
-        let fresh = self.note_wheel_gesture(delta, phase);
+        let (continuous, fresh) = self.note_wheel_gesture(delta, phase);
         let (x, y) = self.pointer.mouse;
         // 可以滚动的语言提示卡片在鼠标下：滚动卡片，卡片保持显示。触控板的手势只在开始于卡片上时
         // 滚动卡片：开始于别处的手势（含惯性滚动）途中，卡片可能出现在指针下。
-        let pixels = matches!(delta, MouseScrollDelta::PixelDelta(_));
-        let over_tip = !self.covered_by_overlay(x, y) && self.lsp_tip_scrolls_at(x, y);
+        let covered = self.covered_by_overlay(x, y);
+        let tip = if covered { None } else { self.lsp_tip_at(x, y) };
+        let scrollable = tip.is_some_and(|i| self.hits.lsp_tips[i].max_scroll() > 0.0);
         if fresh {
-            self.scroll.wheel.on_tip = over_tip;
+            self.scroll.wheel.on_tip = scrollable;
         }
-        if over_tip && (!pixels || self.scroll.wheel.on_tip) && self.lsp_tip_wheel(delta) {
+        if let Some(i) = tip {
+            if scrollable && (!continuous || self.scroll.wheel.on_tip) {
+                self.lsp_tip_wheel(i, delta);
+            }
+            return;
+        }
+        // 诊断卡片和追溯卡片也接收滚轮，避免滚动下方的编辑区。
+        if !covered
+            && ((self.hits.lsp_diagnostic_card).is_some_and(|card| card.zone.contains(x, y))
+                || (self.hits.blame_card).is_some_and(|card| card.card.contains(x, y)))
+        {
             return;
         }
         self.dismiss_hover_card();
-        if self.git.log.refs_popover.is_some() && !self.covered_by_overlay(x, y) {
+        if self.git.log.refs_popover.is_some() && !covered {
             let dy = match delta {
                 MouseScrollDelta::LineDelta(_, lines) => lines * 3.0 * crate::app::PICKER_ROW,
                 MouseScrollDelta::PixelDelta(p) => {
@@ -220,7 +234,7 @@ impl App {
         // 设置、对话框、提示框、菜单和命令面板都在它上面。
         let search =
             self.search_dialog_part_at(x, y).is_some() || self.docked_part_at(x, y).is_some();
-        if search && !self.covered_by_overlay(x, y) {
+        if search && !covered {
             let (dx, dy) = match delta {
                 MouseScrollDelta::LineDelta(cols, lines) => {
                     let line = 3.0 * crate::app::PICKER_ROW;
@@ -234,8 +248,7 @@ impl App {
             };
             // 预览的代码上横向滚动（鼠标滚轮按住 `Shift`）滚动代码，其余滚动结果列表。
             let on_code = (self.hits.search_preview).is_some_and(|p| p.area.contains(x, y));
-            let line = matches!(delta, MouseScrollDelta::LineDelta(..));
-            let shifted = on_code && self.pointer.modifiers.shift_key() && line && dx == 0.0;
+            let shifted = on_code && self.pointer.modifiers.shift_key() && !continuous && dx == 0.0;
             let (dx, dy) = if shifted { (-dy, 0.0) } else { (dx, dy) };
             if !(on_code && dx.abs() > dy.abs() && self.scroll_search_preview(dx)) {
                 self.scroll_search_dialog(dy);
@@ -380,7 +393,7 @@ impl App {
             Zoomed::Editor | Zoomed::Terminal | Zoomed::Markdown => {}
         }
         if zoomed == Zoomed::Markdown {
-            self.settings_adjust(crate::layout::Setting::MarkdownSize, up);
+            self.settings_adjust(winc_layout::Setting::MarkdownSize, up);
             return;
         }
         if matches!(zoomed, Zoomed::Pdf | Zoomed::Picture) {

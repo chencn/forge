@@ -240,7 +240,7 @@ pub(super) fn draw_welcome(app: &mut App, frame: &mut Frame<'_>) {
         }
 
         ui_text(frame, app, row.x + 32.0, row, action, p.text_muted, editor);
-        if let Some(key) = keymap::shortcut(key) {
+        if let Some(key) = winc_keymap::shortcut(key) {
             draw_keycap(app, frame, row, &key, editor);
         }
     }

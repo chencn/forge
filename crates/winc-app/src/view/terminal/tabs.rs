@@ -34,6 +34,9 @@ fn draw_search_tab(
     }
     let dock = app.terminal.group_dock(app.terminal.group_at);
     let tabs = app.aux_tabs_in(dock);
+    if tabs.is_empty() {
+        return (area, Vec::new());
+    }
     let p = &*app.palette;
     let shown = app.shown_aux_tab_in(dock);
     // 几个结果标签合起来最多占标签栏的四成，终端标签总有地方。
@@ -66,8 +69,10 @@ fn draw_search_tab(
             let on = app.pointer.hover == Hover::TerminalHeader(HeaderHit::AuxClose(tab));
             workspace::top_bar::draw_tab_close(frame, p, close, on, clip);
         }
-        hits.push((close.intersect(clip), HeaderHit::AuxClose(tab)));
-        hits.push((clip, HeaderHit::AuxTab(tab)));
+        if clip.w > 0.0 {
+            hits.push((close.intersect(clip), HeaderHit::AuxClose(tab)));
+            hits.push((clip, HeaderHit::AuxTab(tab)));
+        }
         x = rect.right() + TAB_GAP;
     }
     (

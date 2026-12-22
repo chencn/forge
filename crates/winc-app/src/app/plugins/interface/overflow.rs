@@ -6,7 +6,7 @@ use cpui_render::Rect;
 
 use super::*;
 use crate::app::input::context_menu::{MenuButton, MenuIcon, MenuTarget, menu_below};
-use crate::theme::{BUTTON, TAB_GAP};
+use winc_theme::{BUTTON, TAB_GAP};
 
 /// 工具栏「更多」按钮在按钮区域中使用的序号，不与任何按钮的序号相同。
 pub(crate) const MORE_BUTTON: usize = usize::MAX;
@@ -157,7 +157,7 @@ impl App {
     pub(in crate::app) fn plugin_button_icon(&self, slot: usize) -> Option<MenuIcon> {
         let button = self.overflow_visible(slot)?;
         match button.builtin {
-            Some(icon) => Some(MenuIcon::Plugin(icon)),
+            Some(icon) => Some(MenuIcon::Stroke(icon)),
             None => button.pixels.as_ref().map(|_| MenuIcon::PluginButton(slot)),
         }
     }

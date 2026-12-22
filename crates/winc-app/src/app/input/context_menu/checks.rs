@@ -66,12 +66,12 @@ impl App {
         if let MenuCommand::ShowTab(i) = command {
             return Some(self.editor.active == Some(i));
         }
+        if let MenuCommand::DebugSelect(i) = command {
+            return Some(self.debug_choice(&self.debug_choices()) == Some(i));
+        }
         if let MenuCommand::RunSelect(i) = command {
             let current = self.run.current();
             return Some(current.is_some_and(|c| self.run.list.get(i) == Some(c)));
-        }
-        if let MenuCommand::DebugSelect(i) = command {
-            return Some(self.debug_choice(&self.debug_choices()) == Some(i));
         }
         if let MenuCommand::MergeBlame(part) = command {
             let id = self.editor.active()?.id;
@@ -91,8 +91,11 @@ impl App {
         if command == MenuCommand::LogFirstParent {
             return Some(self.log_view().is_some_and(|v| v.query.first_parent));
         }
-        if let Some(on) = self.log_filter_checked(command) {
-            return Some(on);
+        if let MenuCommand::LogSince(days) = command {
+            return Some(
+                self.log_view()
+                    .is_some_and(|v| v.query.since_days.unwrap_or(0) == days),
+            );
         }
         if command == MenuCommand::CommitAmend {
             return Some(self.git.commit.amend);
@@ -136,21 +139,12 @@ impl App {
         if command == MenuCommand::MarkdownLineNumbers {
             return Some(self.markdown_line_numbers_on());
         }
-        // 日志的作者筛选：现在用着的那一项。
-        let query = self.log_view().map(|v| &v.query);
         if let MenuCommand::FormRemote(i) = command {
             return Some(self.form_remote_chosen(i));
         }
         if let MenuCommand::StatusPlace(i) = command {
             return Some(self.location_places().get(i).is_some_and(|p| p.current));
         }
-        if let (MenuCommand::LogAuthor(i), Some(q)) = (command, query) {
-            return Some(match i.checked_sub(1) {
-                None => q.authors.is_empty(),
-                Some(i) => (self.git.log.authors.get(i)).is_some_and(|a| q.authors.contains(a)),
-            });
-        }
-
         // 状态栏的缩进、行尾、编码、语言菜单：当前使用的那一种。
         let status_doc = match &self.overlays.context_menu {
             Some(ContextMenu {
@@ -247,7 +241,7 @@ impl App {
                     }),
                 _ => return None,
             },
-            MenuCommand::KeymapPreset(preset) => crate::keymap::current_preset() == preset,
+            MenuCommand::KeymapPreset(preset) => winc_keymap::current_preset() == preset,
             MenuCommand::Whitespace(i) => {
                 winc_config::RenderWhitespace::ALL.get(i)
                     == Some(&self.config.render_whitespace.unwrap_or_default())
@@ -285,6 +279,10 @@ impl App {
             }
             MenuCommand::SearchStyle(i) => {
                 winc_config::SearchStyle::ALL.get(i) == Some(&self.search_style())
+            }
+            MenuCommand::OpenFolderIn(i) => {
+                winc_layout::OPEN_FOLDER_CHOICES.get(i)
+                    == Some(&self.config.open_folder_in_new_window)
             }
             MenuCommand::DropFolder(i) => {
                 winc_config::FolderDrop::ALL.get(i)

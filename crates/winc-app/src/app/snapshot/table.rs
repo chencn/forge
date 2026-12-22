@@ -342,7 +342,7 @@ fn cells_are_selected_copied_and_merged_cells_read_in_full() {
     click(&mut app, at);
     assert_eq!(selection(&app), ((0, 1), (29, 1)));
     app.focus = Focus::Editor;
-    app.run_action(crate::keymap::Action::SelectAll);
+    app.run_action(winc_keymap::Action::SelectAll);
     assert_eq!(selection(&app), ((0, 0), (29, 3)));
     table_key(&mut app, Escape, false);
     assert_eq!(selection(&app), ((29, 3), (29, 3)));

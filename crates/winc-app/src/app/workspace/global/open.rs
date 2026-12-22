@@ -53,7 +53,7 @@ impl App {
     }
 
     /// 同 [`App::document_at`]，只读。
-    pub(super) fn result_document(&self, path: &Path) -> Option<&Document> {
+    pub(in crate::app::workspace) fn result_document(&self, path: &Path) -> Option<&Document> {
         let id = untitled_id(path);
         (self.editor.documents.iter()).find(|d| is_result_of(d, path, id))
     }

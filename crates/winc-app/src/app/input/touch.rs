@@ -118,6 +118,9 @@ pub(in crate::app) struct TouchState {
     /// 向系统命中测试提供可交互区域的句柄；窗口创建前或安装失败时为 `None`。
     #[cfg(windows)]
     pub(in crate::app) window_input: Option<crate::windows::WindowInput>,
+    /// 接收其他程序拖进窗口的文件的放下目标。窗口创建前或登记失败时为 `None`。
+    #[cfg(windows)]
+    pub(in crate::app) file_drop: Option<crate::windows::FileDrop>,
 }
 
 /// 两个手指的捏合：记下两个接触点的位置，随移动换算相对缩放。
@@ -330,7 +333,7 @@ impl App {
             touch.location.x as f32 / scale,
             touch.location.y as f32 / scale,
         );
-        if touch.phase == TouchPhase::Started && !self.touch.active() {
+        if touch.phase == TouchPhase::Started && !self.input.touch.active() {
             self.drop_drags();
             // 落指即接管滚动：过渡停在屏幕上显示的位置，惯性滚动停止。
             self.settle_glides();
@@ -341,8 +344,10 @@ impl App {
             self.on_mouse_move(point.0, point.1);
             if let Some(operation) = self.touch_window_at(point.0, point.1) {
                 // 登记接触点并置为 `Held`：此后的移动和抬手只结束本次接触，不产生点击或滚动。
-                self.touch.update(&touch, point, Instant::now(), false);
-                if let Some(gesture) = self.touch.gesture.as_mut() {
+                self.input
+                    .touch
+                    .update(&touch, point, Instant::now(), false);
+                if let Some(gesture) = self.input.touch.gesture.as_mut() {
                     gesture.mode = Mode::Held;
                 }
                 self.start_touch_window(point, operation);
@@ -352,18 +357,21 @@ impl App {
             }
         }
         if touch.phase == TouchPhase::Cancelled
-            || (touch.phase == TouchPhase::Started && self.touch.active())
+            || (touch.phase == TouchPhase::Started && self.input.touch.active())
         {
             self.pointer.last_click = None;
         }
         let direct = touch.phase == TouchPhase::Started
-            && !self.touch.active()
+            && !self.input.touch.active()
             && self.touch_drag_at(point.0, point.1);
-        let action = self.touch.update(&touch, point, Instant::now(), direct);
+        let action = self
+            .input
+            .touch
+            .update(&touch, point, Instant::now(), direct);
         if let Some(action) = action {
             self.apply_touch(action);
         }
-        if !self.touch.active() {
+        if !self.input.touch.active() {
             self.pointer.cursor_inside = false;
             self.set_hover(Hover::None);
         }
@@ -378,10 +386,10 @@ impl App {
     /// 触摸事件时视为已失效（例如系统接管窗口拖动后未送达抬手事件），清除后按常规处理鼠标事件，
     /// 避免鼠标输入持续无响应。
     pub(in crate::app) fn touch_blocks_mouse(&mut self) -> bool {
-        if !self.touch.active() {
+        if !self.input.touch.active() {
             return false;
         }
-        let stale = (self.touch.last_event).is_none_or(|at| at.elapsed() >= STALE);
+        let stale = (self.input.touch.last_event).is_none_or(|at| at.elapsed() >= STALE);
         if stale {
             self.cancel_touch();
             return false;
@@ -416,22 +424,22 @@ impl App {
     ///
     /// 静止的长按不产生移动事件，因此由事件循环的定时唤醒触发。
     pub(in crate::app) fn touch_tick(&mut self, now: Instant) -> Option<Instant> {
-        if let Some(action) = self.touch.hold(now) {
+        if let Some(action) = self.input.touch.hold(now) {
             self.apply_touch(action);
         }
-        self.touch.deadline()
+        self.input.touch.deadline()
     }
 
     /// 中断当前触摸：结束进行中的拖动并清除全部接触点。
     ///
     /// 用于窗口失焦、移动、缩放或被遮挡时；此后迟到的移动和抬手事件不产生操作。
     pub(in crate::app) fn cancel_touch(&mut self) {
-        let active = self.touch.active();
-        if let Some(action) = self.touch.cancel_gesture() {
+        let active = self.input.touch.active();
+        if let Some(action) = self.input.touch.cancel_gesture() {
             self.apply_touch(action);
         }
-        self.touch.contacts.clear();
-        self.touch.pinch = None;
+        self.input.touch.contacts.clear();
+        self.input.touch.pinch = None;
         if active {
             self.pointer.last_click = None;
             self.pointer.cursor_inside = false;
@@ -445,10 +453,10 @@ impl App {
         match action {
             Action::Tap((x, y)) => {
                 self.on_mouse_move(x, y);
-                self.touch.tapping = true;
+                self.input.touch.tapping = true;
                 self.on_mouse_down(MouseButton::Left);
                 self.on_mouse_up(MouseButton::Left);
-                self.touch.tapping = false;
+                self.input.touch.tapping = false;
             }
             Action::Pinch {
                 center: (x, y),

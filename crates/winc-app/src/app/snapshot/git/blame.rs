@@ -74,10 +74,41 @@ fn shoot_blame() {
         app.on_mouse_move(l.gutter.x + 40.0, y);
         app.overlays.tooltip.since = Some(
             std::time::Instant::now()
-                - crate::theme::TOOLTIP_DELAY
+                - winc_theme::TOOLTIP_DELAY
                 - crate::app::animation::TOOLTIP_FADE,
         );
         shoot(&mut app, &format!("blame-{theme}"));
         let _ = std::fs::remove_dir_all(&root);
     }
+}
+
+#[test]
+fn blame_preserves_file_encoding_and_unsaved_changes() {
+    let Some((mut app, root)) = git_app("blame-encoding", false) else {
+        return;
+    };
+    let utf16 = winc_editor::Encoding::Utf16Le
+        .encode("第一行\r\n第二行\r\n第三行\r\n")
+        .unwrap();
+    std::fs::write(root.join("note.txt"), utf16).unwrap();
+    std::fs::write(
+        root.join("mixed.properties"),
+        "a=中文\nb=two\nc=\\u4e2D\\u6587\n",
+    )
+    .unwrap();
+    git_in(&root, &["add", "note.txt", "mixed.properties"]);
+    git_in(&root, &["commit", "-qm", "encoded files"]);
+    for file in ["note.txt", "mixed.properties"] {
+        app.open_path(&root.join(file));
+        let at = app.editor.active().unwrap().text().line_start(1);
+        app.select(at, at);
+        app.run(winc_editor::Command::Insert("修改".into()));
+        app.run_action(Action::GitBlame);
+        assert_eq!(
+            [0, 1, 2].map(|line| app.blame_commit(line).unwrap().uncommitted),
+            [false, true, false],
+            "{file}"
+        );
+    }
+    std::fs::remove_dir_all(root).unwrap();
 }

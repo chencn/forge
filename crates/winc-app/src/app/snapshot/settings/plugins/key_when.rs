@@ -1,7 +1,7 @@
 //! 插件快捷键的 `when`：按当前文档与项目生效，不成立时交给下一个绑定和默认快捷键。
 
 use crate::app::plugins::PluginKey;
-use crate::keymap::{Stroke, parse_spec};
+use winc_keymap::{Stroke, parse_spec};
 
 use super::*;
 

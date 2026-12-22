@@ -10,7 +10,7 @@ use winc_editor::hex::{ROW, ascii};
 
 use super::*;
 use crate::app::editor::hex::HexParts;
-use crate::layout::editor_content_height;
+use winc_layout::editor_content_height;
 
 /// 绘制第 `index` 个标签的十六进制视图。
 pub(super) fn draw_hex(app: &mut App, frame: &mut Frame<'_>, index: usize) {

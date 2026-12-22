@@ -1,4 +1,4 @@
-//! Vim 模式与编辑区之外的部分的配合：列表中的移动、焦点在侧栏、编辑区与终端之间的移动、
+//! Vim 模式与编辑区之外的部分的配合：列表中的移动、焦点在侧栏、编辑区与辅助栏之间的移动、
 //! 上一个活动的文档、跨文件的大写标记，以及由命令表生成的帮助页。
 
 use std::fmt::Write as _;
@@ -13,7 +13,7 @@ use winit::keyboard::{Key, ModifiersState, NamedKey};
 
 use super::shared;
 use crate::app::{App, Focus};
-use crate::keymap::Action;
+use winc_keymap::Action;
 
 /// Vim 模式下文件树中的文件操作。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -280,8 +280,9 @@ impl App {
         true
     }
 
-    /// 把焦点移到侧栏、编辑区或终端。
+    /// 把焦点移到侧栏、编辑区或辅助栏。
     pub(super) fn vim_focus(&mut self, focusing: Focusing) {
+        use crate::app::AuxTab;
         use crate::app::terminal::Dock;
 
         let editor = self.editor.active.is_some();
@@ -292,10 +293,34 @@ impl App {
         };
         let in_terminal = self.focus.in_terminal();
         let in_editor = self.focus == Focus::Editor;
+        let covered = self.terminal.fullscreen_dock().is_some()
+            || (self.git.panel.full && self.git_panel_shown());
+        let right = Dock::ALL
+            .into_iter()
+            .find(|&dock| self.dock_right(dock) && self.terminal.dock_visible(dock));
         match focusing {
             Focusing::Left => {
-                self.run_action(Action::FocusSidebar);
+                let tab = right.and_then(|dock| self.shown_aux_tab_in(dock));
+                let in_right = matches!(
+                    (self.focus, tab),
+                    (Focus::SearchDock, Some(AuxTab::Result(_)))
+                        | (Focus::Outline, Some(AuxTab::Outline))
+                );
+                if in_right && editor && !covered {
+                    self.set_focus(Focus::Editor);
+                } else {
+                    self.run_action(Action::FocusSidebar);
+                }
             }
+            Focusing::Right if in_editor => {
+                if let Some(dock) = right {
+                    match self.shown_aux_tab_in(dock) {
+                        Some(tab) => self.show_aux_tab(tab),
+                        None => self.focus_terminal_dock(dock),
+                    }
+                }
+            }
+            Focusing::Right if covered => {}
             Focusing::Right | Focusing::Up => to_editor(self),
             Focusing::Down if !in_terminal => {
                 self.run_action(Action::ToggleTerminal);

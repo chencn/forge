@@ -102,3 +102,85 @@ fn a_member_call_goes_to_the_receiver_type_not_the_same_name_here() {
     app.close_picker();
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// 在旁边窗格转到定义：未分栏时向右拆分并在右窗格打开定义，原窗格保持调用处不动；
+/// 切回左窗格再对另一符号调用时，更新右窗格而不影响左窗格。
+#[test]
+fn go_to_definition_beside_keeps_call_site_pane_and_updates_side_pane() {
+    let dir = sample_folder("def-beside");
+    let caller = dir.join("caller.rs");
+    let first = dir.join("first.rs");
+    let second = dir.join("second.rs");
+    std::fs::write(
+        &caller,
+        "fn helper() {}\nfn run() {\n    alpha();\n    beta();\n    helper();\n}\n",
+    )
+    .unwrap();
+    std::fs::write(&first, "pub fn alpha() {}\n").unwrap();
+    std::fs::write(&second, "pub fn beta() {}\n").unwrap();
+
+    let mut app = app_with(&dir, false);
+    app.open_path(&caller);
+    assert!(!app.editor.panes.is_split());
+
+    // 光标放到 alpha，调用在旁边窗格转到定义。
+    let text = app
+        .editor
+        .active()
+        .unwrap()
+        .text_range(0, usize::MAX)
+        .unwrap();
+    let alpha_pos = text.find("alpha").unwrap();
+    app.select(alpha_pos, alpha_pos);
+    app.go_to_definition_beside();
+    app.poll_definitions();
+    assert!(app.editor.panes.is_split());
+    assert_eq!(
+        app.editor.active().and_then(|d| d.path.as_deref()),
+        Some(first.as_path())
+    );
+
+    // 切回左窗格，确认调用文件与光标位置均未改变，再对 beta 调用。
+    app.cycle_pane(false);
+    assert_eq!(
+        app.editor.active().and_then(|d| d.path.as_deref()),
+        Some(caller.as_path())
+    );
+    assert_eq!(app.editor.active().unwrap().selection.head, alpha_pos);
+
+    let beta_pos = text.find("beta").unwrap();
+    app.select(beta_pos, beta_pos);
+    app.go_to_definition_beside();
+    app.poll_definitions();
+    assert_eq!(
+        app.editor.active().and_then(|d| d.path.as_deref()),
+        Some(second.as_path())
+    );
+    app.cycle_pane(false);
+    assert_eq!(
+        app.editor.active().and_then(|d| d.path.as_deref()),
+        Some(caller.as_path())
+    );
+    assert_eq!(app.editor.active().unwrap().selection.head, beta_pos);
+
+    // 已分栏（右窗格为 second.rs）时，对同文件内的 helper 调用在旁边窗格转到定义：
+    // 右窗格应打开 caller.rs 并跳到 helper 定义，而不是跳进 second.rs。
+    let helper_call = text.rfind("helper").unwrap();
+    app.select(helper_call, helper_call);
+    app.go_to_definition_beside();
+    assert_eq!(
+        app.editor.active().and_then(|d| d.path.as_deref()),
+        Some(caller.as_path())
+    );
+    assert_eq!(
+        app.editor
+            .active()
+            .unwrap()
+            .text()
+            .pos_to_line_col(app.editor.active().unwrap().selection.from())
+            .0,
+        0
+    );
+
+    let _ = std::fs::remove_dir_all(&dir);
+}

@@ -24,7 +24,7 @@ impl App {
             return false;
         };
         let head = doc.selection.head.min(rope.len_chars());
-        if head != line_end(rope, rope.char_to_line(head)) {
+        if head != rope.line_end(rope.char_to_line(head)) {
             return false;
         }
         if !self.parse_markdown_inline() {

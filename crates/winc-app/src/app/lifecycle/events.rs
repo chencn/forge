@@ -31,8 +31,8 @@ impl ApplicationHandler<UserEvent> for App {
             let zoom = self.zoom();
             let (min_w, min_h) = super::appearance::settings_window_min(zoom);
             let default = (
-                (f64::from(crate::theme::SETTINGS_W) * f64::from(zoom)).round(),
-                (f64::from(crate::theme::SETTINGS_H) * f64::from(zoom)).round(),
+                (f64::from(winc_theme::SETTINGS_W) * f64::from(zoom)).round(),
+                (f64::from(winc_theme::SETTINGS_H) * f64::from(zoom)).round(),
             );
             let saved = self.saved_window_frame();
             let parent = self.opening.parent_bounds.take();
@@ -50,7 +50,7 @@ impl ApplicationHandler<UserEvent> for App {
             )
         } else {
             let title =
-                (self.window_title()).unwrap_or_else(|| crate::layout::PRODUCT_NAME.to_owned());
+                (self.window_title()).unwrap_or_else(|| winc_layout::PRODUCT_NAME.to_owned());
             let saved = self.saved_window_frame();
             // 从已有窗口打开的新窗口使用记录的大小（没有记录时使用默认大小），位置相对来源窗口向
             // 右下方偏移。偏移后的位置与记录的位置都按当前显示器校验，不在任何显示器上时由系统决定。
@@ -79,7 +79,7 @@ impl ApplicationHandler<UserEvent> for App {
             )
         };
         // 建窗口之前能定下的外观；X11、Wayland 上总能定下。
-        let theme = forced_theme(&self.theme_choice).or_else(|| self.system_theme());
+        let theme = forced_theme(&self.appearance.theme_choice).or_else(|| self.system_theme());
         let mut attributes = Window::default_attributes()
             .with_title(&title)
             .with_inner_size(LogicalSize::new(width, height))
@@ -106,16 +106,14 @@ impl ApplicationHandler<UserEvent> for App {
         #[cfg(windows)]
         {
             use winit::platform::windows::{IconExtWindows, WindowAttributesExtWindows};
-            // 图标由构建脚本嵌入可执行文件；窗口类没有默认图标，需要在此处指定。资源里取不到时
-            // （例如链接器没有嵌入资源）退回到内嵌的 `winc.ico` 解码出来的图标。
-            let icon = winit::window::Icon::from_resource(1, None)
-                .ok()
-                .or_else(super::window_icon::window_icon);
-            if let Some(icon) = icon {
+            // 图标由构建脚本嵌入可执行文件；窗口类没有默认图标，需要在此处指定。
+            if let Ok(icon) = winit::window::Icon::from_resource(1, None) {
                 attributes = attributes
                     .with_window_icon(Some(icon.clone()))
                     .with_taskbar_icon(Some(icon));
             }
+            // 文件由窗口自己的放下目标接收（见 `crate::windows::FileDrop`）。
+            attributes = attributes.with_drag_and_drop(false);
         }
         // Wayland 的 app_id 和 X11 的 WM_CLASS 取自窗口名称，需与桌面项 `winc.desktop` 一致：
         // 任务栏、停靠栏据此找到图标并归组，窗口规则据此匹配。未设置时 Wayland 不上报 app_id。
@@ -158,9 +156,7 @@ impl ApplicationHandler<UserEvent> for App {
         #[cfg(target_os = "macos")]
         {
             crate::macos::keep_title_bar_drags(&window);
-            if let Some(proxy) = self.link.proxy.clone() {
-                crate::macos::hook_text_input(&window, proxy);
-            }
+            self.ime.context = crate::macos::hook_text_input(&window, self.link.proxy.clone());
             crate::macos::expose_selection(&window);
         }
         // 命中测试回调须在窗口显示之前安装。窗口遮蔽期间显示并最大化，第一帧在用户看到窗口之前
@@ -174,15 +170,23 @@ impl ApplicationHandler<UserEvent> for App {
                     let _ = proxy.send_event(UserEvent::SystemThemeChanged(theme));
                 }
             });
-            self.touch.window_input =
-                crate::windows::WindowInput::new(&window, self.window.controls, theme_changed);
+            let proxy = self.link.proxy.clone();
+            let new_file = Box::new(move || {
+                if let Some(proxy) = &proxy {
+                    let _ = proxy.send_event(UserEvent::TitleBarNewFile);
+                }
+            });
+            self.input.touch.window_input = crate::windows::WindowInput::new(
+                &window,
+                self.window.controls,
+                theme_changed,
+                new_file,
+            );
+            self.input.touch.file_drop = (self.link.proxy.clone())
+                .and_then(|proxy| crate::windows::FileDrop::attach(&window, proxy));
             // 同时把窗口的圆角偏好设为圆角：标题栏由应用绘制时，系统默认不一定绘制圆角。
             self.window.corners_supported = crate::windows::request_round_corners(&window);
-            crate::windows::keep_shadow(
-                &window,
-                self.window.corners_supported,
-                self.window.controls,
-            );
+            crate::windows::keep_shadow(&window, self.window.controls);
             let maximized = frame.is_some_and(|(frame, _)| frame.maximized);
             self.window.cloaked = crate::windows::show_cloaked(&window, maximized);
         }
@@ -254,7 +258,7 @@ impl ApplicationHandler<UserEvent> for App {
         }
         self.start_setup_intro();
         self.note_window_frame();
-        window.set_ime_allowed(true);
+        self.update_ime_area();
         #[cfg(target_os = "macos")]
         {
             let proxy = self.link.proxy.clone();
@@ -262,8 +266,8 @@ impl ApplicationHandler<UserEvent> for App {
                 &window,
                 // 这三个按钮在卡片顶部的顶栏里垂直居中：顶栏上方有 `ISLAND_MARGIN` 的留白，
                 // 按钮按高度为留白两倍加顶栏高度的区域居中。
-                f64::from(2.0 * crate::theme::ISLAND_MARGIN + crate::theme::TOP_BAR),
-                f64::from(crate::theme::TRAFFIC_LIGHT_LEFT),
+                f64::from(2.0 * winc_theme::ISLAND_MARGIN + winc_theme::TOP_BAR),
+                f64::from(winc_theme::TRAFFIC_LIGHT_LEFT),
                 move || {
                     if let Some(proxy) = &proxy {
                         let _ = proxy.send_event(UserEvent::TrafficLightsMoved);
@@ -282,6 +286,7 @@ impl ApplicationHandler<UserEvent> for App {
         self.install_system_hooks();
         // 启动时恢复的目录在事件循环创建之前打开，此时才能开始监视、读取运行配置和恢复终端、
         // 辅助栏、侧栏。
+        self.refresh_exclude();
         self.watch_folder();
         self.watch_extra_folders();
         self.load_run_configs_for_window();
@@ -306,7 +311,7 @@ impl ApplicationHandler<UserEvent> for App {
 
         if !missing.is_empty() {
             let fonts = missing.join(winc_i18n::t!("workspace-list-separator"));
-            let message = match crate::keymap::shortcut(crate::keymap::Action::Settings) {
+            let message = match winc_keymap::shortcut(winc_keymap::Action::Settings) {
                 Some(key) => winc_i18n::t!("workspace-font-missing-key", fonts = fonts, key = key),
                 None => winc_i18n::t!("workspace-font-missing", fonts = fonts),
             };
@@ -359,12 +364,12 @@ impl ApplicationHandler<UserEvent> for App {
 
     fn user_event(&mut self, _event_loop: &ActiveEventLoop, event: UserEvent) {
         self.handle_event(event);
-        self.settle_focus();
+        self.finish_input_event();
     }
 
     fn window_event(&mut self, _event_loop: &ActiveEventLoop, _id: WindowId, event: WindowEvent) {
         self.handle_window_event(event);
-        self.settle_focus();
+        self.finish_input_event();
     }
 }
 
@@ -382,12 +387,12 @@ impl App {
         other.frame.fonts = self.frame.fonts.clone();
         self.frame.next_frame = None;
         self.frame.dirty = false;
-        self.touch.lend_window_to(&mut other.touch);
+        self.input.touch.lend_window_to(&mut other.input.touch);
         // 外观跟着窗口走：后台期间主题、字体可能已经变了。
         other.palette = std::sync::Arc::clone(&self.palette);
         other.fonts = self.fonts.clone();
         other.metrics = self.metrics.clone();
-        other.theme_choice = self.theme_choice;
+        other.appearance.theme_choice = self.appearance.theme_choice;
         other.reattach_window();
     }
 
@@ -442,6 +447,13 @@ impl App {
         }
     }
 
+    /// 事件处理完后更新焦点及输入法上下文，供下一次按键查询。
+    fn finish_input_event(&mut self) {
+        self.settle_focus();
+        #[cfg(target_os = "macos")]
+        self.update_input_context();
+    }
+
     /// 处理窗口事件 `event`。
     fn handle_window_event(&mut self, event: WindowEvent) {
         if matches!(
@@ -483,10 +495,12 @@ impl App {
                 if self.note_minimized() {
                     return;
                 }
+                // 按过小的尺寸画出的一帧会在新的大小生效前被系统拉伸到整个窗口，等新的大小再画。
                 #[cfg(windows)]
-                if restoring {
-                    self.ensure_restored_size();
+                if restoring && self.ensure_restored_size() {
+                    return;
                 }
+                let prev_w = self.layout.window.w;
                 let rescaled = self.frame.renderer.as_mut().is_some_and(|renderer| {
                     let before = renderer.scale();
                     renderer.resize();
@@ -495,6 +509,12 @@ impl App {
                 if rescaled {
                     self.measure_fonts();
                 }
+                let next_w = self
+                    .frame
+                    .renderer
+                    .as_ref()
+                    .map_or(prev_w, |renderer| renderer.logical_size().0);
+                self.note_window_resize(prev_w, next_w, Instant::now());
                 self.sync_fullscreen();
                 self.sync_window_corners();
 
@@ -518,6 +538,10 @@ impl App {
                 #[cfg(windows)]
                 if focused && let Some(window) = &self.window.handle {
                     crate::windows::raise_file_dialog(window);
+                }
+                #[cfg(all(unix, not(target_os = "macos")))]
+                if let Some(window) = &self.window.handle {
+                    crate::x11::xim::focus(window, focused);
                 }
                 // winit 0.30 在 macOS 上可能先送达 `Focused(true)`，再送达创建窗口时排队的
                 // `Focused(false)`，此后直到再次切换应用才有 `Focused(true)`：以窗口当前是否为
@@ -580,6 +604,14 @@ impl App {
                 is_synthetic: false,
                 ..
             } => {
+                #[cfg(all(unix, not(target_os = "macos")))]
+                if let Some(window) = self.window.handle.clone() {
+                    let forwarded = crate::x11::xim::key(&window, &event);
+                    self.poll_xim();
+                    if forwarded {
+                        return;
+                    }
+                }
                 // 以输入法在按键时直接提交的文字（如拼音输入法下的中文标点）代替按键本身的字符。
                 #[cfg(target_os = "macos")]
                 let event = crate::macos::with_inserted_text(event);
@@ -633,10 +665,19 @@ impl App {
 impl App {
     /// 把焦点移到 `focus`，并核对焦点与输入框的对应。
     ///
-    /// `App` 的焦点只在这里改写，不直接赋值给 `focus` 字段。
+    /// `App` 的实际焦点只在这里改写，绘制后台窗格时临时隐藏。
     pub(in crate::app) fn set_focus(&mut self, focus: Focus) {
         self.focus = focus;
         self.settle_focus();
+    }
+
+    /// 绘制后台窗格时隐藏光标。临时的绘制状态不能触发失焦处理，否则会提交前台正在输入的名字。
+    pub(in crate::app) fn draw_background_pane(&mut self, draw: impl FnOnce(&mut App)) {
+        let focus = std::mem::replace(&mut self.focus, Focus::Tree);
+        self.panes.drawing_background = true;
+        draw(self);
+        self.panes.drawing_background = false;
+        self.focus = focus;
     }
 
     /// 核对焦点与输入框，两者必须对应：开着的输入框持有焦点，持有焦点的输入框仍然开着。
@@ -691,7 +732,7 @@ impl App {
             self.check_disk();
             self.reset_blink();
             self.terminal_window_focused();
-            // 其他应用窗口可能修改了最近列表，重新读取后开始页和项目菜单显示最新内容。
+            // 其他 winc 窗口可能修改了最近列表，重新读取后开始页和项目菜单显示最新内容。
             self.reload_state();
             self.refresh_plugin_secrets();
         } else {
@@ -700,8 +741,7 @@ impl App {
             // 离开窗口时关掉窗口内画出来的菜单：回来时它已经不对应当前看到的位置。
             self.dismiss_popup();
             self.close_tab_switch();
-            let ids: Vec<DocumentId> = self.editor.documents.iter().map(|d| d.id).collect();
-            self.auto_save(&ids);
+            self.auto_save_all();
             #[cfg(target_os = "macos")]
             self.withdraw_selection();
             // Vim 的历史与大写标记随之写入状态文件，进程意外中止时不丢失本次运行的内容。
@@ -732,6 +772,7 @@ impl App {
         match event {
             UserEvent::ThemeImportReady => self.finish_theme_import(),
             UserEvent::Picked(kind, path) => self.on_picked(kind, path),
+            UserEvent::ProjectIconSaved(result) => self.project_icon_saved(result),
             UserEvent::BrowserOpened(result, dirty) => self.browser_opened(result, dirty),
             #[cfg(all(unix, not(target_os = "macos")))]
             UserEvent::PickFailed(kind, error) => self.pick_failed(kind, error.as_deref()),
@@ -747,6 +788,7 @@ impl App {
             UserEvent::FilesChanged => self.files_changed(),
             UserEvent::GitQuestion => self.poll_git_questions(),
             UserEvent::RemoteQuestion => self.poll_remote_questions(),
+            UserEvent::CopyError(text) => self.set_clipboard(text, false),
             UserEvent::RemoteStage => self.remote_stage_changed(),
             UserEvent::RemoteHealth => self.request_redraw(),
             UserEvent::RemoteClosed(target) => self.remote_closed(&target),
@@ -779,6 +821,8 @@ impl App {
             | UserEvent::TreeScanned
             | UserEvent::RunConfigsLoaded
             | UserEvent::ProjectConfigRead
+            | UserEvent::ProjectIconRead
+            | UserEvent::TabsResolved(..)
             | UserEvent::TabsPrepared
             | UserEvent::Saved
             | UserEvent::Loaded
@@ -803,9 +847,10 @@ impl App {
             }
             UserEvent::GitSwitchBranch(branch, stash) => self.switch_branch(branch, stash),
             UserEvent::GitForcePush => self.run_git_sync(true),
+            UserEvent::GitForcePushDialog => self.submit_forced_push(),
             UserEvent::GitCommitTodo(ok) => self.todo_confirmed(ok),
             UserEvent::GitPushConfirmed(intent, never) => self.push_confirmed(intent, never),
-            UserEvent::GitShowLog => self.git_toggle_log(),
+            UserEvent::GitShowLog => self.git_show_log(),
             UserEvent::GitOutput => self.refresh_git_output(),
             UserEvent::GitProgress => self.clone_progressed(),
             UserEvent::GitCommitStageAll(ok, never) => self.stage_all_confirmed(ok, never),
@@ -852,7 +897,11 @@ impl App {
                 let (doc, dir, text) = *approved;
                 self.latex_rc_approved(doc, &dir, &text);
             }
-            UserEvent::GitLogConfirmed(op) => self.run_log_confirmed(op),
+            UserEvent::GitLogConfirmed(root, op) => {
+                if self.git.root.as_ref() == Some(&root) {
+                    self.run_log_confirmed(op);
+                }
+            }
             UserEvent::GitRemoveWorktree(path, branch) => self.remove_worktree_now(&path, branch),
             UserEvent::GitOpenWorktree(path, new, remember) => {
                 self.open_worktree_chosen(&path, new, remember);
@@ -874,6 +923,25 @@ impl App {
             }
             UserEvent::PluginRequires(done) => {
                 self.receive_plugin_requires(*done);
+            }
+            #[cfg(windows)]
+            UserEvent::FileDrag(drag) => match drag {
+                crate::windows::FileDrag::Hovered => self.hover_file(),
+                crate::windows::FileDrag::Cancelled => self.end_file_hover(),
+                crate::windows::FileDrag::Dropped(paths) => {
+                    for path in &paths {
+                        self.drop_file(path);
+                    }
+                }
+            },
+            #[cfg(windows)]
+            UserEvent::TitleBarNewFile => {
+                if self.config.new_file_on_double_click == Some(true)
+                    && !self.settings.open
+                    && !self.touch_intercepted()
+                {
+                    self.new_file();
+                }
             }
             UserEvent::FolderItem(path) => self.open_path(&path),
             // 提示框对应的窗口可能已经关闭：找不到目标窗口时不打开。
@@ -925,6 +993,7 @@ impl App {
                 self.open_folder_in(&path, new_window, never_ask);
             }
             UserEvent::AttachFolder(path) => self.add_folder(&path),
+            UserEvent::OpenFolderWithUntitled(path) => self.open_first_folder(&path),
             UserEvent::Pasted(done, failure, copying) => {
                 self.copy_finished(&copying);
                 self.pasted_into_tree(done, failure);
@@ -934,7 +1003,6 @@ impl App {
                 self.downloaded(outcome, canceled);
             }
             UserEvent::PromptCopied(prompt) => self.prompt_copied(prompt),
-            UserEvent::CopyError(text) => self.set_clipboard(text, false),
             UserEvent::Copied(copies, failures, copying) => {
                 self.copy_finished(&copying);
                 self.copied_into_tree(copies, failures);
@@ -1115,7 +1183,7 @@ impl App {
         if let Some(since) = self.preview.markdown.toc_rest
             && !self.preview.markdown.toc_shown
         {
-            let at = since + crate::theme::TOC_HOVER_DELAY;
+            let at = since + winc_theme::TOC_HOVER_DELAY;
             if now >= at {
                 self.preview.markdown.toc_shown = true;
                 self.preview.markdown.toc_close = None;
@@ -1189,7 +1257,7 @@ impl App {
 
             if visible != self.blink.visible {
                 self.blink.visible = visible;
-                self.request_redraw();
+                self.request_blink_redraw();
             }
 
             earliest(
@@ -1202,10 +1270,13 @@ impl App {
         }
 
         earliest(&mut wake, self.tree_drag_tick(now));
+        #[cfg(all(unix, not(target_os = "macos")))]
+        earliest(&mut wake, self.xim_tick(now));
 
         earliest(&mut wake, self.file_hover_tick(now));
 
         earliest(&mut wake, self.window_frame_tick(now));
+        earliest(&mut wake, self.window_resize_tick(now));
 
         earliest(&mut wake, self.backup_tick(now));
 
@@ -1228,8 +1299,10 @@ impl App {
         if let Some(renderer) = &mut self.frame.renderer
             && let Some(at) = renderer.purgeable_at()
         {
-            if now >= at {
+            if at <= Instant::now() {
                 renderer.make_idle_purgeable();
+                // macOS 分批回收呈现缓冲，备用缓冲和仍在使用的缓冲可能有下一次回收期限。
+                earliest(&mut wake, renderer.purgeable_at().filter(|&next| next > at));
             } else {
                 earliest(&mut wake, Some(at));
             }

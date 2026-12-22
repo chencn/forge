@@ -21,7 +21,7 @@ use super::*;
 use crate::app::input::context_menu::{MenuCommand, MenuEntry, MenuLabel, MenuTarget};
 use crate::app::terminal::run::background_process;
 use crate::app::workspace::files::{Pick, PickField};
-use crate::keymap::Context;
+use winc_keymap::Context;
 
 /// 列出命令最长的运行时间（10 秒）。
 const COMMAND_TIMEOUT: Duration = Duration::from_secs(10);

@@ -13,7 +13,7 @@ use super::install::{PluginOperation, io_problem};
 use super::*;
 use crate::app::git::clone::home_dir;
 use crate::app::git::form::{FormDialog, FormKind, FormPlan};
-use crate::layout::DialogPart;
+use winc_layout::DialogPart;
 
 /// 生成的文件所在的子目录，相对插件目录。
 const FOLDERS: [&str; 2] = ["locales", "icons"];

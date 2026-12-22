@@ -18,7 +18,7 @@ fn add_credential_helper(root: &Path) {
 /// 关闭后恢复询问。
 #[test]
 fn trusting_all_repositories_skips_the_question() {
-    use crate::layout::Setting;
+    use winc_layout::Setting;
 
     let Some((mut app, root)) = git_app("git-trust-all", false) else {
         return;

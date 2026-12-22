@@ -263,9 +263,13 @@ impl Clipboard {
         }
         #[cfg(not(test))]
         {
-            self.system()
+            let files = self
+                .system()
                 .and_then(|system| system.get().file_list().ok())
-                .unwrap_or_default()
+                .unwrap_or_default();
+            #[cfg(all(unix, not(target_os = "macos")))]
+            let files = files.into_iter().map(strip_uri_list_cr).collect();
+            files
         }
     }
 
@@ -395,5 +399,16 @@ impl Clipboard {
             self.system = arboard::Clipboard::new().ok();
         }
         self.system.as_mut()
+    }
+}
+
+/// 去掉路径末尾的一个 `\r`：`text/uri-list` 的行尾是 `\r\n`，`arboard` 只按 `\n` 切分，`\r` 留在
+/// 路径中。
+#[cfg(all(unix, not(target_os = "macos"), not(test)))]
+fn strip_uri_list_cr(path: PathBuf) -> PathBuf {
+    use std::os::unix::ffi::{OsStrExt, OsStringExt};
+    match path.as_os_str().as_bytes().strip_suffix(b"\r") {
+        Some(stripped) => std::ffi::OsString::from_vec(stripped.to_vec()).into(),
+        None => path,
     }
 }

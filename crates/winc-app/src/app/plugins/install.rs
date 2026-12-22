@@ -7,7 +7,7 @@ use winc_preview::zip::Archive;
 
 use super::sources::{self, Candidate, PluginFound};
 use super::*;
-use crate::layout::PluginDoc;
+use winc_layout::PluginDoc;
 
 /// 插件目录中临时目录名称的前缀：克隆的仓库和安装时的中间内容。
 pub(crate) const TEMP_PREFIX: &str = "~winc-plugin-";

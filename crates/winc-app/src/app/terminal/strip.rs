@@ -125,11 +125,7 @@ impl Strip {
 
     /// 第 `index` 个标签起点相对第一个标签起点的距离（逻辑像素）。
     fn slot(&self, index: usize) -> f32 {
-        self.sizes[..index]
-            .iter()
-            .filter(|&&w| w > 0.0)
-            .map(|w| w + self.gap())
-            .sum()
+        self.sizes[..index].iter().map(|w| w + self.gap()).sum()
     }
 
     /// 当前排列方向上标签之间的间距（逻辑像素）。
@@ -262,9 +258,6 @@ impl App {
         let Some(size) = self.terminal.strip.sizes.get(index).copied() else {
             return;
         };
-        if size <= 0.0 {
-            return;
-        }
         let Some(fade) = self.strip_clock().map(|c| c.lasting(EXIT_FADE)) else {
             return;
         };
@@ -404,21 +397,13 @@ impl App {
         let center = |strip: &Strip, i: usize| strip.slot(i) + strip.sizes[i] / 2.0;
         loop {
             let strip = &self.terminal.strip;
-            let prev = (0..index)
-                .rev()
-                .find(|&i| strip.sizes.get(i).is_some_and(|&w| w > 0.0));
-            let next = (index + 1..strip.sizes.len())
-                .find(|&i| strip.sizes.get(i).is_some_and(|&w| w > 0.0));
-            let to = if prev.is_some_and(|i| start < center(strip, i)) {
-                prev.unwrap_or(index)
-            } else if next.is_some_and(|i| start + size > center(strip, i)) {
-                next.unwrap_or(index)
+            let to = if index > 0 && start < center(strip, index - 1) {
+                index - 1
+            } else if index + 1 < strip.sizes.len() && start + size > center(strip, index + 1) {
+                index + 1
             } else {
                 break;
             };
-            if to == index {
-                break;
-            }
             // 被换的标签从原来的一侧滑到新位置。
             let other = self.terminal.tabs[to].id;
             let from = if to < index { -1.0 } else { 1.0 } * (size + strip.gap());

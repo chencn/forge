@@ -1,8 +1,10 @@
-//! 终端和运行按钮使用的 Python 环境：用户为项目选择的解释器（命令「选择 Python 解释器」，见
-//! [`picker`]），没有选择时按项目目录自动选择。
+//! 终端、调试与语言服务器使用的 Python 环境：用户为项目选择的解释器（命令「选择 Python 解释器」，
+//! 见 [`picker`]），没有选择时按项目目录自动选择。
 //!
-//! 选择按打开的这组目录记在现场里（[`winc_config::Session::python`]）。运行按钮用选择的解释器
-//! 运行脚本；新建的终端加载解释器所在的环境，选择的是不在环境中的解释器时不加载环境。用户亲自
+//! 选择按打开的这组目录记在现场里（[`winc_config::Session::python`]）。调试 Python 程序与内置
+//! Python 语言服务器使用选择的解释器；切换解释器时会通知运行中的服务器更新配置。新建的终端加载解释器
+//! 所在的环境，选择的是不在环境中的解释器时不加载环境。远端的
+//! 目录记的是那台主机上的路径，由那里的 shell 集成脚本加载环境。用户亲自
 //! 选择的环境不再询问；自动找到的启动目录中的环境要先同意（见 [`App::python_choices`]）。
 
 pub(crate) mod found;
@@ -22,6 +24,23 @@ pub(crate) enum TermPython {
     Found,
     /// 加载用户为项目选择的环境，值是环境的目录。
     Chosen(PathBuf),
+}
+
+impl TermPython {
+    /// 远端的集成脚本接收的写法：`0` 不加载，`1` 加载启动目录中的，其他是环境的目录。
+    pub(super) fn remote_arg(&self) -> &str {
+        match self {
+            TermPython::Off => "0",
+            TermPython::Found => "1",
+            TermPython::Chosen(root) => root.to_str().unwrap_or("0"),
+        }
+    }
+}
+
+/// 主机上的解释器 `python` 所在的环境的目录：解释器在 `bin` 中时是它的上一级，否则为 `None`。
+fn host_env_root(python: &Path) -> Option<PathBuf> {
+    let bin = python.parent().filter(|dir| dir.ends_with("bin"))?;
+    bin.parent().map(Path::to_path_buf)
 }
 
 impl App {
@@ -45,24 +64,33 @@ impl App {
                 }),
             },
         );
+        self.reconfigure_lsp_settings();
     }
 
-    /// 在目录 `dir` 新建的终端是否加载用户选择的环境：`dir` 是本机上打开的某个目录或其中的目录，
-    /// 且选择过解释器时返回加载方式，否则为 `None`。
+    /// 在目录 `dir` 新建的终端是否加载用户选择的环境：`dir` 是打开的某个目录或其中的目录，与
+    /// 第一个目录在同一台机器上，且选择过解释器时返回加载方式，否则为 `None`。
+    ///
+    /// 远端的选择是那台主机上的路径，环境的目录按路径写法取得，不访问那台主机。
     fn chosen_term_python(&self, dir: &Path) -> Option<TermPython> {
         let python = self.chosen_python()?;
-        if !default_shell_applies(&os_bytes(dir.as_os_str()), cfg!(windows)) {
+        let root = self.editor.root()?.to_path_buf();
+        let host = |path: &Path| winc_backend::locate(path).map(|at| at.target);
+        let remote = host(dir).is_some();
+        let local_shell = default_shell_applies(&os_bytes(dir.as_os_str()), cfg!(windows));
+        if host(&root) != host(dir) || !(remote || local_shell) {
             return None;
         }
-        let root = self.editor.root()?.to_path_buf();
         let mut folders = std::iter::once(root).chain(self.extra_folders());
         if !folders.any(|folder| dir.starts_with(folder)) {
             return None;
         }
-        let env = found::env_of(&python, cfg!(windows));
-        Some(env.root().map_or(TermPython::Off, |root| {
-            TermPython::Chosen(root.to_path_buf())
-        }))
+        let env = match remote {
+            true => host_env_root(&python),
+            false => found::env_of(&python, cfg!(windows))
+                .root()
+                .map(Path::to_path_buf),
+        };
+        Some(env.map_or(TermPython::Off, TermPython::Chosen))
     }
 
     /// 返回各个待建标签怎样加载 Python 环境；有环境尚未询问过时弹出提示并返回 `None`，回答之后

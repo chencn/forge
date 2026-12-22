@@ -12,9 +12,9 @@ impl App {
     /// 拖动卡片的标题行：卡片左上角移到鼠标 (`x`, `y`) 减去按下时的 `grab`，限制在窗口内。
     pub(in crate::app) fn drag_settings_card(&mut self, x: f32, y: f32, grab: (f32, f32)) {
         let window = self.layout.window;
-        let center = crate::layout::settings_card(window, (0.0, 0.0));
+        let center = winc_layout::settings_card(window, (0.0, 0.0));
         let card =
-            crate::layout::settings_card(window, (x - grab.0 - center.x, y - grab.1 - center.y));
+            winc_layout::settings_card(window, (x - grab.0 - center.x, y - grab.1 - center.y));
         let offset = (card.x - center.x, card.y - center.y);
         if offset != self.settings.offset {
             self.settings.offset = offset;

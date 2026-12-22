@@ -64,14 +64,11 @@ impl App {
         Some(winc_preview::markdown::paragraph::link(text, Some(url), image).0)
     }
 
-    /// 返回可编辑的预览中粘贴剪贴板 HTML 时写成的 Markdown；不在可编辑的预览中、HTML 没有结构，
+    /// 返回 Markdown 中粘贴剪贴板 HTML 时写成的 Markdown；不在 Markdown 正文位置、HTML 没有结构，
     /// 或不如同时放在剪贴板里的纯文本 `text` 完整时为 `None`。
     ///
-    /// 只有一段文字时就地插入，有多块时单独成块。编辑区中按原文编辑，粘贴纯文本。
+    /// 只有一段文字时就地插入，有多块时单独成块；需要原样粘贴纯文本时可使用「粘贴为纯文本」。
     pub(in crate::app) fn markdown_html_paste(&mut self, text: &str) -> Option<String> {
-        if !self.markdown_live() {
-            return None;
-        }
         let spot = self.prose_spot()?;
         let html = self.clipboard.html()?;
         let converted = winc_preview::markdown::from_html::from_html(&html);
@@ -79,7 +76,7 @@ impl App {
             return None;
         }
         let body = converted.text.trim_end();
-        let starts_block = ["#", "- ", "> ", "|", "```", "---", "!["]
+        let starts_block = ["#", "- ", "> ", "|", "```", "$$", "---", "!["]
             .iter()
             .any(|p| body.starts_with(p))
             || body
@@ -116,7 +113,8 @@ impl App {
             return None;
         }
         // 有当前版本的解析结果时按其判断所在的块，否则只按之前的围栏行判断代码块。
-        if self.preview.markdown.checked == Some(doc.revision)
+        if self.preview.markdown.doc == Some(doc.id)
+            && self.preview.markdown.checked == Some(doc.revision)
             && let Some(parsed) = self.preview.markdown.parsed.as_ref()
         {
             let i = parsed.leaves.partition_point(|l| l.range.start <= from);
@@ -126,7 +124,7 @@ impl App {
             {
                 return None;
             }
-        } else if in_fence(rope.lines_at(0).take(line)) {
+        } else if self.preview.markdown.inside_fence(doc, rope, line) {
             return None;
         }
         let to = rope.char_to_byte(doc.selection.to().min(rope.len_chars()));

@@ -38,16 +38,6 @@ fn ranges(app: &App) -> Vec<(usize, usize)> {
         .collect()
 }
 
-fn text(app: &App) -> String {
-    app.editor
-        .active()
-        .unwrap()
-        .text()
-        .rope()
-        .unwrap()
-        .to_string()
-}
-
 #[test]
 fn snippet_maps_other_edits_and_transforms_on_leaving() {
     let mut app = editor("prefix ");
@@ -87,4 +77,41 @@ fn snippet_multicursor_uses_each_context_and_undoes_together() {
     assert_eq!(text(&app), "  one\n    two");
     assert_eq!(ranges(&app), [(2, 5), (10, 13)]);
     assert!(app.snippet.is_none());
+}
+
+#[test]
+fn tab_expands_before_suggestions_and_indents_after_escape() {
+    let dir = sample_folder("snippet-tab");
+    let file = dir.join("example.ts");
+    std::fs::write(&file, "").unwrap();
+    std::fs::create_dir_all(dir.join("snippets")).unwrap();
+    std::fs::write(
+        dir.join("snippets/typescript.json"),
+        r#"{
+            "Log": { "prefix": "clg", "body": "console.log($1);$0" },
+            "Group": { "prefix": "clgroup", "body": "console.group($1);" }
+        }"#,
+    )
+    .unwrap();
+    let mut app = app_with(&file, false);
+    app.store.config_path = Some(dir.join("config.json"));
+    app.config.plugins_enabled = Some(true);
+    app.receive_plugins(None);
+    app.lsp_feature_tick(std::time::Instant::now());
+    app.run(Command::Insert("clg".into()));
+    app.lsp_feature_tick(std::time::Instant::now());
+    app.press_editor_key(NamedKey::Tab);
+    assert_eq!(text(&app), "console.log();");
+    assert_eq!(ranges(&app), [(12, 12)]);
+    tab(&mut app);
+    assert_eq!(ranges(&app), [(14, 14)]);
+    app.run(Command::Undo);
+    assert_eq!(text(&app), "clg");
+
+    app.show_lsp_completion();
+    paint(&mut app);
+    assert!(app.suggest_key(&Key::Named(NamedKey::Escape)));
+    app.press_editor_key(NamedKey::Tab);
+    assert_eq!(text(&app), "clg ");
+    delete_for_test(&dir).unwrap();
 }

@@ -164,7 +164,9 @@ pub(super) fn draw_text_area(app: &mut App, frame: &mut Frame<'_>, index: usize)
             && !app.markdown_focused()
             && app.bars.search.document() == Some(doc.id);
 
-        let selection = doc.selection;
+        // 组字只改变这一帧的显示。提交时仍由编辑命令替换原选区，取消时无需恢复文档。
+        let replacing = app.preedit_selection(doc);
+        let selection = replacing.map_or(doc.selection, |sel| Selection::point(sel.from()));
         // Vim 的可视模式下光标画在选区的光标一端所含的字符上。
         let vim_caret = app.vim_caret();
         let caret = vim_caret.map_or(selection.head, |(pos, _)| pos);
@@ -249,6 +251,7 @@ pub(super) fn draw_text_area(app: &mut App, frame: &mut Frame<'_>, index: usize)
             active_pairs: &active_pairs,
             foldable: &foldable,
             selection,
+            replacing,
             extra: &extra,
             caret_line,
             caret_col,
@@ -296,7 +299,7 @@ pub(super) fn draw_text_area(app: &mut App, frame: &mut Frame<'_>, index: usize)
             Rect::new(layout.editor.x, top, layout.editor.w, h.max(0.0))
         });
         // 专注模式：光标所在段落以外的行画得淡一些。
-        let at = doc.selection.head;
+        let at = selection.head;
         let focus = (app.focus == Focus::Editor)
             .then(|| text.rope())
             .flatten()
@@ -334,11 +337,14 @@ pub(super) fn draw_text_area(app: &mut App, frame: &mut Frame<'_>, index: usize)
 
         screen.draw_conflict_markers(frame, &conflicts, &mut merge_hits);
     }
-    app.hits.merge = merge_hits;
-    app.hits.lsp_diagnostics.extend(scratch.lsp_hits);
-    app.hits.inlays.extend(scratch.inlay_hits);
-    if scratch.lsp_actions.is_some() {
-        app.hits.lsp_actions = scratch.lsp_actions;
+    let partial = app.frame.incremental.partial;
+    if !partial {
+        app.hits.merge = merge_hits;
+        app.hits.lsp_diagnostics.extend(scratch.lsp_hits);
+        app.hits.inlays.extend(scratch.inlay_hits);
+        if scratch.lsp_actions.is_some() {
+            app.hits.lsp_actions = scratch.lsp_actions;
+        }
     }
 
     // 主光标的移动动画在行都画完之后绘制：滑动途中经过其他行时不会被后面绘制的行遮住。
@@ -352,17 +358,22 @@ pub(super) fn draw_text_area(app: &mut App, frame: &mut Frame<'_>, index: usize)
             CaretDraw::Static => app.caret_hidden(),
             // 光标这一帧不在屏幕上，视口正随跳转滚向它：保留动画状态，滚到目标时从原来的位置
             // 滑过去。用滚轮滚出视野的光标不保留，回来时直接出现。
-            CaretDraw::Offscreen if app.focus == Focus::Editor && app.caret_scrolls() => {}
+            CaretDraw::Offscreen
+                if partial || (app.focus == Focus::Editor && app.caret_scrolls()) => {}
             CaretDraw::Offscreen => app.caret_hidden(),
         }
     }
 
-    app.hits.folded = scratch.folded_hits;
-    app.hits.long_lines = scratch.long_hits;
-    app.hits.inline_blame = scratch.inline_blame_hit;
-    app.hits.http_runs = scratch.http_hits;
+    if !partial {
+        app.hits.folded = scratch.folded_hits;
+        app.hits.long_lines = scratch.long_hits;
+        app.hits.inline_blame = scratch.inline_blame_hit;
+        app.hits.http_runs = scratch.http_hits;
+    }
     draw_sticky(app, frame, index);
-    minimap::draw_minimap(app, frame, index);
+    if !partial || frame.damaged(layout.minimap) {
+        minimap::draw_minimap(app, frame, index);
+    }
     // 滚动条绘制在固定行的上层，使滚动条从上到下是完整的一条。
     draw_editor_scrollbar(app, frame, index);
 
@@ -425,6 +436,7 @@ struct Screen<'a> {
     foldable: &'a [usize],
     /// 主选区，以及位于可见范围内的其余选区和光标（行，列）。
     selection: Selection,
+    replacing: Option<Selection>,
     extra: &'a [Selection],
     caret_line: usize,
     caret_col: usize,
@@ -486,6 +498,7 @@ struct HorizontalGuide {
 /// 逐行绘制时复用的缓冲区，以及从各行收集的结果。
 struct Scratch {
     chars: Vec<char>,
+    composing: Vec<char>,
     /// 按列对齐时各字符的单元格位置和所属的列。
     cells: Vec<usize>,
     fields: Vec<usize>,
@@ -511,7 +524,7 @@ struct Scratch {
     lsp_hits: Vec<crate::app::hits::DiagnosticHit>,
     /// 本帧绘制的内联提示各部分的命中范围。
     inlay_hits: Vec<crate::app::hits::InlayHit>,
-    /// 逐行复用：本行标为未使用的诊断覆盖的列（相对 `Row::chars`），升序且互不重叠。
+    /// 逐行复用：本行需淡化的列（相对 `Row::chars`），升序且互不重叠。
     faded: Vec<Range<usize>>,
     /// 逐行复用：本行彩虹括号的列（相对 `Row::chars`）与颜色，按列升序。
     bracket_colors: Vec<(usize, Color)>,
@@ -539,6 +552,7 @@ impl Scratch {
     fn new() -> Self {
         Self {
             chars: Vec::with_capacity(256),
+            composing: Vec::new(),
             cells: Vec::new(),
             fields: Vec::new(),
             tokens: Vec::with_capacity(32),
@@ -603,6 +617,8 @@ struct Row<'r> {
     aligned: Option<(&'r [usize], &'r [usize], char)>,
     /// 各字符之前内联提示的虚拟宽度；按窗口读取的长行和截断的行没有提示。
     gaps: text::Gaps<'r>,
+    /// 组字前同列的内联提示宽度，以及已计入 `gaps` 的组字排版。
+    preedit: Option<(usize, PreeditLayout)>,
     /// 本行是否已折叠。
     collapsed: bool,
     /// 各段首次查询时建立位置表，单段行无需分配段索引。

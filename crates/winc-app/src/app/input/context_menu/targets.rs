@@ -13,7 +13,7 @@ impl App {
             if !parts.list.contains(x, y) {
                 return None;
             }
-            let row = parts.row_at(y, crate::layout::drawn_scroll(self.overlays.picker.scroll))?;
+            let row = parts.row_at(y, winc_layout::drawn_scroll(self.overlays.picker.scroll))?;
             self.recent_entry(*self.overlays.picker.hits.get(row)?)?
         } else {
             if self.blocks_context_menu(x, y) {
@@ -147,6 +147,11 @@ impl App {
             return None;
         }
         let (index, path) = match hit(&self.hits.commit, x, y)? {
+            target @ (CommitTarget::OtherFile(..)
+            | CommitTarget::OtherStagedFile(..)
+            | CommitTarget::OtherCheck(..)) => {
+                return self.select_other_file(target, true);
+            }
             CommitTarget::File(i) | CommitTarget::Check(i) => {
                 (i, self.git.status.as_ref()?.entries.get(i)?.path.clone())
             }
@@ -231,7 +236,7 @@ impl App {
     /// 右键点在终端的标签上：它成为正在看的标签，返回它的编号。
     pub(super) fn aux_tab_context_target(&self, x: f32, y: f32) -> Option<crate::app::AuxTab> {
         use crate::app::terminal::HeaderHit;
-        match crate::layout::hit(self.terminal_hits_at(x, y), x, y)? {
+        match winc_layout::hit(self.terminal_hits_at(x, y), x, y)? {
             HeaderHit::AuxTab(tab) | HeaderHit::AuxClose(tab) => Some(tab),
             _ => None,
         }
@@ -240,8 +245,7 @@ impl App {
     /// 右键点在文件树下方大纲的标题行上。
     pub(super) fn outline_header_context_target(&self, x: f32, y: f32) -> bool {
         !self.outline_docked()
-            && crate::layout::hit(&self.hits.outline, x, y)
-                == Some(crate::app::OutlineTarget::Header)
+            && winc_layout::hit(&self.hits.outline, x, y) == Some(crate::app::OutlineTarget::Header)
     }
 
     pub(super) fn terminal_tab_context_target(&mut self, x: f32, y: f32) -> Option<u16> {
@@ -250,7 +254,7 @@ impl App {
         if self.field_at(x, y) == Some(Focus::TerminalRename) {
             return None;
         }
-        let index = match crate::layout::hit(self.terminal_hits_at(x, y), x, y)? {
+        let index = match winc_layout::hit(self.terminal_hits_at(x, y), x, y)? {
             HeaderHit::Tab(i) | HeaderHit::Close(i) => i,
             // 拆分出的终端：先换到前台，菜单作用于它。
             HeaderHit::Pane(i, at) | HeaderHit::ClosePane(i, at) => {

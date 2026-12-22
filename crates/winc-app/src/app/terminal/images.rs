@@ -32,9 +32,11 @@ pub(crate) struct TermImage {
 }
 
 impl TermImage {
-    /// 返回适配物理像素尺寸 `(phys_w, phys_h)` 的位图：缩小且无源裁剪时按面积平均缓存一份。
+    /// 返回适配物理像素尺寸 `(phys_w, phys_h)` 的位图：两边都不大于原图时按面积平均缓存一份，
+    /// 缓存不会大于原图。
     pub(crate) fn blit_scaled(&self, phys_w: u32, phys_h: u32, draw: impl FnOnce(&Pixels)) {
-        if phys_w < self.pixels.width || phys_h < self.pixels.height {
+        let (w, h) = (self.pixels.width, self.pixels.height);
+        if phys_w <= w && phys_h <= h && (phys_w, phys_h) != (w, h) {
             let mut slot = self.scaled.borrow_mut();
             let hit = slot
                 .as_ref()
@@ -332,11 +334,7 @@ fn decode_image(
     match format {
         ImageFormat::Png => {
             let pixels = winc_preview::image::decode_bytes(raw).ok()?;
-            let orig = if width > 0 && height > 0 {
-                (width, height)
-            } else {
-                (pixels.width, pixels.height)
-            };
+            let orig = (pixels.width, pixels.height);
             Some((shrink_if_needed(pixels), orig))
         }
         ImageFormat::Rgba => {

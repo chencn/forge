@@ -94,6 +94,10 @@ pub(crate) struct InAppAlert {
     pub require_checked: bool,
     /// 鼠标停在的部分。
     pub hover: Option<AlertPart>,
+    /// 键盘焦点所在的部分：Tab、方向键移动，↩ 和空格触发。
+    pub focus: AlertPart,
+    /// 鼠标在其上按下、松开时才触发的按钮。
+    pub(in crate::app) armed: Option<usize>,
     /// 绘制时记下的几何。
     pub parts: AlertParts,
     done: AlertDone,
@@ -129,7 +133,7 @@ pub(crate) struct AlertParts {
 impl InAppAlert {
     /// 第 `index` 个按钮当前是否可用。
     pub(crate) fn button_enabled(&self, index: usize) -> bool {
-        !(self.require_checked && index == 0 && !self.checked)
+        index < self.buttons.len() && !(self.require_checked && index == 0 && !self.checked)
     }
 
     /// 点 `(x, y)` 落在哪个部分上。
@@ -143,14 +147,34 @@ impl InAppAlert {
             .map(|_| AlertPart::Checkbox)
     }
 
+    /// 焦点向后（`step` 为 1）或向前（-1）移到下一个可用的部分，按画面从左到右的顺序循环：
+    /// 勾选框，然后是按钮（最后一个在最左边）。
+    fn move_focus(&mut self, step: isize) {
+        let checkbox = self.suppression.is_some().then_some(AlertPart::Checkbox);
+        let buttons = (0..self.buttons.len())
+            .rev()
+            .filter(|&i| self.button_enabled(i))
+            .map(AlertPart::Button);
+        let order: Vec<AlertPart> = checkbox.into_iter().chain(buttons).collect();
+        let len = order.len() as isize;
+        if let Some(at) = order.iter().position(|&part| part == self.focus) {
+            self.focus = order[(at as isize + step).rem_euclid(len) as usize];
+        } else if let Some(&first) = order.first() {
+            self.focus = first;
+        }
+    }
+
     /// 返回按键 `key` 对应的按钮。`command` 是 ⌘（其他平台是 Ctrl），`mnemonic` 表示允许触发助记键。
     fn button_for(&self, key: &Key, command: bool, mnemonic: bool) -> Option<usize> {
         match key {
-            Key::Named(NamedKey::Enter) => self
-                .buttons
-                .first()
-                .filter(|b| b.key.is_none() && self.button_enabled(0))
-                .map(|_| 0),
+            Key::Named(NamedKey::Enter | NamedKey::Space)
+                if let AlertPart::Button(i) = self.focus =>
+            {
+                Some(i)
+            }
+            Key::Named(NamedKey::Enter) => {
+                self.buttons.first().filter(|b| b.key.is_none()).map(|_| 0)
+            }
             Key::Named(NamedKey::Escape) => self
                 .buttons
                 .iter()
@@ -180,14 +204,14 @@ impl App {
     ) {
         // 按最小窗口也能容纳的行数预留按钮位置，长路径折行后仍能关闭提示框。
         let font = cpui_render::Font::ui(self.fonts.ui_small);
-        let width = (self.layout.window.w - 2.0 * crate::theme::SETTINGS_MARGIN)
-            .min(crate::theme::DIALOG_W)
-            - 2.0 * crate::theme::SETTINGS_PAD;
+        let width = (self.layout.window.w - 2.0 * winc_theme::SETTINGS_MARGIN)
+            .min(winc_theme::DIALOG_W)
+            - 2.0 * winc_theme::SETTINGS_PAD;
         let mut rows: Vec<_> = lines
             .map(str::trim)
             .filter(|s| !s.is_empty())
             .flat_map(|line| {
-                crate::layout::wrap_text(line, width, |s| self.frame.fonts.measure(font, s))
+                winc_layout::wrap_text(line, width, |s| self.frame.fonts.measure(font, s))
             })
             .take(9)
             .collect();
@@ -314,9 +338,16 @@ impl App {
             checked: suppression.is_some_and(|(_, checked)| checked),
             require_checked,
             hover: None,
+            // 勾选后才能触发默认按钮时，焦点先落在勾选框上。
+            focus: match require_checked && suppression.is_some() {
+                true => AlertPart::Checkbox,
+                false => AlertPart::Button(0),
+            },
+            armed: None,
             parts: AlertParts::default(),
             done: Box::new(done),
         });
+        self.update_ime_area();
         self.set_hover(Hover::None);
         self.update_cursor_icon();
         self.request_redraw();
@@ -343,7 +374,11 @@ impl App {
 
     /// 选中第 `index` 个按钮：关掉提示框，处理它的事件。
     fn press_alert(&mut self, index: usize) {
-        let Some(alert) = self.overlays.alert.take() else {
+        let Some(alert) = self
+            .overlays
+            .alert
+            .take_if(|alert| alert.button_enabled(index))
+        else {
             return;
         };
         // 提示框打开期间指针一律是箭头：关掉后按鼠标下方的部件恢复，鼠标不动也一样。
@@ -355,6 +390,7 @@ impl App {
         if let Some(event) = event {
             self.handle_event(event);
         }
+        self.update_ime_area();
     }
 
     /// 鼠标移到 `(x, y)`：窗口内的提示框打开时返回 `true`，并只更新提示框的悬停状态。
@@ -372,17 +408,24 @@ impl App {
 
     /// 鼠标按下：窗口内的提示框打开时返回 `true`。
     ///
-    /// 点在按钮上选中它，点在勾选框上切换；点在空白处不做什么（提示框要用按钮关掉）。
+    /// 点在按钮上先记下它，松开时仍在它上面才选中（见 [`App::alert_mouse_up`]），点在勾选框上
+    /// 切换，点在空白处不做什么（提示框要用按钮关掉）。
     pub(in crate::app) fn alert_mouse_down(&mut self) -> bool {
         let (x, y) = self.pointer.mouse;
         let Some(alert) = &mut self.overlays.alert else {
             return false;
         };
+        alert.armed = None;
         match alert.part_at(x, y) {
-            Some(AlertPart::Button(i)) if alert.button_enabled(i) => self.press_alert(i),
+            Some(AlertPart::Button(i)) if alert.button_enabled(i) => {
+                alert.armed = Some(i);
+                alert.focus = AlertPart::Button(i);
+                self.request_redraw();
+            }
             Some(AlertPart::Button(_)) => {}
             Some(AlertPart::Checkbox) => {
                 alert.checked = !alert.checked;
+                alert.focus = AlertPart::Checkbox;
                 self.request_redraw();
             }
             None => {}
@@ -390,19 +433,44 @@ impl App {
         true
     }
 
+    /// 鼠标松开：松开时仍在按下时的按钮上才选中它。按下时没有记下按钮时返回 `false`。
+    pub(in crate::app) fn alert_mouse_up(&mut self) -> bool {
+        let (x, y) = self.pointer.mouse;
+        let Some(alert) = &mut self.overlays.alert else {
+            return false;
+        };
+        let Some(armed) = alert.armed.take() else {
+            return false;
+        };
+        if alert.part_at(x, y) == Some(AlertPart::Button(armed)) {
+            self.press_alert(armed);
+        }
+        true
+    }
+
     /// 按键：窗口内的提示框打开时返回 `true`，其他快捷键都不处理。
     ///
-    /// ↩ 选中默认按钮，Esc 选中「取消」，⌘ 加字母（其他平台是 Ctrl）选中绑了该字母的按钮，
-    /// Windows 上单按字母或 Alt 加字母选中有对应助记键的按钮，空格切换勾选框。
+    /// Tab、Shift+Tab 和左右方向键移动焦点。↩ 选中焦点所在的按钮，焦点不在按钮上时选中默认
+    /// 按钮，空格选中焦点所在的按钮或切换焦点所在的勾选框，Esc 选中「取消」，⌘ 加字母（其他
+    /// 平台是 Ctrl）选中绑了该字母的按钮，Windows 上单按字母或 Alt 加字母选中有对应助记键的按钮。
     pub(in crate::app) fn alert_key(&mut self, key: &Key, command: bool) -> bool {
         let Some(alert) = &mut self.overlays.alert else {
             return false;
         };
         let mods = self.pointer.modifiers;
         let mnemonic = cfg!(windows) && !mods.control_key() && !mods.super_key();
-        if let Some(i) = alert.button_for(key, command, mnemonic) {
+        let step = match key {
+            Key::Named(NamedKey::Tab) if mods.shift_key() => Some(-1),
+            Key::Named(NamedKey::Tab | NamedKey::ArrowRight) => Some(1),
+            Key::Named(NamedKey::ArrowLeft) => Some(-1),
+            _ => None,
+        };
+        if let Some(step) = step {
+            alert.move_focus(step);
+            self.request_redraw();
+        } else if let Some(i) = alert.button_for(key, command, mnemonic) {
             self.press_alert(i);
-        } else if *key == Key::Named(NamedKey::Space) && alert.suppression.is_some() {
+        } else if *key == Key::Named(NamedKey::Space) && alert.focus == AlertPart::Checkbox {
             alert.checked = !alert.checked;
             self.request_redraw();
         }

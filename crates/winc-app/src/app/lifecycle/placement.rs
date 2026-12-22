@@ -7,6 +7,7 @@ use winit::dpi::{LogicalPosition, PhysicalPosition, PhysicalSize, Position};
 use winit::event_loop::ActiveEventLoop;
 
 use crate::app::App;
+use crate::app::terminal::RESIZE_SETTLE;
 
 /// 窗口内容区的默认宽度（逻辑像素）。
 pub(super) const DEFAULT_WIDTH: f64 = 1280.0;
@@ -343,6 +344,27 @@ impl App {
         None
     }
 
+    /// 窗口逻辑宽度在 `now` 从 `prev_w` 变为 `next_w`：超过 `LIVE_WRAP_CHARS` 的文件延后到宽度
+    /// 稳定满 [`RESIZE_SETTLE`] 之后再自动换行。
+    pub(in crate::app) fn note_window_resize(&mut self, prev_w: f32, next_w: f32, now: Instant) {
+        if prev_w > 0.0 && (next_w - prev_w).abs() > 0.5 {
+            self.window.resize_due = Some(now + RESIZE_SETTLE);
+        }
+    }
+
+    /// 到达窗口拖动防抖截止时刻后解除延后并按最终宽度重排；返回下一次唤醒时刻。
+    pub(in crate::app) fn window_resize_tick(&mut self, now: Instant) -> Option<Instant> {
+        let due = self.window.resize_due?;
+        if now < due {
+            return Some(due);
+        }
+        self.window.resize_due = None;
+        self.relayout();
+        self.clamp_scroll();
+        self.request_redraw();
+        None
+    }
+
     /// 记录窗口当前的大小和位置；窗口最大化、全屏或最小化时不记录，还原后恢复到记录的大小。
     ///
     /// 盖满所在显示器可用区域的大小（见 [`covers`]）和小于最小尺寸的大小不记录，保留此前记录的
@@ -394,22 +416,25 @@ impl App {
         }
     }
 
-    /// 窗口从最小化还原后内容区小于最小尺寸时，恢复到记录的大小（见 [`restored_size`]）。
+    /// 窗口从最小化还原后内容区小于最小尺寸时，恢复到记录的大小（见 [`restored_size`]），返回是否
+    /// 请求了新的大小。
     ///
     /// winit 不将 `WM_WINDOWPOSCHANGING` 交给系统的默认处理，最小尺寸只限制拖动边框，不限制程序
     /// 设定的大小。
     #[cfg(windows)]
-    pub(super) fn ensure_restored_size(&self) {
+    pub(super) fn ensure_restored_size(&self) -> bool {
         let Some(window) = &self.window.handle else {
-            return;
+            return false;
         };
         if window.is_maximized() || window.fullscreen().is_some() {
-            return;
+            return false;
         }
         let frame = self.window.frame.as_ref();
-        if let Some(size) = restored_size(window.inner_size(), window.scale_factor(), frame) {
-            let _ = window.request_inner_size(size);
-        }
+        let Some(size) = restored_size(window.inner_size(), window.scale_factor(), frame) else {
+            return false;
+        };
+        let _ = window.request_inner_size(size);
+        true
     }
 
     /// 计算窗口此刻的大小、位置和最大化状态（不触发延迟记录）；不记录窗口位置或窗口隐藏时为 `None`。

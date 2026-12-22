@@ -14,12 +14,10 @@ impl MarkdownPreview {
             })
     }
 
-    /// 测试用：等一个后台结果，最多等 60 秒。
-    ///
-    /// 全量测试并行运行时共用的后台线程池只有 8 个线程，深层嵌套文档的解析排队可能超过 10 秒。
+    /// 测试用：等一个后台结果，最多等 10 秒。
     fn wait(&self) -> Option<Done> {
         self.receiver
-            .recv_timeout(std::time::Duration::from_secs(60))
+            .recv_timeout(std::time::Duration::from_secs(10))
             .ok()
     }
 }

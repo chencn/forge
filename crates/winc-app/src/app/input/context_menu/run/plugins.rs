@@ -1,7 +1,7 @@
 //! 执行插件设置页菜单中的命令。
 
 use super::*;
-use crate::layout::{MarketDetailTab, PluginDoc};
+use winc_layout::{MarketDetailTab, PluginDoc};
 
 impl App {
     pub(super) fn run_install_plugin_command(&mut self, command: MenuCommand) {

@@ -203,3 +203,33 @@ fn completion_filter_starts_at_the_item_edit_range() {
         finish_server_fixture(app, dir);
     }
 }
+
+#[test]
+fn tab_prefers_the_current_snippet_unless_a_server_item_was_selected() {
+    let (mut app, dir, _) = fixture("snippet-tab-selection", r#"{"label":"mainland"}"#, None);
+    std::fs::create_dir_all(dir.join("snippets")).unwrap();
+    std::fs::write(
+        dir.join("snippets/rust.json"),
+        r#"{ "Entry": { "prefix": "main", "body": "entry" } }"#,
+    )
+    .unwrap();
+    app.store.config_path = Some(dir.join("config.json"));
+    app.config.plugins_enabled = Some(true);
+    app.receive_plugins(None);
+    for (manual, expected) in [(false, "fn entry()"), (true, "fn mainland()")] {
+        app.show_lsp_completion();
+        wait_for(&mut app, |app| app.preview.markdown.suggest.hits.len() == 2);
+        paint(&mut app);
+        if manual {
+            app.show_lsp_completion();
+            assert!(app.suggest_key(&Key::Named(NamedKey::ArrowDown)));
+            // 测试服务器依次应答，悬停结果到达时前一轮补全已处理。
+            app.show_lsp_hover();
+            wait_for(&mut app, |app| app.lsp_hover_card().is_some());
+        }
+        assert!(app.suggest_key(&Key::Named(NamedKey::Tab)));
+        assert!(text(&app).starts_with(expected), "{}", text(&app));
+        app.run(Command::Undo);
+    }
+    finish_server_fixture(app, dir);
+}

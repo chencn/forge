@@ -7,7 +7,7 @@ use std::time::Duration;
 
 use super::animation::stage;
 use super::*;
-use crate::keymap::Preset;
+use winc_keymap::Preset;
 
 /// 启动动画的时长（毫秒）：图标逐层出现、停留、淡出，之后内容淡入，各阶段占的比例见
 /// [`BUILD_END`]、[`FADE`] 和 [`CONTENT_START`]。
@@ -44,8 +44,7 @@ pub(crate) const ICON: &str = include_str!("../../assets/icon.svg");
 /// 图标中底板、丝带和圆点三层各自开始的位置（SVG 源码中的标记）。
 const LAYERS: [&str; 3] = ["<!-- 四周透明 -->", "<!-- 丝带轮廓与折面 -->", "<circle"];
 
-/// 分区 F 从左到右显露时，裁剪矩形右边缘的起点和终点（256 单位画布的 SVG 用户单位）：略宽于
-/// 字形的左右两端。
+/// 丝带从左到右显露时，裁剪矩形右边缘的起点和终点（SVG 用户单位）：略宽于丝带的左右两端。
 const RIBBON_SPAN: (f32, f32) = (40.0, 214.0);
 
 /// 圆点落下之前在最终位置上方的距离（SVG 用户单位），约为圆点直径。
@@ -57,7 +56,7 @@ pub(crate) struct SetupKeys {
     /// 是否在显示这一页。
     pub shown: bool,
     /// 本机可以导入快捷键的来源，进入这一页时查找。
-    pub sources: Vec<crate::keymap::import::Source>,
+    pub sources: Vec<winc_keymap::import::Source>,
     /// 选中的一项：开头几项依次是 [`Preset::ALL`] 中的方案，其后依次是各来源。
     pub choice: usize,
     /// 是否在这一页点击了「完成」：「首次设置」淡出时绘制的是这一页。
@@ -108,7 +107,7 @@ impl App {
 
     /// 进入快捷键一页：查找本机可以导入快捷键的来源。
     pub(in crate::app) fn setup_next(&mut self) {
-        self.setup.sources = crate::keymap::import::find_sources();
+        self.setup.sources = winc_keymap::import::find_sources();
         self.setup.choice = self
             .setup
             .choice

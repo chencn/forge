@@ -6,7 +6,7 @@ use winc_editor::shell::Cancel;
 use super::logs::LiveOutput;
 use super::save_commands::SaveRunKey;
 use super::*;
-use crate::layout::PluginRunsListed;
+use winc_layout::PluginRunsListed;
 
 /// 一次正在后台运行的插件命令。
 #[derive(Debug)]

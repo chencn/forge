@@ -54,6 +54,10 @@ pub struct TreeDrag {
     /// 放置没有效果时为 `None`：目标在某个被拖项自身或其子目录内、被拖项都已在目标目录中，
     /// 或鼠标在文件树之外。
     pub target: Option<PathBuf>,
+    /// 正在重排的附加顶层目录在 `Workspace::extra_folders` 中的下标；普通文件/目录拖动时为 `None`。
+    pub folder_reorder: Option<usize>,
+    /// 顶层目录重排时的落点：`(extra 插入下标, 文件树插入横线的行槽位)`；无变化或在树外时为 `None`。
+    pub folder_insert: Option<(usize, usize)>,
     /// 鼠标停留的收起目录，以及开始停留的时刻。
     resting: Option<(PathBuf, Instant)>,
     /// 光标此刻所在的另一个窗口：由该窗口标出落点，松开时放进该窗口；不在其他窗口上时为 `None`。
@@ -74,6 +78,10 @@ impl TreeDrag {
         } else {
             vec![dragged.to_path_buf()]
         };
+        let folder_reorder =
+            (paths.len() == 1 && entry.depth == 0 && ws.extra_folders().len() >= 2)
+                .then(|| ws.extra_folders().iter().position(|f| f == dragged))
+                .flatten();
         TreeDrag {
             from,
             kind: entry.kind,
@@ -84,6 +92,8 @@ impl TreeDrag {
             sticky: None,
             keep: false,
             target: None,
+            folder_reorder,
+            folder_insert: None,
             resting: None,
             over: None,
         }
@@ -120,6 +130,17 @@ impl App {
                 return;
             }
             drag.active = true;
+        }
+
+        if let Some(from) = drag.folder_reorder {
+            let insert = self.folder_reorder_target(from, x, y);
+            if let Some(drag) = &mut self.panels.tree.drag {
+                drag.target = None;
+                drag.resting = None;
+                drag.folder_insert = insert;
+            }
+            self.request_redraw();
+            return;
         }
 
         let paths = drag.paths.clone();
@@ -191,21 +212,27 @@ impl App {
             return;
         }
 
-        if self
-            .terminal_dock_at(self.pointer.mouse.0, self.pointer.mouse.1)
-            .is_some()
-        {
+        if let Some(from) = drag.folder_reorder {
+            if let Some((to, _)) = drag.folder_insert {
+                self.reorder_extra_folder(from, to);
+            }
+            self.refresh_pointer_hover();
+            self.request_redraw();
+            return;
+        }
+
+        let (x, y) = self.pointer.mouse;
+        if self.terminal_dock_at(x, y).is_some() {
             // 拖进终端：插入路径，不移动文件。
-            if let Some(group) =
-                self.terminal_drop_group(self.pointer.mouse.0, self.pointer.mouse.1)
-            {
+            if let Some(group) = self.terminal_drop_group(x, y) {
                 for path in &drag.paths {
                     self.drop_path_on_terminal(group, path);
                 }
             }
+        } else if self.drop_paths_on_markdown(&drag.paths, x, y) {
+            // 拖进 Markdown 编辑区：已在落点处插入相对路径引用，不移动文件。
         } else if self.pointer.modifiers.alt_key() {
             // 按着 `⌥` 松开：复制。松开前才按下 `⌥` 时放置目标没有按复制计算过，这里重新计算。
-            let (x, y) = self.pointer.mouse;
             if let Some(dir) = self.drop_target(&drag.paths, x, y, true) {
                 self.copy_entries_into(drag.paths, dir);
             }
@@ -218,7 +245,7 @@ impl App {
 
     /// 把拖出窗口的 `paths` 交给系统的拖放，交出后结束窗口内的拖动；返回是否已交出。
     ///
-    /// 只交出本机的文件，远程的项留在窗口内。系统只提供复制，拖回应用窗口时不放下。
+    /// 只交出本机的文件，远程的项留在窗口内。系统只提供复制，拖回 Winc 的窗口时不放下。
     /// Linux 上不交出。
     fn drag_out(&mut self, paths: &[PathBuf]) -> bool {
         if paths.iter().any(|path| winc_backend::is_remote(path)) || !self.start_drag_out(paths) {
@@ -372,6 +399,30 @@ impl App {
         }
 
         wake
+    }
+
+    /// 计算拖动第 `from` 个附加顶层目录到 (`x`, `y`) 时的重排插入位置：
+    /// 返回 `(extra 插入下标, 文件树插入横线的行槽位)`；鼠标在树外或位置未变化时返回 `None`。
+    fn folder_reorder_target(&self, from: usize, x: f32, y: f32) -> Option<(usize, usize)> {
+        let ws = self.editor.workspace.as_ref()?;
+        let extra = ws.extra_folders();
+        if extra.len() < 2 || (!self.layout.tree.contains(x, y) && !self.in_tree_overflow(x, y)) {
+            return None;
+        }
+        let rows = ws.rows();
+        let cursor_y = y - self.layout.tree.y + self.panels.tree.scroll;
+        let mut target = None;
+        let mut last_end = rows.len();
+        for (i, folder) in extra.iter().enumerate() {
+            let start = ws.row_of(folder)?;
+            let end = rows.get(start)?.end;
+            last_end = end;
+            if target.is_none() && cursor_y < (start + end) as f32 * 0.5 * TREE_ROW {
+                target = Some((i, start));
+            }
+        }
+        let (to, slot) = target.unwrap_or((extra.len(), last_end));
+        (to != from && to != from + 1).then_some((to, slot))
     }
 
     /// 返回在 (`x`, `y`) 处放下时的目标目录；鼠标在文件树之外时返回 `None`。
@@ -608,6 +659,70 @@ impl App {
 
         self.relayout();
         self.request_redraw();
+    }
+    /// 将从文件树拖到 Markdown 编辑区（源码或可编辑预览）的文件在落点处插入相对路径引用：
+    /// 图片生成 `![name](rel/path)`，其他文件生成 `[filename](rel/path)`，忽略目录。
+    fn drop_paths_on_markdown(&mut self, paths: &[PathBuf], x: f32, y: f32) -> bool {
+        let Some(doc) = self.editor.active() else {
+            return false;
+        };
+        if doc.preview_kind() != Some(winc_editor::PreviewKind::Markdown)
+            || doc.is_locked()
+            || doc.diff.is_some()
+            || doc.terminal
+            || doc.hex.is_some()
+        {
+            return false;
+        }
+        let live = self.markdown_live();
+        let drop_pos = if live {
+            if !self.preview.markdown.area.contains(x, y) {
+                return false;
+            }
+            let byte = crate::app::preview::markdown::laid::source_at(self, x, y);
+            let fallback = doc.selection.head;
+            byte.and_then(|b| {
+                doc.text()
+                    .rope()
+                    .map(|rope| rope.byte_to_char(b.min(rope.len_bytes())))
+            })
+            .unwrap_or(fallback)
+        } else if self.layout.editor.contains(x, y) {
+            self.pos_at(x, y).unwrap_or(doc.selection.head)
+        } else {
+            return false;
+        };
+        let doc_path = doc.path.clone();
+        let root = self.editor.root().map(Path::to_path_buf);
+        let ws = self.editor.workspace.as_ref();
+        let files: Vec<PathBuf> = paths
+            .iter()
+            .filter(|path| {
+                let is_dir = ws
+                    .and_then(|ws| ws.row_of(path).map(|i| ws.rows()[i].kind == EntryKind::Dir))
+                    .unwrap_or_else(|| winc_backend::fs::is_dir(path));
+                !is_dir
+            })
+            .cloned()
+            .collect();
+        if files.is_empty() {
+            return false;
+        }
+        let doc_dir = doc_path
+            .as_deref()
+            .and_then(Path::parent)
+            .or(root.as_deref());
+        let snippet = winc_editor::paste::markdown_links(doc_dir, root.as_deref(), &files);
+        if let Some(doc) = self.editor.active_mut() {
+            doc.collapse_selections();
+            doc.selection = winc_core::Selection::point(drop_pos);
+        }
+        self.set_focus(Focus::Editor);
+        self.insert_snippet(snippet);
+        if live {
+            self.start_live_editing();
+        }
+        true
     }
 }
 

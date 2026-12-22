@@ -1,9 +1,9 @@
 //! 从已安装扩展或本地文件预览 VS Code 配色，确认后保存到用户主题目录。
 
 use super::*;
-use crate::theme::{Themes, vscode};
 use std::io::{self, Write as _};
 use std::path::Path;
+use winc_theme::{Themes, vscode};
 
 #[derive(Debug)]
 pub(super) enum ReadResult {
@@ -78,7 +78,7 @@ impl App {
             ReadResult::Theme(Ok(theme)) => {
                 let existing = [theme.palette.dark, !theme.palette.dark]
                     .into_iter()
-                    .flat_map(|dark| self.themes.list(dark))
+                    .flat_map(|dark| self.appearance.themes.list(dark))
                     .find(|entry| entry.name() == theme.name && entry.path().is_some());
                 self.settings.replace_theme =
                     existing.and_then(|entry| entry.path()).map(Path::to_owned);
@@ -119,7 +119,7 @@ impl App {
         if replace && existing.is_none() {
             return;
         }
-        let path = match save(&dir, theme, existing, replace, &self.themes) {
+        let path = match save(&dir, theme, existing, replace, &self.appearance.themes) {
             Ok(path) => path,
             Err(error) => {
                 return self.notify(
@@ -130,7 +130,7 @@ impl App {
         };
         self.reload_user_themes(&dir);
         let id = path.file_stem().and_then(|s| s.to_str());
-        let index = id.and_then(|id| self.themes.index_of(dark, id));
+        let index = id.and_then(|id| self.appearance.themes.index_of(dark, id));
         if replace && let Some(id) = id {
             let other = if dark {
                 &mut self.config.light_theme

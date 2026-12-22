@@ -105,7 +105,7 @@ fn pushing_another_branch_pushes_that_branch() {
     use crate::app::git::commit::PushIntent;
     use crate::app::git::form::{Direction, FormKind, PushSource};
     use crate::app::input::context_menu::MenuCommand;
-    use crate::layout::DialogPart;
+    use winc_layout::DialogPart;
 
     let Some((mut app, root)) = git_app("git-push-other-branch", false) else {
         return;
@@ -159,7 +159,7 @@ fn pushing_another_branch_pushes_that_branch() {
     assert_eq!(form.branch, "feature");
     let target = (form.remote.as_str(), form.target.as_str());
     assert_eq!(target, ("origin", "feature"));
-    assert_eq!(form.subjects, ["feature tip"]);
+    assert_eq!(form.commits.as_ref().unwrap().subjects, ["feature tip"]);
     // 与推送当前分支相同，可以勾选「不再询问」。
     let options = app.dialog_layout().options;
     assert!(

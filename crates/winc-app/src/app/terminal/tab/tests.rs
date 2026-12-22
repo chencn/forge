@@ -95,27 +95,3 @@ fn pruning_keeps_the_selection_and_the_rows_near_the_view() {
     assert!(!tab.cache.contains_key(&119) && !tab.cache.contains_key(&151));
     assert!(tab.cache.contains_key(&499));
 }
-
-#[test]
-fn busy_treats_windows_shells_and_paths_as_idle() {
-    let mut tab = tab_with(&["hi"], &[]);
-    for shell in [
-        "cmd",
-        "cmd.exe",
-        "CMD.EXE",
-        r"C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe",
-        r"C:\Program Files\PowerShell\7\pwsh.exe",
-        "PowerShell_ISE.exe",
-    ] {
-        tab.process = shell.to_string();
-        assert_eq!(tab.busy(), None, "{shell} should count as an idle shell");
-    }
-    for process in [
-        "node.exe",
-        r"C:\Program Files\nodejs\node.exe",
-        "spring-boot",
-    ] {
-        tab.process = process.to_string();
-        assert_eq!(tab.busy(), Some(process), "{process} should count as busy");
-    }
-}

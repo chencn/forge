@@ -163,18 +163,6 @@ fn oversized_messages_are_dropped() {
     drop(listener);
 }
 
-// `--quit-for-update` 控制消息使用第 6 版协议，不携带任何打开目标。
-#[test]
-fn quit_for_update_round_trips_through_v6_encoding() {
-    let launch = Launch {
-        quit_for_update: true,
-        ..Launch::default()
-    };
-    let bytes = encode(&launch);
-    assert!(bytes.starts_with(HELLO_QUIT.as_bytes()));
-    assert_eq!(decode(&bytes), Some(launch));
-}
-
 /// 回归：消息不限长度时会全部读进内存；管道上的长度前缀超过上限时不读消息，也不交给界面线程。
 #[cfg(windows)]
 #[test]

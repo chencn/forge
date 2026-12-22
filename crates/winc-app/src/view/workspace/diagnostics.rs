@@ -5,8 +5,8 @@ use winc_lsp::Severity;
 
 use crate::app::App;
 use crate::app::lsp::DiagSummary;
-use crate::theme::Palette;
 use crate::view::{draw_curly_underline, ui_text_small};
+use winc_theme::Palette;
 
 /// 诊断计数徽标的内边距、最小宽度与高度（逻辑像素）。
 const DIAG_BADGE_PAD: f32 = 4.0;

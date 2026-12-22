@@ -3,7 +3,7 @@
 use winc_backend::fs;
 
 use super::*;
-use crate::keymap::Action;
+use winc_keymap::Action;
 
 const VERSION: &str = "1.0.0";
 

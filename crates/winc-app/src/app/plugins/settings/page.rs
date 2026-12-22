@@ -1,7 +1,7 @@
 //! 单个插件设置页的导航、焦点与命中区域。
 
 use super::*;
-use crate::layout::{PluginTab, plugin_header_menu_rect, plugin_row_menu_rect};
+use winc_layout::{PluginTab, plugin_header_menu_rect, plugin_row_menu_rect};
 
 impl App {
     /// 页面标签和市场的「打开」按钮使用相同的导航与选中项加载逻辑。
@@ -198,7 +198,7 @@ impl App {
     /// 返回当前正在查看详情或设置的插件序号（兼容独立插件页与分栏「已安装」右栏）。
     pub(in crate::app) fn active_plugin_detail_index(&self) -> Option<usize> {
         self.settings.listed.plugin_page.or_else(|| {
-            (self.settings.listed.plugin_tab == crate::layout::PluginTab::Installed)
+            (self.settings.listed.plugin_tab == winc_layout::PluginTab::Installed)
                 .then_some(self.settings.listed.selected_installed)
                 .filter(|&i| i < self.settings.listed.plugins)
         })

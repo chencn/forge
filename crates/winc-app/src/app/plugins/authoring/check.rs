@@ -22,7 +22,7 @@ use super::super::sources::plugin_folders;
 use super::super::syntax::CatalogSyntax;
 use super::super::{interface, locales};
 use super::{EXIT_FAILED, EXIT_OK, EXIT_UNREADABLE};
-use crate::theme::ThemeEntry;
+use winc_theme::ThemeEntry;
 
 /// 一个问题。
 #[derive(Debug, Clone, PartialEq, Eq)]

@@ -12,7 +12,7 @@ use super::contributions::Contributions;
 use super::hidden::{Clause, Hidden, Need};
 use super::*;
 use crate::app::input::context_menu::{MenuCommand, MenuEntry};
-use crate::keymap::Action;
+use winc_keymap::Action;
 
 mod bars;
 mod builtin_icons;
@@ -259,7 +259,7 @@ struct Entry {
     plugin: usize,
     target: Target,
     title: Option<String>,
-    builtin: Option<crate::icons::LineIcon>,
+    builtin: Option<crate::icons::Icon>,
     when: Conditions,
 }
 
@@ -760,7 +760,7 @@ impl App {
     }
 
     /// 返回第 `index` 个插件菜单项的内置图标。
-    pub(in crate::app) fn plugin_menu_icon(&self, index: usize) -> Option<crate::icons::LineIcon> {
+    pub(in crate::app) fn plugin_menu_icon(&self, index: usize) -> Option<crate::icons::Icon> {
         self.contributions()?.interface.menus.get(index)?.builtin
     }
 

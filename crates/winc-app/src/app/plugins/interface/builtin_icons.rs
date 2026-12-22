@@ -1,10 +1,10 @@
 //! 插件清单中 `winc:<name>` 内置图标对应的线条图标。
 
-use crate::icons::{Icon, LineIcon, OwnIcon};
+use crate::icons::Icon;
 
 /// 返回内置图标名称 `name` 对应的图标。
-pub(super) fn builtin_icon(name: &str) -> Option<LineIcon> {
-    let icon = match name {
+pub(super) fn builtin_icon(name: &str) -> Option<Icon> {
+    Some(match name {
         "run" => Icon::Play,
         "launch" => Icon::PlaySquare,
         "stop" => Icon::Stop,
@@ -13,12 +13,12 @@ pub(super) fn builtin_icon(name: &str) -> Option<LineIcon> {
         "refresh" => Icon::Refresh,
         "sync" => Icon::Sync,
         "debug" => Icon::Bug,
-        "test" => Icon::Success,
+        "test" => Icon::Flask,
         "check" => Icon::Check,
         "task" => Icon::SquareCheck,
-        "checklist" => return Some(LineIcon::Own(OwnIcon::Checklist)),
+        "checklist" => Icon::Checklist,
         "build" => Icon::Wrench,
-        "hammer" => return Some(LineIcon::Own(OwnIcon::Hammer)),
+        "hammer" => Icon::Hammer,
         "settings" => Icon::Settings,
         "configure" => Icon::Gear,
         "package" => Icon::Package,
@@ -54,7 +54,7 @@ pub(super) fn builtin_icon(name: &str) -> Option<LineIcon> {
         "globe" => Icon::Globe,
         "database" => Icon::Database,
         "git-branch" => Icon::GitBranch,
-        "git-commit" => Icon::Commit,
+        "git-commit" => Icon::GitCommit,
         "tag" => Icon::Tag,
         "link" => Icon::Link,
         "copy" => Icon::Copy,
@@ -71,6 +71,5 @@ pub(super) fn builtin_icon(name: &str) -> Option<LineIcon> {
         "generate" => Icon::Sparkle,
         "print" => Icon::Printer,
         _ => return None,
-    };
-    Some(LineIcon::Set(icon))
+    })
 }

@@ -39,6 +39,16 @@ pub(super) fn draw_tooltip(app: &mut App, frame: &mut Frame<'_>) {
             shown,
             TipCard::Signature,
         ));
+    } else if let Some((at, pixels)) = app.hover_image() {
+        app.lsp_note_pointer_card(None);
+        if let Some(pixels) = pixels
+            && let Some(anchor) = language_anchor(app, at)
+        {
+            let hit = draw_hover_image(app, frame, anchor, pixels);
+            app.hits.lsp_card = Some(hit.zone);
+            app.hits.lsp_tips.push(hit);
+        }
+        return;
     } else if let Hover::LspDiagnostic(index) = app.pointer.hover
         && rested
         && !app.command_popup_active()
@@ -79,7 +89,7 @@ pub(super) fn draw_tooltip(app: &mut App, frame: &mut Frame<'_>) {
         return;
     }
     let tip = workspace::panel::tooltip(app)
-        .or_else(|| workspace::search_dialog::tooltip(app))
+        .or_else(|| workspace::search_dialog::tooltip(app, frame))
         .or_else(|| git_tip(app))
         .or_else(|| button_tip(app))
         .or_else(|| link_tip(app))
@@ -196,7 +206,7 @@ fn tree_tip(app: &App) -> Option<(Rect, String)> {
 /// 鼠标不在这些按钮上时为 `None`。
 fn button_tip(app: &App) -> Option<(Rect, String)> {
     Some(match app.pointer.hover {
-        Hover::Search(crate::layout::SearchButton::Dock) => (
+        Hover::Search(winc_layout::SearchButton::Dock) => (
             app.layout.search_parts().dock,
             workspace::search_dialog::dock_name(app).to_owned(),
         ),
@@ -204,11 +214,11 @@ fn button_tip(app: &App) -> Option<(Rect, String)> {
         Hover::TreeTool(tool) => match app.hits.tree_tools.iter().find(|(_, t)| *t == tool) {
             Some(&(button, _)) => {
                 let action = match tool {
-                    crate::layout::TreeTool::NewFile => Some(Action::NewFileInCurrentFolder),
-                    crate::layout::TreeTool::CollapseAll => Some(Action::CollapseAllFolders),
+                    winc_layout::TreeTool::NewFile => Some(Action::NewFileInCurrentFolder),
+                    winc_layout::TreeTool::CollapseAll => Some(Action::CollapseAllFolders),
                     _ => None,
                 };
-                (button, crate::layout::with_key(tool.label(), action))
+                (button, winc_layout::with_key(tool.label(), action))
             }
             None => return None,
         },
@@ -218,7 +228,7 @@ fn button_tip(app: &App) -> Option<(Rect, String)> {
         ),
         Hover::SidebarButton => (
             app.layout.sidebar_button,
-            crate::layout::with_key(t!("cmd-toggle-sidebar"), Some(Action::ToggleSidebar)),
+            winc_layout::with_key(t!("cmd-toggle-sidebar"), Some(Action::ToggleSidebar)),
         ),
         Hover::GifToggle => (
             app.hits.gif_toggle,
@@ -229,7 +239,6 @@ fn button_tip(app: &App) -> Option<(Rect, String)> {
             }
             .to_owned(),
         ),
-        Hover::BarButton(id) => app.bar_button_tooltip(id)?,
         Hover::Commit(crate::app::CommitTarget::Generate) => (
             app.commit_parts().generate?,
             match app.git.commit.generating.running() {
@@ -241,7 +250,7 @@ fn button_tip(app: &App) -> Option<(Rect, String)> {
         Hover::HttpRun(line) => match app.hits.http_runs.iter().find(|(_, l)| *l == line) {
             Some(&(button, _)) => (
                 button,
-                crate::layout::with_key(
+                winc_layout::with_key(
                     match app.http_sending(line) {
                         true => t!("editor-http-cancel"),
                         false => t!("cmd-send-http-request"),
@@ -253,17 +262,14 @@ fn button_tip(app: &App) -> Option<(Rect, String)> {
         },
         Hover::Preview(mode) => {
             use winc_editor::PreviewMode::*;
-            let [source, split, preview] = crate::layout::preview_segments(app.layout.preview);
+            let [source, split, preview] = winc_layout::preview_segments(app.layout.preview);
             // 「预览」对应 ⇧⌘V（在源代码与预览之间切换）。
             match mode {
                 Source => (source, t!("preview-mode-source").to_owned()),
                 Split => (split, t!("preview-mode-split").to_owned()),
                 Preview => (
                     preview,
-                    crate::layout::with_key(
-                        t!("preview-mode-preview"),
-                        Some(Action::TogglePreview),
-                    ),
+                    winc_layout::with_key(t!("preview-mode-preview"), Some(Action::TogglePreview)),
                 ),
             }
         }
@@ -272,7 +278,7 @@ fn button_tip(app: &App) -> Option<(Rect, String)> {
             let &(rect, _) = app.hits.selection_tools.iter().find(|(_, t)| *t == tool)?;
             (
                 rect,
-                crate::layout::with_key(tool.label(), Some(tool.action())),
+                winc_layout::with_key(tool.label(), Some(tool.action())),
             )
         }
         // Markdown 预览拖动把手上下方的插入块按钮：提示在上方或下方插入块。
@@ -357,6 +363,33 @@ fn link_tip(app: &App) -> Option<(Rect, String)> {
 /// 返回鼠标所在的日志条目（头像、提交图的线段、截短的分支名、文件和提交说明）的提示；鼠标不在
 /// 这些位置上时为 `None`。
 fn log_tip(app: &App) -> Option<(Rect, String)> {
+    use crate::app::git::log::{LogPill, LogTarget};
+    if let Hover::Log(target @ LogTarget::Filter(pill)) = app.pointer.hover {
+        let rect = app.hits.log.iter().find(|(_, t)| *t == target)?.0;
+        let view = app.log_view()?;
+        let values: &[String] = match pill {
+            LogPill::Branch => &view.query.branches,
+            LogPill::Author => &view.query.authors,
+            LogPill::Path => &view.query.paths,
+            _ => &[],
+        };
+        let text = if (2..=5).contains(&values.len()) {
+            values
+                .iter()
+                .map(|s| pill.label(s))
+                .collect::<Vec<_>>()
+                .join("\n")
+        } else if pill == LogPill::Repo && (2..=5).contains(&view.repositories.len()) {
+            view.repositories
+                .iter()
+                .map(|r| app.log_repository_name(r))
+                .collect::<Vec<_>>()
+                .join("\n")
+        } else {
+            git::log::pill_value(app, view, pill)
+        };
+        return Some((rect, text));
+    }
     Some(match app.pointer.hover {
         // 日志列表中的作者头像：提示作者名和邮箱。
         Hover::Log(crate::app::git::log::LogTarget::Avatar(i)) => {
@@ -390,7 +423,7 @@ fn log_tip(app: &App) -> Option<(Rect, String)> {
                 .log
                 .refs_popover
                 .as_ref()
-                .is_some_and(|p| p.oid == commit.oid)
+                .is_some_and(|p| p.key.matches(commit))
             {
                 return None;
             }
@@ -480,7 +513,7 @@ fn log_tip(app: &App) -> Option<(Rect, String)> {
             (hit.0, fold_all_tip(&app.log_file_layout()))
         }
         // 日志列表中延伸到右端仍放不下的提交说明：提示整句。
-        Hover::Log(crate::app::git::log::LogTarget::Row(i)) if app.git.log.clipped == Some(i) => {
+        Hover::Log(crate::app::git::log::LogTarget::Row(i)) => {
             let hit = app
                 .hits
                 .log
@@ -488,7 +521,14 @@ fn log_tip(app: &App) -> Option<(Rect, String)> {
                 .find(|(_, t)| *t == crate::app::git::log::LogTarget::Row(i));
             let commit = app.log_view().and_then(|v| v.commits.get(i));
             match (hit, commit) {
-                (Some(&(rect, _)), Some(c)) => (rect, c.subject.clone()),
+                (Some(&(rect, _)), Some(c)) => {
+                    let label = match &c.repository {
+                        Some(root) => format!("{}\n{}", c.subject, root.display()),
+                        None if app.git.log.clipped == Some(i) => c.subject.clone(),
+                        None => return None,
+                    };
+                    (rect, label)
+                }
                 _ => return None,
             }
         }
@@ -510,12 +550,7 @@ fn git_tip(app: &App) -> Option<(Rect, String)> {
     match app.pointer.hover {
         Hover::GitPanel(hit) => {
             let rect = match hit {
-                PanelHit::ToPanel => app
-                    .hits
-                    .git_panel
-                    .iter()
-                    .find(|(_, h)| *h == hit)
-                    .map_or(app.layout.terminal_return, |(rect, _)| *rect),
+                PanelHit::ToPanel => app.layout.terminal_return,
                 _ => app.hits.git_panel.iter().find(|(_, h)| *h == hit)?.0,
             };
             let label = match hit {
@@ -524,7 +559,7 @@ fn git_tip(app: &App) -> Option<(Rect, String)> {
                 PanelHit::Maximize if app.git.panel.full => t!("terminal-restore-panel").to_owned(),
                 PanelHit::Maximize => t!("terminal-maximize-panel").to_owned(),
                 PanelHit::Hide => {
-                    crate::layout::with_key(t!("git-panel-hide"), Some(Action::GitShowLog))
+                    winc_layout::with_key(t!("git-panel-hide"), Some(Action::GitShowLog))
                 }
                 _ => return None,
             };
@@ -532,7 +567,7 @@ fn git_tip(app: &App) -> Option<(Rect, String)> {
         }
         Hover::Commit(target @ CommitTarget::History(HistoryTarget::Log)) => {
             let tip = t!("menu-log-show-in-log");
-            let label = crate::layout::with_key(tip, Some(Action::GitShowLog));
+            let label = winc_layout::with_key(tip, Some(Action::GitShowLog));
             Some((commit_hit(target)?, label))
         }
         Hover::Log(
@@ -578,7 +613,7 @@ fn git_tip(app: &App) -> Option<(Rect, String)> {
                 LogTarget::Refresh => Some(Action::GitRefreshLog),
                 _ => None,
             };
-            Some((rect, crate::layout::with_key(label, action)))
+            Some((rect, winc_layout::with_key(label, action)))
         }
         _ => None,
     }
@@ -622,7 +657,7 @@ fn draw_tip_card(
     let p = &*app.palette;
     // 提示分「名称   快捷键」两栏，快捷键以淡色显示在右侧，两栏间距至少 16 逻辑像素。含 `\n` 时
     // 第一段为正文，其余各段为淡色说明（如标签的文件名和所在目录）。
-    let (name, key) = match label.split_once(crate::layout::TIP_KEY) {
+    let (name, key) = match label.split_once(winc_layout::TIP_KEY) {
         Some((name, key)) => (name, Some(key)),
         None => (label, None),
     };
@@ -948,7 +983,40 @@ pub(in crate::view) fn draw_tip_selection(
     }
 }
 
-/// 悬停说明和诊断卡片是否优先放在所在行的上方（`editor.hoverAbove`，默认为否）。
+/// 在所指行旁绘制图片，窗口较小时按比例缩小。
+fn draw_hover_image(
+    app: &App,
+    frame: &mut Frame<'_>,
+    anchor: Rect,
+    pixels: &winc_preview::image::Pixels,
+) -> TipHit {
+    let (w, h) = (pixels.width as f32, pixels.height as f32);
+    let pad = super::popover::FOOTER_PAD;
+    let width = (app.layout.window.w - 8.0 - 2.0 * pad).clamp(1.0, 320.0);
+    let height = (app.layout.text.h / 2.0 - 2.0 * pad).clamp(1.0, 240.0);
+    let ratio = (width / w).min(height / h).min(1.0 / frame.scale());
+    let size = (w * ratio + 2.0 * pad, h * ratio + 2.0 * pad);
+    let rect = language_rect(app, anchor, hover_above(app), size);
+    let view = Rect::new(rect.x + pad, rect.y + pad, w * ratio, h * ratio);
+    draw_card(
+        frame,
+        &app.palette,
+        rect,
+        RADIUS_POPUP,
+        app.palette.popup_bg,
+    );
+    frame.pixels_scaled(view, pixels.width, pixels.height, &pixels.rgba, rect);
+    TipHit {
+        card: TipCard::Hover,
+        stamp: 0,
+        zone: Rect::new(rect.x, rect.y - EDGE, rect.w, rect.h + 2.0 * EDGE),
+        view,
+        content: view.h,
+        sections: [None, None],
+    }
+}
+
+/// 悬停卡片是否优先放在所在行的上方（`editor.hoverAbove`，默认为否）。
 pub(in crate::view) fn hover_above(app: &App) -> bool {
     app.config.hover_above == Some(true)
 }
@@ -1175,7 +1243,7 @@ fn layout_language_tip(
         let wrap = if code && signature && rows.is_empty() {
             vec![line.text.as_str()]
         } else {
-            crate::layout::wrap_text(&line.text, room, |text| frame.measure(font, text))
+            winc_layout::wrap_text(&line.text, room, |text| frame.measure(font, text))
         };
         for text in wrap {
             width = width.max(frame.measure(font, text));
@@ -1220,7 +1288,7 @@ pub(super) fn tip_lines(
     let mut lines = Vec::new();
     for (i, part) in name.split('\n').enumerate() {
         let width = (room - if i == 0 { key_w } else { 0.0 }).max(1.0);
-        let wrapped = crate::layout::wrap_text(part, width, &mut measure);
+        let wrapped = winc_layout::wrap_text(part, width, &mut measure);
         lines.extend(wrapped.into_iter().map(|line| (line, i == 0)));
     }
     lines

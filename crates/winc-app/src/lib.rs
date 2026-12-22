@@ -768,11 +768,24 @@ pub(crate) fn standalone_at_launch<'a>(
 /// 启动时打开它而不是单独打开文件，与已在运行时把文件交给开着所在目录的窗口一致。
 pub(crate) fn launch_home(state: &State, args: &cli::Args) -> Option<PathBuf> {
     use app::workspace::project::{is_project, project_folders};
+    if args.one_off() || args.add {
+        return None;
+    }
+    if let [target] = args.targets.as_slice()
+        && !winc_backend::is_remote(&target.path)
+        && winc_backend::fs::is_dir(&target.path)
+    {
+        if !args.diffs.is_empty() || !args.merges.is_empty() {
+            return None;
+        }
+        let folder = winc_editor::given_path(&target.path);
+        return state.session_for(&folder).map(|_| folder);
+    }
     let file = |path: &Path| {
         !winc_backend::is_remote(path) && !winc_backend::fs::is_dir(path) && !is_project(path)
     };
     let first = args.targets.first()?;
-    if args.one_off() || args.add || !args.targets.iter().all(|t| file(&t.path)) {
+    if !args.targets.iter().all(|t| file(&t.path)) {
         return None;
     }
     let real = winc::real_path(&first.path);

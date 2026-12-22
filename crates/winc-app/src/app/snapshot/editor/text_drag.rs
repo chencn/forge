@@ -2,7 +2,7 @@
 //! 选区之内不改动，以及关闭设置后按拖选处理。
 
 use super::*;
-use crate::keymap::Action;
+use winc_keymap::Action;
 
 const SAMPLE: &str = "let alpha = 1;\nlet beta = 2;\n";
 
@@ -39,14 +39,6 @@ fn before(app: &App, line: usize, col: usize) -> (f32, f32) {
         .metrics
         .text_x(app.layout.text.x + TEXT_PAD - doc.scroll_x);
     (axis.x(x), over(app, line, col).1)
-}
-
-fn text(app: &App) -> String {
-    app.editor
-        .active()
-        .unwrap()
-        .text_range(0, usize::MAX)
-        .unwrap()
 }
 
 fn selected(app: &App) -> (usize, usize) {

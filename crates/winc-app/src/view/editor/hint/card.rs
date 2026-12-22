@@ -8,8 +8,6 @@ use crate::app::hits::DiagnosticCardHit;
 use crate::app::lsp::card::{DiagnosticCard, EntryKey, EntryLayout, EntryLine};
 use crate::app::lsp::hover::{HoverLine, TipLayout};
 use crate::app::lsp::tip::{TipCard, TipHit, TipSection, TipSource};
-use crate::keymap::Action;
-use crate::theme::{BUTTON_GAP, BUTTON_SMALL};
 use crate::view::popover::{
     EDGE, FOOTER_PAD, LINE_CENTER, PAD_X, RULE_GAP, pad_y, rule_y, text_box,
 };
@@ -18,6 +16,8 @@ use crate::view::tooltip::{
     TIP_LINE, draw_tip_rows, draw_tip_selection, hover_above, language_anchor, language_rect,
     tip_font, tip_layout, tip_span,
 };
+use winc_keymap::Action;
+use winc_theme::{BUTTON_GAP, BUTTON_SMALL};
 
 /// 来源与编号一行的高度（逻辑像素，18）：小号字，与悬停说明的行高 [`TIP_LINE`] 相同。
 const DETAIL_LINE: f32 = TIP_LINE;
@@ -87,7 +87,7 @@ pub(super) fn draw_diagnostic_card(
     }
     let label = t!("lsp-quick-fix");
     let key = fix
-        .then(|| crate::keymap::shortcut(Action::LspCodeActions))
+        .then(|| winc_keymap::shortcut(Action::LspCodeActions))
         .flatten();
     if fix {
         // 快捷键与名称之间至少相隔 16 逻辑像素，与悬停提示的两栏相同。

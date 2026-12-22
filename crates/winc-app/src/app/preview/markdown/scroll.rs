@@ -1,8 +1,8 @@
 //! Markdown 预览的滚动：滚轮、目录与锚点的跳转、表格的横向滚动，以及与源代码一侧的同步。
 
 use super::*;
-use crate::layout::drawn_scroll_line;
 use winc_editor::Document;
+use winc_layout::drawn_scroll_line;
 
 /// 标题列表中列出的范围：标题超过可显示的行数时只列出连续的一段，可按行滚动。
 #[derive(Debug, Clone, Copy, Default)]
@@ -166,9 +166,9 @@ impl App {
             return;
         };
         let track = list.track;
-        if let Some(thumb) = crate::layout::scrollbar_thumb(track, 0.0, content) {
+        if let Some(thumb) = winc_layout::scrollbar_thumb(track, 0.0, content) {
             let max = content - track.h;
-            let to = crate::layout::scroll_for_thumb(track.y, track.h, thumb.h, y, grab, max);
+            let to = winc_layout::scroll_for_thumb(track.y, track.h, thumb.h, y, grab, max);
             let first = (to / list.row).round() as isize;
             list.shift += first - list.first as isize;
             self.request_redraw();
@@ -215,11 +215,11 @@ impl App {
             return;
         };
         let scroll = self.markdown_table_scroll(bar.key);
-        let Some(thumb) = crate::layout::hscrollbar_thumb(bar.track, scroll, bar.content) else {
+        let Some(thumb) = winc_layout::hscrollbar_thumb(bar.track, scroll, bar.content) else {
             return;
         };
         let max = bar.content - bar.track.w;
-        let to = crate::layout::scroll_for_thumb(bar.track.x, bar.track.w, thumb.w, x, grab, max);
+        let to = winc_layout::scroll_for_thumb(bar.track.x, bar.track.w, thumb.w, x, grab, max);
         if let Some(laid) = self.preview.markdown.layout.as_mut() {
             laid.hscroll.insert(bar.key, to.clamp(0.0, max));
         }

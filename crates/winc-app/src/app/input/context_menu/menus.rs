@@ -193,7 +193,7 @@ pub fn shortcut_menu(has_keys: bool, customized: bool) -> Vec<MenuEntry> {
 /// 返回「键位方案」菜单的菜单项：各方案，从本机找到的 `sources` 处编辑器导入，以及恢复全部
 /// 默认（`customized` 表示改过快捷键，否则不可选）。
 pub fn keymap_menu(sources: usize, customized: bool) -> Vec<MenuEntry> {
-    let mut entries: Vec<MenuEntry> = (crate::keymap::Preset::ALL.into_iter())
+    let mut entries: Vec<MenuEntry> = (winc_keymap::Preset::ALL.into_iter())
         .map(|preset| MenuEntry::Item(MenuCommand::KeymapPreset(preset), true))
         .collect();
     entries.push(MenuEntry::Separator);
@@ -206,20 +206,28 @@ pub fn keymap_menu(sources: usize, customized: bool) -> Vec<MenuEntry> {
     entries
 }
 
-/// 返回状态栏语言菜单的菜单项：有文件名（`named`）时第一项是按文件名识别，然后是纯文本和
-/// 最近选择的语言 `recent`（语言的标识，最近的在前），其余语言按名字排序，不重复列出。
+/// 返回状态栏语言菜单的菜单项：`searchable` 为真时第一项是「搜索语言…」（打开可输入过滤的语言
+/// 选择面板），有文件名（`named`）时列出按文件名识别，然后是纯文本和最近选择的语言 `recent`
+/// （语言的标识，最近的在前），其余语言按名字排序，不重复列出。
 pub fn document_language_menu(
     all: &[&winc_syntax::Language],
     named: bool,
     recent: &[String],
+    searchable: bool,
 ) -> Vec<MenuEntry> {
     use MenuEntry::{Item, Separator};
 
     let mut languages: Vec<_> = all.iter().enumerate().collect();
     languages.sort_by_key(|(_, l)| l.name.to_lowercase());
     let mut menu = Vec::new();
+    if searchable {
+        menu.push(Item(MenuCommand::SearchLanguage, true));
+    }
     if named {
-        menu.extend([Item(MenuCommand::DetectLanguage, true), Separator]);
+        menu.push(Item(MenuCommand::DetectLanguage, true));
+    }
+    if !menu.is_empty() {
+        menu.push(Separator);
     }
     menu.push(Item(MenuCommand::UsePlainText, true));
     let leading = menu.len();
@@ -409,6 +417,7 @@ pub(super) fn tab_menu(
     targets: &[usize],
     file: TabFileActions,
     movable: bool,
+    other_window: bool,
     pinned: bool,
 ) -> Vec<MenuEntry> {
     use MenuCommand::*;
@@ -439,6 +448,7 @@ pub(super) fn tab_menu(
         Item(MoveToSplitRight, docs.len() > 1),
         Item(MoveToSplitDown, docs.len() > 1),
         Item(MoveToNewWindow, movable),
+        Item(MoveToOtherWindow, movable && other_window),
         Separator,
         Item(CopyPath, file.copy),
         Item(CopyRelativePath, file.relative),
@@ -629,6 +639,7 @@ pub fn log_file_menu(
     in_workspace: bool,
     reveal: bool,
     compare_local: bool,
+    restorable: bool,
 ) -> Vec<MenuEntry> {
     use MenuCommand::*;
     use MenuEntry::{Item, Separator};
@@ -637,6 +648,7 @@ pub fn log_file_menu(
     if compare_local {
         items.push(Item(LogCompareWithLocal, exists));
     }
+    items.push(Item(LogRestoreFile, restorable));
     items.extend([
         Item(GitOpenFile, exists),
         Item(FileHistory, true),
@@ -823,13 +835,19 @@ pub fn editor_menu(
     use MenuCommand::*;
     use MenuEntry::{Item, Separator};
 
-    let capacity =
-        16 + usize::from(selected) + usize::from(markdown) + navigation.size_hint().1.unwrap_or(0);
+    let capacity = 16
+        + 2 * usize::from(selected)
+        + usize::from(markdown)
+        + navigation.size_hint().1.unwrap_or(0);
     let mut menu = Vec::with_capacity(capacity);
     menu.push(Item(GoToDefinition, true));
+    menu.push(Item(GoToDefinitionBeside, true));
     menu.extend(navigation.map(|kind| Item(LspNavigate(kind), true)));
+    menu.push(Item(FindReferences, true));
+    if selected {
+        menu.push(Item(FindInFiles, true));
+    }
     menu.extend([
-        Item(FindReferences, true),
         Separator,
         Item(AddBookmark, !bookmarked),
         Item(RemoveBookmark, bookmarked),
@@ -1053,7 +1071,7 @@ pub(in crate::app) fn menu_below(button: Rect) -> (f32, f32) {
 }
 
 /// 「导入主题」菜单：先是选择文件，再按扩展分组列出找到的可导入主题。
-pub(super) fn import_theme_menu(sources: &[crate::theme::vscode::Source]) -> Vec<MenuEntry> {
+pub(super) fn import_theme_menu(sources: &[winc_theme::vscode::Source]) -> Vec<MenuEntry> {
     let mut entries = vec![MenuEntry::Item(MenuCommand::ImportThemeFile, true)];
     let mut offset = 0;
     for group in sources.chunk_by(|a, b| a.extension == b.extension) {

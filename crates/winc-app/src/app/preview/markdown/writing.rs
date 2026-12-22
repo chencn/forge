@@ -9,6 +9,44 @@ use winc_preview::markdown::paragraph::{self, Kind};
 use super::*;
 use crate::app::preview::{PARAGRAPH_LOOK, line_text};
 
+/// 从上一行开始按需读取，回看的行数由列表命令限制。
+pub(super) fn lines_above(
+    rope: &ropey::Rope,
+    line: usize,
+) -> impl Iterator<Item = std::borrow::Cow<'_, str>> {
+    (0..line)
+        .rev()
+        .map(|l| winc_core::text::line_slice(rope, l).into())
+}
+
+impl MarkdownPreview {
+    /// 仅复用未修改的前缀。向上移动或修改了前缀时，从文档开头重新检查。
+    pub(super) fn inside_fence(
+        &self,
+        doc: &winc_editor::Document,
+        rope: &ropey::Rope,
+        line: usize,
+    ) -> bool {
+        let start = match self.outside_fence.get() {
+            Some((id, revision, at))
+                if doc.id == id && at <= line && at <= doc.unchanged_lines_since(revision) =>
+            {
+                at
+            }
+            _ => 0,
+        };
+        let lines = rope
+            .lines_at(start)
+            .take(line - start)
+            .map(std::borrow::Cow::<str>::from);
+        if markdown::enter::inside_fence(lines) {
+            return true;
+        }
+        self.outside_fence.set(Some((doc.id, doc.revision, line)));
+        false
+    }
+}
+
 impl App {
     /// 当前标签是否在编辑 Markdown：可以修改的 Markdown 文件，显示着源代码，或者是可编辑的预览。
     pub(crate) fn markdown_writing(&self) -> bool {
@@ -28,8 +66,12 @@ impl App {
     /// 编辑区是否使用写作命令的快捷键：可编辑的预览中总是使用，Markdown 文件的源代码在
     /// `markdown.shortcuts` 开着时使用。
     pub(crate) fn markdown_keys(&self) -> bool {
-        self.markdown_live()
-            || (self.config.markdown_shortcuts != Some(false) && self.markdown_writing())
+        self.markdown_live() || self.source_markdown_keys()
+    }
+
+    /// 是否在 Markdown 源代码中启用写作快捷键。
+    pub(super) fn source_markdown_keys(&self) -> bool {
+        self.config.markdown_shortcuts != Some(false) && self.writes_source(PreviewKind::Markdown)
     }
 
     /// 可编辑的预览中光标在代码块、公式、表格等按原文显示的块里，写作命令不改动它。
@@ -241,7 +283,7 @@ impl App {
             return;
         };
         let start = rope.line_to_char(first);
-        let end = start_of_break(rope, last);
+        let end = rope.line_end(last);
         let crlf = doc.line_ending == winc_core::LineEnding::CrLf;
         let at = |byte: usize| start + chars_in(text, byte, crlf);
         let select = (at(select.start), at(select.end));
@@ -335,12 +377,7 @@ impl App {
         if line >= rope.len_lines() || !doc.extra_selections().is_empty() {
             return;
         }
-        let above: Vec<String> = (line.saturating_sub(PARAGRAPH_LOOK)..line)
-            .rev()
-            .map(|l| line_text(rope, l))
-            .collect();
-        let anchors =
-            enter::renumber_from(&line_text(rope, line), above.iter().map(String::as_str));
+        let anchors = enter::renumber_from(&line_text(rope, line), lines_above(rope, line));
         let mut numbers = Vec::new();
         for up in anchors {
             let at = line - up;
@@ -349,11 +386,7 @@ impl App {
                 numbers.push((at + 1 + i, range, number));
             }
         }
-        if numbers.is_empty() {
-            return;
-        }
-        let top: Vec<String> = (0..line).map(|l| line_text(rope, l)).collect();
-        if enter::inside_fence(top.iter().map(String::as_str)) {
+        if numbers.is_empty() || self.preview.markdown.inside_fence(doc, rope, line) {
             return;
         }
         // 从后往前修改，前面的位置不受影响；选区随其前方序号的长度变化而移动。
@@ -362,10 +395,11 @@ impl App {
         let before = doc.selection;
         let mut moved = [before.anchor, before.head];
         let changes: Vec<winc_core::Change> = (numbers.into_iter())
-            .map(|(l, range, number)| {
-                let start = rope.byte_to_char(rope.line_to_byte(l) + range.start);
-                let removed = rope.slice(start..start + range.len()).to_string();
-                let inserted = number.to_string();
+            .map(|(l, range, inserted)| {
+                let line_byte = rope.line_to_byte(l);
+                let start = rope.byte_to_char(line_byte + range.start);
+                let end = rope.byte_to_char(line_byte + range.end);
+                let removed = rope.slice(start..end).to_string();
                 for pos in &mut moved {
                     if *pos >= start + removed.len() {
                         *pos = *pos + inserted.len() - removed.len();
@@ -389,14 +423,8 @@ impl App {
     }
 }
 
-/// 第 `line` 行换行符之前的位置（字符）。
-fn start_of_break(rope: &ropey::Rope, line: usize) -> usize {
-    let start = rope.line_to_char(line);
-    start + line_text(rope, line).chars().count()
-}
-
 /// `text` 前 `byte` 个字节在文档里占的字符数：文档用 CRLF 时每个换行多一个字符。
-fn chars_in(text: &str, byte: usize, crlf: bool) -> usize {
+pub(super) fn chars_in(text: &str, byte: usize, crlf: bool) -> usize {
     let head = &text[..byte];
     head.chars().count() + if crlf { head.matches('\n').count() } else { 0 }
 }

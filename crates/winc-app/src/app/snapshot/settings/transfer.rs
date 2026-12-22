@@ -2,7 +2,7 @@
 
 use super::*;
 use crate::app::workspace::files::Pick;
-use crate::keymap::Action;
+use winc_keymap::Action;
 
 /// 返回用 `dir` 下的 `config.json` 作为配置文件的窗口。
 fn app_with_config(dir: &Path) -> App {
@@ -18,7 +18,7 @@ fn imported_settings_replace_the_current_ones() {
     let mut app = app_with_config(&dir);
     app.settings_toggle(Setting::WordWrap);
     let old = std::fs::read_to_string(dir.join("config.json")).unwrap();
-    let paste = crate::keymap::shortcut(Action::Paste);
+    let paste = winc_keymap::shortcut(Action::Paste);
     let from = dir.join("settings.json");
     let text = r#"{
   // 换一台设备上的设置
@@ -32,7 +32,7 @@ fn imported_settings_replace_the_current_ones() {
     assert_eq!(app.config.editor_size, Some(18.0));
     assert_eq!(app.config.word_wrap, None);
     assert_eq!(app.fonts.code, 18.0);
-    assert_ne!(crate::keymap::shortcut(Action::Paste), paste);
+    assert_ne!(winc_keymap::shortcut(Action::Paste), paste);
     assert_eq!(
         std::fs::read_to_string(dir.join("config.json")).unwrap(),
         text

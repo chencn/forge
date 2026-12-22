@@ -5,7 +5,7 @@ use winit::keyboard::{Key, NamedKey};
 use super::*;
 
 use crate::app::editor::find::FindBar;
-use crate::theme::BAR_HEIGHT;
+use winc_theme::BAR_HEIGHT;
 
 /// 查找、替换输入框最多显示的行数（取自调参），更多的行在框内滚动。
 const FIELD_MAX_LINES: usize = 5;

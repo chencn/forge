@@ -58,7 +58,7 @@ impl App {
         }
         let area = md.area;
         let card_top = drag.card_top(area, self.mouse().1);
-        let visual_top = card_top - (area.y + laid.pad - crate::layout::drawn_scroll(md.scroll()));
+        let visual_top = card_top - (area.y + laid.pad - winc_layout::drawn_scroll(md.scroll()));
         let (moved, items) = self.dropped_text(drag, visual_top)?;
         let release = match (drag.element, drag.target) {
             (Element::Block(block), Boundary::Block(target)) => {

@@ -20,7 +20,6 @@ use overflow::{actions_lag, draw_text, file_text, moved_back, sync_name, text_wi
 pub(in crate::view) use overflow::{
     draw_result_overflow, draw_result_overflow_closing, result_overflow,
 };
-use terminal_tips::aux_panel_label;
 
 /// 视图切换里的图标比原大小略小（约占 13 逻辑像素，放在 22 逻辑像素的一段里四周留出 4.5）。
 const VIEW_ICON: f32 = 0.93;
@@ -947,13 +946,13 @@ pub(in crate::view) fn tooltip(app: &App) -> Option<(Rect, String)> {
         Hover::Status(item @ crate::app::StatusItem::Terminal) => {
             let rect = app.hits.status.iter().find(|(_, i)| *i == item)?.0;
             let dock = crate::app::terminal::Dock::Primary;
-            let label = aux_panel_label(app, dock, app.terminal.primary.open);
+            let label = app.aux_panel_label(dock, app.terminal.primary.open);
             Some((rect, with_key(label, Some(Action::ToggleTerminalPanel))))
         }
         Hover::Status(item @ crate::app::StatusItem::OtherTerminal) => {
             let rect = app.hits.status.iter().find(|(_, i)| *i == item)?.0;
             let dock = crate::app::terminal::Dock::Other;
-            let label = aux_panel_label(app, dock, app.terminal.other.open);
+            let label = app.aux_panel_label(dock, app.terminal.other.open);
             let action = Some(Action::ToggleOtherTerminalPanel);
             Some((rect, with_key(label, action)))
         }

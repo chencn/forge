@@ -15,7 +15,7 @@ use super::interface::{OwnedPluginTarget, PluginTarget};
 use super::*;
 use crate::app::input::context_menu::{MenuTarget, menu_below};
 use crate::app::workspace::files::{Pick, PickField};
-use crate::layout::{PluginInputExtras, PluginInputLayout, PluginInputPart};
+use winc_layout::{PluginInputExtras, PluginInputLayout, PluginInputPart};
 
 mod field;
 mod keys;
@@ -969,7 +969,7 @@ impl App {
                     .bar
                     .contains(x, y)
             } else {
-                self.dialog_part_at(x, y) == Some(crate::layout::DialogPart::Branch)
+                self.dialog_part_at(x, y) == Some(winc_layout::DialogPart::Branch)
             };
             return Some(if in_field {
                 CursorIcon::Text

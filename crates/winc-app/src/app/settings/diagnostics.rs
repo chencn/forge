@@ -37,8 +37,8 @@ impl Snapshot {
                 if let Some(config) = &config
                     && !config.shortcuts.is_empty()
                 {
-                    let (_, errors) = keymap::Custom::from_config(&config.shortcuts);
-                    keymap::locate_shortcuts(&path, &text, &mut problems, errors);
+                    let (_, errors) = winc_keymap::Custom::from_config(&config.shortcuts);
+                    winc_keymap::locate_shortcuts(&path, &text, &mut problems, errors);
                 }
                 (config, problems)
             }

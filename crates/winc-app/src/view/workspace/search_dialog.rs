@@ -9,7 +9,7 @@ use crate::app::hits::SearchPreview;
 use crate::app::workspace::search_dialog::{
     CLOSE_MARK, DialogPart, DialogParts, DockParts, PREVIEW_PAD, SIDE,
 };
-use crate::app::{Focus, Hover, PICKER_ICON_X, PICKER_TEXT_X};
+use crate::app::{Focus, Hover, PICKER_ICON_X, PICKER_ROW, PICKER_TEXT_X};
 use crate::view::editor::places::{
     PlacesView, draw_code_from, draw_rows, draw_title, places_count,
 };
@@ -25,13 +25,34 @@ pub(in crate::view) fn draw(app: &mut App, frame: &mut Frame<'_>) {
     draw_moving_card(app, frame, Card::Search, card, draw_dialog);
 }
 
+/// 绘制帧内计算对话框各部件位置（经 `frame.measure` 测量范围分段文案）。
+fn dialog_parts(app: &App, frame: &mut Frame<'_>) -> DialogParts {
+    let scope_font = Font::ui(app.fonts.ui_small);
+    app.search_dialog_parts_with(|label| frame.measure(scope_font, label))
+}
+
+/// 绘制搜索结果列表的竖向滚动条。
+fn draw_results_scrollbar(app: &mut App, frame: &mut Frame<'_>, list: Rect) {
+    let scroll = app.search_dialog.scroll;
+    let content = app.search_dialog.hits.len() as f32 * PICKER_ROW;
+    draw_scrollbar(
+        app,
+        frame,
+        ScrollArea::SearchResults,
+        0,
+        list,
+        scroll,
+        content,
+    );
+}
+
 /// 绘制打开中的对话框。
 ///
 /// 样式与其他对话框相同：标题行右端是范围、「在底部显示」和关闭按钮，输入框、分段控件和按钮
 /// 沿用侧栏搜索、设置和表单对话框的样式，结果列表与跳转到定义的列表相同。
 fn draw_dialog(app: &mut App, frame: &mut Frame<'_>) {
     let context = app.search_dialog_context();
-    let parts = app.search_dialog_parts();
+    let parts = dialog_parts(app, frame);
     let p = &*app.palette;
     let card = parts.card;
     draw_card(frame, p, card, RADIUS_CARD, p.editor_bg);
@@ -41,12 +62,21 @@ fn draw_dialog(app: &mut App, frame: &mut Frame<'_>) {
     // 标题行：标题、结果统计，右端是范围、「在底部显示」和关闭按钮；标题与输入框的边框左对齐。
     let header = parts.bar;
     let x = card.x + SIDE;
-    let end = ui_text(frame, app, x, header, t!("cmd-find-in-files"), p.text, card);
+    let title_room = (parts.track.x - 12.0 - x).max(0.0);
+    let title = ellipsize(frame, t!("cmd-find-in-files"), app.fonts.ui, title_room);
+    let end = ui_text(frame, app, x, header, &title, p.text, card);
     let (count, count_color) = summary(app);
     let room = (parts.track.x - 12.0 - end - 10.0).max(0.0);
     let count = ellipsize(frame, &count, app.fonts.ui_small, room);
     ui_text_small(frame, app, end + 10.0, header, &count, count_color, card);
     draw_scopes(app, frame, &parts);
+    draw_export_buttons(
+        app,
+        frame,
+        (parts.copy_all, parts.open_in_editor),
+        Hover::SearchDialog,
+        card,
+    );
     let dock = parts.dock;
     draw_button(frame, p, dock, card, hovered(app, DialogPart::Dock), false);
     icons::panel(
@@ -191,10 +221,7 @@ fn draw_dialog(app: &mut App, frame: &mut Frame<'_>) {
             })
         })
     };
-    if let Some((list, scroll, content)) = app.search_results_extent() {
-        let area = ScrollArea::SearchResults;
-        draw_scrollbar(app, frame, area, 0, list, scroll, content);
-    }
+    draw_results_scrollbar(app, frame, parts.list.list);
     if let Some(preview) = preview {
         frame.within(parts.preview, |frame| draw_preview_bar(app, frame, preview));
     }
@@ -207,11 +234,7 @@ fn draw_scopes(app: &App, frame: &mut Frame<'_>, parts: &DialogParts) {
     let selected = d.scope.index();
     let slot = Some(parts.scopes[selected]);
     controls::segment_track(frame, p, parts.track, p.editor_bg, slot, card);
-    let labels = [
-        t!("workspace-search-scope-project"),
-        t!("workspace-search-scope-directory"),
-        t!("workspace-search-scope-file"),
-    ];
+    let labels = crate::app::workspace::search_dialog::search_scope_labels();
     for (i, (rect, label)) in parts.scopes.iter().zip(labels).enumerate() {
         let enabled = match i {
             0 => app.editor.workspace.is_some(),
@@ -227,9 +250,10 @@ fn draw_scopes(app: &App, frame: &mut Frame<'_>, parts: &DialogParts) {
             (true, true) => p.text,
             (true, false) => p.text_muted,
         };
-        let w = frame.measure(Font::ui(app.fonts.ui_small), label);
+        let text = ellipsize(frame, label, app.fonts.ui_small, (rect.w - 4.0).max(0.0));
+        let w = frame.measure(Font::ui(app.fonts.ui_small), &text);
         let at = (rect.x + (rect.w - w) / 2.0).round();
-        ui_text_small(frame, app, at, *rect, label, color, card);
+        ui_text_small(frame, app, at, *rect, &text, color, *rect);
     }
 }
 
@@ -244,7 +268,7 @@ pub(in crate::view) fn dock_name(app: &App) -> &'static str {
 
 /// 「在辅助栏中显示」按钮的提示：名称和快捷键 `⌘↩`（Windows、Linux 上为 `Ctrl+↩`）。
 fn dock_tip(app: &App) -> String {
-    use crate::keymap::{KeyCode, Mods, Os, Stroke};
+    use winc_keymap::{KeyCode, Mods, Os, Stroke};
     let mods = if cfg!(target_os = "macos") {
         Mods::META
     } else {
@@ -256,14 +280,14 @@ fn dock_tip(app: &App) -> String {
     }
     .label(Os::CURRENT);
     let name = dock_name(app);
-    format!("{name}{}{key}", crate::layout::TIP_KEY)
+    format!("{name}{}{key}", winc_layout::TIP_KEY)
 }
 
 /// 返回对话框、底部面板「搜索」标签和位置浮窗中悬停处的提示：按钮的名称和快捷键，「目录」是
 /// 目录的相对路径。
-pub(in crate::view) fn tooltip(app: &App) -> Option<(Rect, String)> {
-    use crate::keymap::{KeyCode, Mods, Os, Stroke};
-    use crate::layout::{SearchButton, TIP_KEY};
+pub(in crate::view) fn tooltip(app: &App, frame: &mut Frame<'_>) -> Option<(Rect, String)> {
+    use winc_keymap::{KeyCode, Mods, Os, Stroke};
+    use winc_layout::{SearchButton, TIP_KEY};
     let part = match app.pointer.hover {
         Hover::PickerPart(crate::app::PickerPart::DockPlaces) => {
             let rect = (app.hits.picker_parts.iter())
@@ -289,7 +313,7 @@ pub(in crate::view) fn tooltip(app: &App) -> Option<(Rect, String)> {
         Hover::SearchDialog(part) => part,
         _ => return None,
     };
-    let parts = app.search_dialog_parts();
+    let parts = dialog_parts(app, frame);
     let d = &app.search_dialog;
     let stroke = |key, mods| Stroke { key, mods }.label(Os::CURRENT);
     match part {
@@ -306,6 +330,14 @@ pub(in crate::view) fn tooltip(app: &App) -> Option<(Rect, String)> {
             Some((parts.mask_toggle, label.to_owned()))
         }
         DialogPart::Dock => Some((parts.dock, dock_tip(app))),
+        DialogPart::CopyAll => Some((
+            parts.copy_all,
+            t!("workspace-search-tool-copy-all").to_owned(),
+        )),
+        DialogPart::OpenInEditor => Some((
+            parts.open_in_editor,
+            t!("workspace-search-tool-open-in-editor").to_owned(),
+        )),
         DialogPart::Close => {
             let key = stroke(KeyCode::Escape, Mods::NONE);
             Some((parts.close, format!("{}{TIP_KEY}{key}", t!("common-close"))))
@@ -392,11 +424,8 @@ pub(in crate::view) fn draw_dock(app: &mut App, frame: &mut Frame<'_>) {
         })
     };
     // 对话框打开时结果列在对话框中，滚动条也画在那里。
-    if !app.search_dialog.open
-        && let Some((list, scroll, content)) = app.search_results_extent()
-    {
-        let area = ScrollArea::SearchResults;
-        draw_scrollbar(app, frame, area, 0, list, scroll, content);
+    if !app.search_dialog.open {
+        draw_results_scrollbar(app, frame, dock.list.list);
     }
     if let Some(preview) = preview {
         frame.within(dock.preview, |frame| draw_preview_bar(app, frame, preview));
@@ -442,28 +471,45 @@ fn draw_dock_query(app: &mut App, frame: &mut Frame<'_>, dock: &DockParts) {
 
 /// 绘制底部面板结果标签右端的「复制全部匹配行」和「在编辑器中打开结果」按钮。
 fn draw_dock_actions(app: &App, frame: &mut Frame<'_>, dock: &DockParts, clip: Rect) {
+    draw_export_buttons(
+        app,
+        frame,
+        (dock.copy_all, dock.open_in_editor),
+        Hover::SearchDock,
+        clip,
+    );
+}
+
+/// 绘制「复制全部匹配行」和「在编辑器中打开结果」两个按钮，供浮动对话框与底部结果标签共用。
+fn draw_export_buttons(
+    app: &App,
+    frame: &mut Frame<'_>,
+    (copy_all, open_in_editor): (Rect, Rect),
+    hover_for: fn(DialogPart) -> Hover,
+    clip: Rect,
+) {
     let p = &*app.palette;
     let enabled = app.docked_has_results();
-    let hovered = |part| enabled && app.pointer.hover == Hover::SearchDock(part);
+    let hovered = |part| enabled && app.pointer.hover == hover_for(part);
     let color = if enabled { p.text_muted } else { p.text_dim };
     draw_button(
         frame,
         p,
-        dock.copy_all,
+        copy_all,
         clip,
         hovered(DialogPart::CopyAll),
         false,
     );
-    icons::copy(frame, center(dock.copy_all), color, clip);
+    icons::copy(frame, center(copy_all), color, clip);
     draw_button(
         frame,
         p,
-        dock.open_in_editor,
+        open_in_editor,
         clip,
         hovered(DialogPart::OpenInEditor),
         false,
     );
-    icons::open_file(frame, center(dock.open_in_editor), color, clip);
+    icons::open_file(frame, center(open_in_editor), color, clip);
 }
 
 /// 绘制从位置浮窗放进底部面板的条目的顶部一行：标题与位置浮窗的标题行相同，右端是数量与导出按钮。
@@ -483,7 +529,7 @@ fn draw_pinned_title(app: &App, frame: &mut Frame<'_>, dock: &DockParts, places:
 /// 「没有匹配」，搜索途中和查询有误时不绘制。列出的书签都已移除时是「此工作区中暂无书签」。
 /// `dialog` 为真时按键中有「在底部显示」。
 fn draw_empty(app: &App, frame: &mut Frame<'_>, area: Rect, dialog: bool) {
-    use crate::keymap::{KeyCode, Mods, Os, Stroke};
+    use winc_keymap::{KeyCode, Mods, Os, Stroke};
     let p = &*app.palette;
     let d = &app.search_dialog;
     let searching = d.engine.is_running() || d.due.is_some();
@@ -726,7 +772,7 @@ fn draw_context(
 /// 在预览区的底边绘制代码的横向滑块：样式与其他滚动条相同，平时隐藏，滚动时显示。
 fn draw_preview_bar(app: &mut App, frame: &mut Frame<'_>, preview: SearchPreview) {
     let track = preview.area;
-    let thumb = crate::layout::hscrollbar_thumb(track, preview.scroll, track.w + preview.max);
+    let thumb = winc_layout::hscrollbar_thumb(track, preview.scroll, track.w + preview.max);
     let owner = app.search_dialog.selected as u64;
     let look = app.scrollbar_look(
         ScrollArea::SearchPreview,

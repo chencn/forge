@@ -11,8 +11,8 @@ use winc_preview::markdown::{Block, IMAGE_MARK, Inline, Markdown};
 
 use super::super::label;
 use crate::app::App;
-use crate::theme::*;
 use crate::view::{ui_text, ui_text_small};
+use winc_theme::*;
 
 /// 单个正在展示的 Markdown 文档的预排版缓存（只保留当前一份，切换即替换，不堆积内存）。
 #[derive(Debug)]
@@ -198,7 +198,7 @@ fn layout_blocks(
                 };
                 let line_h = (size + 8.0).round();
                 for line in
-                    crate::layout::wrap_text(&text, room, |s| frame.measure(Font::ui(size), s))
+                    winc_layout::wrap_text(&text, room, |s| frame.measure(Font::ui(size), s))
                 {
                     out.push(MdItem::Text {
                         x,
@@ -231,7 +231,7 @@ fn layout_blocks(
                 if text.is_empty() {
                     continue;
                 }
-                for line in crate::layout::wrap_text(&text, room, |s| {
+                for line in winc_layout::wrap_text(&text, room, |s| {
                     frame.measure(Font::ui(app.fonts.ui), s)
                 }) {
                     out.push(MdItem::Text {
@@ -470,7 +470,7 @@ fn layout_table(
         for (c, cell) in row.iter().enumerate() {
             let avail = (col_w[c] - cell_pad_x * 2.0).max(16.0);
             let lines: Vec<String> =
-                crate::layout::wrap_text(cell, avail, |s| frame.measure(small, s))
+                winc_layout::wrap_text(cell, avail, |s| frame.measure(small, s))
                     .into_iter()
                     .map(str::to_owned)
                     .collect();

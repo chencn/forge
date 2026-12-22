@@ -47,6 +47,7 @@ impl Screen<'_> {
     ) {
         let Scratch {
             chars,
+            composing,
             cells: column_cells,
             fields: column_fields,
             tokens,
@@ -70,6 +71,17 @@ impl Screen<'_> {
         let (text_rect, lh) = (self.text_rect, self.lh);
         // 第一段的顶边和基线按 `f64` 计算（见 `Screen::line_y`），基线的算法同 `baseline_in`。
         let y = self.line_y(line);
+        let rows = self.doc.rows_of(line);
+        if self.app.frame.incremental.partial
+            && !frame.damaged(Rect::new(
+                self.editor.x,
+                y as f32,
+                self.editor.w,
+                rows as f32 * lh,
+            ))
+        {
+            return;
+        }
         let metrics = self.app.metrics.mono;
         let lead = (lh - (metrics.ascent + metrics.descent)) / 2.0 + metrics.ascent;
         let baseline = (y + f64::from(lead)).round();
@@ -82,7 +94,6 @@ impl Screen<'_> {
         let head = &chars[..];
         // 按整行断开且该行超出 `head` 时改取可见的行内窗口，否则绘制 `head`；读到了行尾但超过
         // `MAX_LINE_CHARS` 个字符的行同样超出 `head`。
-        let rows = self.doc.rows_of(line);
         let window = (rows > 1 && long)
             .then(|| {
                 let parts = visible_parts(y, rows, text_rect, lh);
@@ -151,6 +162,48 @@ impl Screen<'_> {
         let gutter_rows = rows.max(first_part + breaks.rows());
         let gutter_room = (gutter_rows - 1) as f64 * f64::from(lh);
         let gutter_shift = (f64::from(text_rect.y) - y).clamp(0.0, gutter_room);
+        // 仅在选区相交时复用绘制缓冲。换行符在行内不绘制也不占宽度，保留原列号供着色和断行。
+        let chars = if let Some(sel) = self.replacing
+            && sel.from() < start + chars.len()
+            && start < sel.to()
+        {
+            composing.clear();
+            composing.extend_from_slice(chars);
+            let from = sel.from().saturating_sub(start);
+            let to = (sel.to() - start).min(chars.len());
+            composing[from..to].fill('\n');
+            &composing[..]
+        } else {
+            chars
+        };
+        // 组字文字所在的主光标在这一行时，在光标处为它预留虚拟宽度，其后的文字右移。
+        let preedit = self.app.preedit_at(Focus::Editor);
+        let gaps = match (&window, &span, truncated) {
+            (None, None, false) => self.doc.inlay_gaps(line),
+            _ => text::Gaps::NONE,
+        };
+        let reserve = (line == self.caret_line && !preedit.is_empty() && aligned.is_none())
+            .then(|| self.caret_col.checked_sub(first_col))
+            .flatten()
+            .filter(|&col| col <= chars.len());
+        let mut reserved = Vec::new();
+        let preedit = reserve.map(|col| {
+            let layout = PreeditLayout::new(self.app, preedit, self.tab_width);
+            let cells = layout.cells();
+            reserved.extend_from_slice(gaps.0);
+            let inlay = match reserved.binary_search_by_key(&col, |&(at, _)| at) {
+                Ok(i) => {
+                    let width = reserved[i].1;
+                    reserved[i].1 += cells;
+                    width
+                }
+                Err(i) => {
+                    reserved.insert(i, (col, cells));
+                    0
+                }
+            };
+            (inlay, layout)
+        });
         let row = Row {
             line,
             origin: line_start,
@@ -173,11 +226,12 @@ impl Screen<'_> {
                 .collect(),
             breaks,
             aligned,
-            // 窗口和可见列只在长行上使用，长行不显示提示。
-            gaps: match (&window, &span, truncated) {
-                (None, None, false) => self.doc.inlay_gaps(line),
-                _ => text::Gaps::NONE,
+            gaps: if reserved.is_empty() {
+                gaps
+            } else {
+                text::Gaps(&reserved)
             },
+            preedit,
             collapsed: self.doc.folds().is_collapsed(line),
             prefix: std::cell::OnceCell::new(),
         };
@@ -219,8 +273,10 @@ impl Screen<'_> {
             brackets: bracket_colors,
         };
         let units = self.draw_content_units(frame, &row, style);
-        self.draw_inlays(frame, &row, inlay_hits);
-        self.draw_swatches(frame, &row);
+        if !gaps.is_empty() {
+            self.draw_inlays(frame, &row, inlay_hits);
+            self.draw_swatches(frame, &row, gaps);
+        }
         self.draw_line_ending(frame, &row);
         let worst = (self.doc.has_diagnostics())
             .then(|| self.draw_diagnostics(frame, (&row, tokens), lsp_hits))
@@ -705,9 +761,6 @@ impl Screen<'_> {
     /// 在内联提示的虚拟宽度内绘制本行的提示：浅底圆角小块，文字小一号、淡色，悬停时加深；记录
     /// 各提示每一部分文字的命中范围。同一位置的多条提示依次排开。
     fn draw_inlays(&self, frame: &mut Frame<'_>, row: &Row<'_>, hits: &mut Vec<InlayHit>) {
-        if row.gaps.is_empty() {
-            return;
-        }
         let (app, p, clip) = (self.app, &*self.app.palette, self.text_rect);
         let font = Font::mono(app.fonts.code * INLAY_SCALE);
         let mut next: Option<(usize, f32)> = None;
@@ -769,10 +822,7 @@ impl Screen<'_> {
 
     /// 在颜色色块的虚拟宽度内绘制本行的色块：与其后的字面量相邻，居中于两列之内，带一圈细边，
     /// 浅色和透明的颜色在任何底色上都能分辨。
-    fn draw_swatches(&self, frame: &mut Frame<'_>, row: &Row<'_>) {
-        if row.gaps.is_empty() {
-            return;
-        }
+    fn draw_swatches(&self, frame: &mut Frame<'_>, row: &Row<'_>, gaps: text::Gaps<'_>) {
         let (p, clip, cell) = (&*self.app.palette, self.text_rect, self.cell);
         let room = SWATCH_CELLS as f32 * cell;
         let side = (self.lh * SWATCH_SCALE).min(room - 4.0).round().max(4.0);
@@ -783,7 +833,7 @@ impl Screen<'_> {
             }
             let (part, x) = self.place(row, row.line_start + col);
             // 色块占用虚拟宽度的最后两列，与字面量之间保留清晰间距，垂直对齐字形视觉中线。
-            let end = x + row.gaps.at(col) as f32 * cell;
+            let end = x + gaps.at(col) as f32 * cell;
             let base = row.baseline + part as f32 * self.lh;
             let y = (base - self.app.fonts.code * 0.36 - side / 2.0).round();
             let rect = Rect::new((end - side - gap).round(), y, side, side);
@@ -1053,10 +1103,15 @@ impl Screen<'_> {
                 *ime_cursor = Some(target);
             } else {
                 *caret = CaretDraw::Static;
+                let (x, layout) = match &row.preedit {
+                    Some((cells, layout)) => (x + *cells as f32 * self.cell, Some(layout)),
+                    None => (x, None),
+                };
                 *ime_cursor = Some(draw_caret(
                     app,
                     frame,
                     x,
+                    layout,
                     row.y + shift,
                     row.baseline + shift,
                     text_rect,
@@ -1300,11 +1355,26 @@ impl Screen<'_> {
         run(at, last, TokenKind::Text);
     }
 
-    /// 将本行标为未使用的诊断覆盖的列（相对 `row.chars`）写入 `out`，升序且合并重叠的部分。
+    /// 按起点合并未启用代码和标为未使用的诊断，将本行需淡化的列写入 `out`。
     ///
-    /// 级别为错误或警告的诊断仍以波浪线标出，文字不变淡。只取 `row.chars` 内的列，超长行截断后
-    /// 未显示的部分不计入。
+    /// 错误和警告本身不引起淡化。列相对 `row.chars`，超长行截断后未显示的部分不计入。
     fn faded_columns(&self, row: &Row<'_>, out: &mut Vec<Range<usize>>) {
+        let len = row.chars.len();
+        let mut add = |range: Range<usize>| {
+            let start = range.start.saturating_sub(row.line_start).min(len);
+            let end = range.end.saturating_sub(row.line_start).min(len);
+            if start >= end {
+                return;
+            }
+            match out.last_mut() {
+                Some(last) if start <= last.end => last.end = last.end.max(end),
+                _ => out.push(start..end),
+            }
+        };
+        let mut inactive = self
+            .doc
+            .inactive_regions(row.line_start..row.line_start + len)
+            .peekable();
         let line = row.line;
         for (range, diagnostic) in self.doc.lsp_diagnostics(line..line + 1) {
             if !diagnostic.tags.unnecessary
@@ -1315,18 +1385,12 @@ impl Screen<'_> {
             {
                 continue;
             }
-            let len = row.chars.len();
-            let start = range.start.saturating_sub(row.line_start).min(len);
-            let end = range.end.saturating_sub(row.line_start).min(len);
-            if start >= end {
-                continue;
+            while let Some(region) = inactive.next_if(|region| region.start <= range.start) {
+                add(region);
             }
-            // 诊断按起点排序，只需与上一段比较。
-            match out.last_mut() {
-                Some(last) if start <= last.end => last.end = last.end.max(end),
-                _ => out.push(start..end),
-            }
+            add(range);
         }
+        inactive.for_each(add);
     }
 }
 

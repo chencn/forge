@@ -1,7 +1,7 @@
 //! 终端按键的归属：管理键留给 Winc，命令历史增强只在明确的 shell 提示符中启用。
 
 use super::*;
-use crate::keymap::{self, Action, Binding, KeyCode, Lookup, Mods, Stroke};
+use winc_keymap::{Action, Binding, KeyCode, Lookup, Mods, Stroke};
 
 impl App {
     /// 聚焦显示顺序中从 0 开始的终端；越界时保留当前标签和焦点。
@@ -67,8 +67,8 @@ impl App {
         let application = self.config.terminal_application_priority == Some(true);
         let prompt = !terminal || self.terminal_at_prompt();
         let alternate = self.terminal_alternate_screen();
-        keymap::lookup_allowed(
-            &keymap::current(),
+        winc_keymap::lookup_allowed(
+            &winc_keymap::current(),
             stroke,
             pending,
             self.key_context(),
@@ -124,7 +124,7 @@ impl App {
     /// 加粗与侧栏开关同键时（VS Code 方案），没有选区就让给侧栏开关。
     fn bold_yields(&self, bold: &Binding) -> bool {
         self.editor.active().is_some_and(|d| d.selection.is_empty())
-            && keymap::current().iter().any(|b| {
+            && winc_keymap::current().iter().any(|b| {
                 b.action == Action::ToggleSidebar
                     && (b.first, b.second) == (bold.first, bold.second)
             })

@@ -27,9 +27,7 @@ use winc_lsp::{Diagnostic, Position, Range, Severity};
 use winc_pty::protocol::{Block, Line};
 use winc_pty::width::cells as char_cells;
 
-use super::blocks::path_from_bytes;
-use super::helper::reported_path;
-use super::locate::locations;
+use super::locate::{block_cwd, locations};
 use super::{App, Request};
 
 /// 一条命令最多变成诊断的位置数（处）。
@@ -128,7 +126,7 @@ impl App {
         let Some(code) = block.exit.filter(|code| !INTERRUPTED.contains(code)) else {
             return;
         };
-        let root = self.editor.root().map(PathBuf::from);
+        let root = self.terminal_root(id);
         let Some(tab) = (self.terminal.by_id(id)).filter(|tab| !tab.stopped && !tab.rerun) else {
             return;
         };
@@ -140,13 +138,10 @@ impl App {
                 let cwd = cwd.unwrap_or_else(|| entry.folder.clone());
                 (Some(cwd), config.command.clone())
             }
-            None => {
-                let cwd = match block.cwd.is_empty() {
-                    true => root,
-                    false => reported_path(root.as_deref(), path_from_bytes(&block.cwd)),
-                };
-                (cwd, block.text.trim().to_owned())
-            }
+            None => (
+                block_cwd(root.as_deref(), &block.cwd),
+                block.text.trim().to_owned(),
+            ),
         };
         let run = Invocation { cwd, command };
         let output = (block.output.zip(block.end)).filter(|(output, end)| output < end);
@@ -225,13 +220,12 @@ impl App {
 
     /// 标签 `id` 等着的输出都取回来了：认出报错位置。
     fn run_output_loaded(&mut self, id: u16) {
-        let root = self.editor.root().map(PathBuf::from);
+        let root = self.terminal_root(id);
         let Some(pending) = self.terminal.problems.loading.remove(&id) else {
             return;
         };
         let lines: Vec<&Line> = pending.got.iter().collect();
-        let local = |path| reported_path(root.as_deref(), path);
-        let found = scan(&lines, pending.run.cwd.as_deref(), local);
+        let found = scan(&lines, root.as_deref(), pending.run.cwd.as_deref());
 
         let command = &pending.run.command;
         let source = program(command);
@@ -243,9 +237,9 @@ impl App {
         for found in found {
             let path = files.entry(found.path.clone()).or_insert_with(|| {
                 let path = &found.path;
-                // 远端的路径不逐个查询主机，避免界面等待：按打开的目录判断，已知是目录的除外。
+                // 远端的路径不逐个查询主机，避免界面等待：按终端所在主机判断，已知是目录的除外。
                 let modified = match winc_backend::is_remote(path) {
-                    true => (self.terminal_target(path, true)
+                    true => (self.terminal_target(root.as_deref(), path, true)
                         && self.known_folder(path) != Some(true))
                     .then_some(None),
                     false => (winc_backend::fs::metadata(path).ok())
@@ -386,13 +380,7 @@ fn joined(rows: &[&Line]) -> Vec<Line> {
 
 /// 认出一条命令的输出 `rows` 中的报错位置及各自的级别和说明（规则见模块说明）。同一文件的同一行只
 /// 取一处，优先带说明的。
-///
-/// 相对路径相对于 `cwd`，`local` 把输出中的路径换成编辑器使用的写法（见 `reported_path`）。
-fn scan(
-    rows: &[&Line],
-    cwd: Option<&Path>,
-    local: impl Fn(PathBuf) -> Option<PathBuf>,
-) -> Vec<Found> {
+fn scan(rows: &[&Line], root: Option<&Path>, cwd: Option<&Path>) -> Vec<Found> {
     let lines = joined(rows);
     // 各行起向后第一个异常行，供 Python 调用栈使用。
     let mut next = None;
@@ -416,12 +404,8 @@ fn scan(
         }
         for found in locations(line, false) {
             let Some(number) = found.line else { continue };
-            let Some(path) = local(PathBuf::from(&found.path)) else {
+            let Some(path) = found.resolve(root, cwd) else {
                 continue;
-            };
-            let path = match (cwd, path.is_absolute()) {
-                (Some(cwd), false) => cwd.join(path),
-                _ => path,
             };
             let (before, after) = (
                 &text[..byte_at(text, found.start)],

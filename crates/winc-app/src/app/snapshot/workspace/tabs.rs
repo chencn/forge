@@ -3,33 +3,6 @@
 
 use super::*;
 
-#[test]
-fn update_quit_skips_terminal_confirmation_for_busy_tab() {
-    use crate::app::terminal::TermTab;
-
-    let dir = search_folder("tabs-update-quit");
-    let mut app = app_with(&dir, false);
-    let mut tab = TermTab::new(
-        1,
-        winc_pty::protocol::Size {
-            cols: 80,
-            rows: 24,
-            width: 0,
-            height: 0,
-        },
-    );
-    tab.process = "spring-boot".into();
-    app.terminal.tabs = vec![tab];
-    app.terminal.active = 0;
-    assert_eq!(app.terminal.tabs[0].busy(), Some("spring-boot"));
-
-    app.request_quit_for_update();
-    assert!(app.closing.force_quit);
-    assert!(app.closing.quit_requested);
-    assert!(app.closing.confirming.is_none());
-    std::fs::remove_dir_all(&dir).unwrap();
-}
-
 /// 返回第 `index` 个标签（从 0 起）内的一点：距标签左边缘 20 逻辑像素，垂直居中。
 fn tab_point(app: &App, index: usize) -> (f32, f32) {
     let rect = app.hits.tabs.iter().find(|h| h.index == index).unwrap().tab;
@@ -90,7 +63,7 @@ fn closing_a_tab_discards_edits_only_when_enabled() {
 /// 多选跨过固定分界时，标签栏内只调整同一组，固定的预览文件不再被下一个预览替换。
 #[test]
 fn pinned_previews_survive_mixed_tab_drags() {
-    use crate::keymap::Action;
+    use winc_keymap::Action;
     let dir = sample_folder("pin-preview");
     let mut app = app_with(&dir, false);
     app.config.preview_on_click = Some(true);

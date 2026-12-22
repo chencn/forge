@@ -19,7 +19,7 @@ use winc_pty::protocol::Line;
 use super::tab::{Point, Selection, Unit, col_at, logical_text};
 use super::{App, Focus, Request, header_height};
 use crate::field::TextField;
-use crate::theme::TAB_HEIGHT;
+use winc_theme::TAB_HEIGHT;
 
 /// 查找条的宽度（逻辑像素）：选项和按钮之外可容纳计数和约 25 个字符的查找词；面板更窄时同步收窄。
 const FIND_W: f32 = 400.0;

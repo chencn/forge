@@ -45,12 +45,14 @@ impl App {
         }
         self.finish_name_input();
         self.overlays.picker.places = None;
+        self.overlays.picker.log_choices = None;
         self.overlays.picker.branch_rows = None;
         self.overlays.picker.location_rows = None;
         self.overlays.picker.folders = false;
         self.overlays.picker.recent_files = false;
         self.overlays.picker.languages = false;
         self.overlays.picker.wsl_distros = false;
+        self.overlays.picker.tab_windows = None;
         self.overlays.picker.snippets = false;
         self.overlays.picker.python = None;
         self.overlays.picker.notices = false;

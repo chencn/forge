@@ -62,8 +62,6 @@ impl App {
             return;
         };
         self.insert_code_snippet(&item.insert, Some(range), Vec::new());
-        if let Some(doc) = self.editor.active() {
-            self.lsp.completion.seen = Some((doc.id, doc.revision, doc.selection.head));
-        }
+        self.lsp.completion.seen = self.editor.active().map(completion_position);
     }
 }

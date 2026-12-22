@@ -32,7 +32,7 @@ pub enum EditorRequest {
     /// 打开可编辑的文件。
     OpenFile(PathBuf),
     /// 在只读标签中打开插件目录中的说明文件或更新日志。
-    PluginDoc(PathBuf, crate::layout::PluginDoc),
+    PluginDoc(PathBuf, winc_layout::PluginDoc),
     /// 打开只读的输出标签：标题、正文。
     Output(String, String),
     /// 打开插件的输出记录标签：插件标识、设置窗口中记录的正文。

@@ -46,6 +46,8 @@ pub struct WindowHitTest {
     pub control_gap: f32,
     /// 顶栏中按客户区接收输入的控件矩形（系统逻辑像素）。
     pub client: Vec<Rect>,
+    /// 开启双击标签栏新建文件时，标签区空白处双击应新建未命名文件的区域（系统逻辑像素）。
+    pub new_file_area: Option<Rect>,
 }
 
 impl WindowHitTest {
@@ -54,29 +56,26 @@ impl WindowHitTest {
     /// 坐标与窗口尺寸 `width`、`height` 均为系统逻辑像素；点位于窗口外时返回 `HTCLIENT`，
     /// 即保留系统的默认结果。
     pub fn hit(&self, x: f32, y: f32, width: f32, height: f32, maximized: bool) -> u32 {
-        if !Rect::new(0.0, 0.0, width, height).contains(x, y) {
-            return HTCLIENT;
-        }
-        let edge = self.resize_border;
-        if edge > 0.0 && !maximized {
-            let (left, right) = (x < edge, x >= width - edge);
-            let (top, bottom) = (y < edge, y >= height - edge);
-            let hit = match (top, bottom, left, right) {
-                (true, _, true, _) => HTTOPLEFT,
-                (true, _, _, true) => HTTOPRIGHT,
-                (_, true, true, _) => HTBOTTOMLEFT,
-                (_, true, _, true) => HTBOTTOMRIGHT,
-                (true, ..) => HTTOP,
-                (_, true, ..) => HTBOTTOM,
-                (_, _, true, _) => HTLEFT,
-                (_, _, _, true) => HTRIGHT,
-                _ => HTCLIENT,
+        use winit::window::ResizeDirection::*;
+        let window = Rect::new(0.0, 0.0, width, height);
+        if !maximized
+            && let Some(direction) = winc_layout::resize_direction(window, self.resize_border, x, y)
+        {
+            return match direction {
+                NorthWest => HTTOPLEFT,
+                NorthEast => HTTOPRIGHT,
+                SouthWest => HTBOTTOMLEFT,
+                SouthEast => HTBOTTOMRIGHT,
+                North => HTTOP,
+                South => HTBOTTOM,
+                West => HTLEFT,
+                East => HTRIGHT,
             };
-            if hit != HTCLIENT {
-                return hit;
-            }
         }
-        if y < self.caption_height && !self.client.iter().any(|r| r.contains(x, y)) {
+        if y < self.caption_height
+            && window.contains(x, y)
+            && !self.client.iter().any(|r| r.contains(x, y))
+        {
             HTCAPTION
         } else {
             HTCLIENT
@@ -85,14 +84,21 @@ impl WindowHitTest {
 }
 
 impl WindowHitTest {
+    /// 是否在双击标题栏空白处 `(x, y)`（客户区系统逻辑像素）时新建未命名文件。
+    pub fn double_click_new_file(&self, x: f32, y: f32) -> bool {
+        self.new_file_area.is_some_and(|area| area.contains(x, y))
+            && !self.client.iter().any(|r| r.contains(x, y))
+    }
+
     /// 是否由系统在双击标题栏空白处 `(x, y)`（客户区系统逻辑像素）时切换最大化。
     ///
-    /// 自绘顶栏内位于控件所在的列时不切换，见
-    /// [`in_control_column`](crate::layout::in_control_column)。系统标题栏位于客户区上方。
+    /// 自绘顶栏内位于控件所在的列，或开启双击标签栏新建文件且落在标签区空白处时不切换，见
+    /// [`in_control_column`](winc_layout::in_control_column)。系统标题栏位于客户区上方。
     pub fn double_click_zooms(&self, x: f32, y: f32) -> bool {
-        y < 0.0
-            || y >= self.caption_height
-            || !crate::layout::in_control_column(&self.client, self.control_gap, x)
+        !self.double_click_new_file(x, y)
+            && (y < 0.0
+                || y >= self.caption_height
+                || !winc_layout::in_control_column(&self.client, self.control_gap, x))
     }
 }
 
@@ -155,11 +161,13 @@ fn show_window_menu(hwnd: HWND, lparam: LPARAM) {
     }
 }
 
-/// 子类回调共享的窗口状态：命中测试区域、是否使用应用自绘标题栏，以及系统外观变化时的回调。
+/// 子类回调共享的窗口状态：命中测试区域、是否使用应用自绘标题栏、系统外观变化回调，以及双击
+/// 标签栏空白处新建文件的回调。
 struct WindowState {
     hit: Mutex<WindowHitTest>,
     custom_chrome: AtomicBool,
     theme_changed: Box<dyn Fn(Theme) + Send + Sync>,
+    new_file: Box<dyn Fn() + Send + Sync>,
 }
 
 /// 窗口命中测试的更新句柄。
@@ -172,14 +180,15 @@ impl WindowInput {
     /// 为 `window` 安装命中测试与最大化自动隐藏任务栏避让回调；无法取得 Win32 句柄或安装失败时
     /// 返回 `None`。
     ///
-    /// 系统设置变化后读到系统的深浅色外观时调用 `theme_changed`，参数为当前外观。回调在窗口线程上
-    /// 执行，不能阻塞。
+    /// 系统设置变化后读到系统的深浅色外观时调用 `theme_changed`，参数为当前外观；开启设置且双
+    /// 击标签区空白处时调用 `new_file`。两个回调都在窗口线程上执行，不能阻塞。
     ///
     /// 必须在创建该窗口的事件循环线程上、窗口首次显示前调用。
     pub fn new(
         window: &Window,
         custom_chrome: bool,
         theme_changed: Box<dyn Fn(Theme) + Send + Sync>,
+        new_file: Box<dyn Fn() + Send + Sync>,
     ) -> Option<Self> {
         let RawWindowHandle::Win32(handle) = window.window_handle().ok()?.as_raw() else {
             return None;
@@ -188,6 +197,7 @@ impl WindowInput {
             hit: Mutex::new(WindowHitTest::default()),
             custom_chrome: AtomicBool::new(custom_chrome),
             theme_changed,
+            new_file,
         });
         let data = Arc::into_raw(state.clone());
         // SAFETY: 句柄属于当前线程创建且仍存活的 `window`；`data` 是转交给回调的一个 `Arc`
@@ -252,6 +262,20 @@ unsafe extern "system" fn window_proc(
     let caption = wparam == HTCAPTION as usize;
     // SAFETY: `WM_NCDESTROY` 之前窗口始终持有该 `Arc` 引用，指针有效。
     let state = unsafe { &*(data as *const WindowState) };
+    // 开启双击标签栏新建文件时，标签区空白处的非客户区双击由应用新建未命名文件，不触发系统缩放。
+    // 持锁期间不调用可能重入回调的 Win32 函数。
+    if message == WM_NCLBUTTONDBLCLK
+        && caption
+        && client_point(hwnd, lparam).is_some_and(|[x, y, ..]| {
+            state
+                .hit
+                .lock()
+                .is_ok_and(|hit| hit.double_click_new_file(x, y))
+        })
+    {
+        (state.new_file)();
+        return 0;
+    }
     // 自绘顶栏空白处的双击位于控件所在的列时还原为按下：仍可拖动窗口，不切换最大化。持锁期间不调用
     // 可能重入回调的 Win32 函数。
     let zooms = |x: f32, y: f32| {
@@ -329,8 +353,9 @@ unsafe extern "system" fn window_proc(
             return original;
         };
         // 持锁期间不调用可能重入回调的 Win32 函数。
+        let maximized = maximized();
         if let Ok(hit) = state.hit.lock() {
-            return hit.hit(x, y, width, height, maximized()) as isize;
+            return hit.hit(x, y, width, height, maximized) as isize;
         }
         return original;
     }

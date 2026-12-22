@@ -52,18 +52,18 @@ fn shoot_git_panel() {
         shoot(&mut app, name);
         if !dark {
             // 状态栏右端的 Git 面板开关和它的提示。
-            let item = crate::app::StatusItem::GitPanel;
-            let (pill, _) = *(app.hits.status.iter()).find(|(_, i)| *i == item).unwrap();
+            let button = crate::app::BarButtonId::Builtin(winc_keymap::Action::GitShowLog);
+            let pill = app.bar_button_rect(button).unwrap();
             app.on_mouse_move(pill.x + 4.0, pill.y + 4.0);
             app.overlays.tooltip.since = Some(
                 std::time::Instant::now()
-                    - crate::theme::TOOLTIP_DELAY
+                    - winc_theme::TOOLTIP_DELAY
                     - crate::app::animation::TOOLTIP_FADE,
             );
             shoot(&mut app, "git-panel-status");
             // 设置 → Git 中的「日志位置」。
             app.open_settings();
-            app.settings_show_page(crate::layout::SettingsPage::Git);
+            app.settings_show_page(winc_layout::SettingsPage::Git);
             app.settle_animations();
             shoot(&mut app, "git-panel-settings");
         }

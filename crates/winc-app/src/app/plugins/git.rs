@@ -11,7 +11,7 @@ use super::*;
 use crate::app::git::clone::NO_PROGRESS;
 use crate::app::git::form::{FormDialog, FormKind, FormPlan};
 use crate::app::git::unusable;
-use crate::layout::DialogPart;
+use winc_layout::DialogPart;
 
 /// 从 Git 更新插件时记录的原插件信息。
 #[derive(Debug, Clone, PartialEq, Eq)]

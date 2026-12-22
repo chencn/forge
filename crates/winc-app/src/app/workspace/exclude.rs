@@ -83,8 +83,12 @@ impl App {
 
     /// 按已知的项目配置为 `root` 登记规则，返回规则是否与之前不同。
     fn apply_exclude(&mut self, root: &Path) -> bool {
-        let project = if winc_backend::is_remote(root) {
-            (self.remote_project(root)).and_then(|config| config.files_exclude.clone())
+        let (project, color) = if winc_backend::is_remote(root) {
+            let config = self.remote_project(root);
+            (
+                config.and_then(|config| config.files_exclude.clone()),
+                config.and_then(|config| config.window_color),
+            )
         } else {
             let started = self.lsp_enabled().then(std::time::SystemTime::now);
             let mut read = Config::load_project(root);
@@ -116,8 +120,15 @@ impl App {
                     );
                 }
             }
-            config.and_then(|c| c.files_exclude)
+            config.map_or((None, None), |c| (c.files_exclude, c.window_color))
         };
+        let previous = match color {
+            Some(rgb) => self.status.colors.insert(root.to_owned(), rgb),
+            None => self.status.colors.remove(root),
+        };
+        if previous != color {
+            self.request_redraw();
+        }
         let patterns = match (&self.config.files_exclude, project) {
             (None, None) => None,
             (user, project) => {
@@ -141,10 +152,10 @@ impl App {
         changed
     }
 
-    /// 为打开的各个目录重新登记规则；有变化时重新列出文件树、快速打开的文件表和搜索结果。
-    pub(in crate::app) fn refresh_exclude(&mut self) {
+    /// 为打开的各个目录重新登记规则，返回是否因规则变化而重新列出了文件和搜索结果。
+    pub(in crate::app) fn refresh_exclude(&mut self) -> bool {
         let Some(root) = self.editor.root().map(Path::to_path_buf) else {
-            return;
+            return false;
         };
         let mut changed = self.register_exclude(&root);
         for folder in self.extra_folders() {
@@ -153,6 +164,7 @@ impl App {
         if changed {
             self.relist_excluded();
         }
+        changed
     }
 
     /// 收取后台读到的远端项目配置并留存，排除规则变化时重新登记并列出。
@@ -221,18 +233,25 @@ impl App {
         let Some(path) = self.editor.document(id).and_then(|doc| doc.path.clone()) else {
             return;
         };
+        self.project_config_changed(&path);
+    }
+
+    /// 文件 `path` 是某个打开的目录的项目配置时重新登记规则，返回是否已重新列出文件和搜索结果。
+    pub(in crate::app) fn project_config_changed(&mut self, path: &Path) -> bool {
         let roots = self.editor.root().map(Path::to_path_buf).into_iter();
         let mut roots = roots.chain(self.extra_folders());
         if let Some(root) = roots.find(|root| project_config_path(root) == path) {
             if !self.lsp_enabled() {
-                self.refresh_exclude();
+                return self.refresh_exclude();
             } else if winc_backend::is_remote(&root) {
                 self.take_early_remote_read(&root);
                 self.read_remote_project(&root);
             } else if self.apply_exclude(&root) {
                 self.relist_excluded();
+                return true;
             }
         }
+        false
     }
 
     /// 读取本机项目配置并报告问题。

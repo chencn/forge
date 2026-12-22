@@ -54,6 +54,8 @@ impl App {
 pub(super) enum Goal {
     /// 转到定义。
     Definition,
+    /// 在旁边窗格转到定义。
+    DefinitionBeside,
     /// 仅使用服务器返回的目标位置。
     Symbol(NavigationKind),
     /// 查找引用（`⇧F12`）。
@@ -72,6 +74,8 @@ pub(super) struct PlacePreviews {
     name: String,
     /// 发起时的文档和光标位置；读完时用户已换了标签或挪了光标就不再列出。
     origin: Option<(DocumentId, usize)>,
+    /// 选中或直接跳转时是否在旁边窗格打开。
+    beside: bool,
 }
 
 impl App {
@@ -82,6 +86,11 @@ impl App {
         } else {
             Goal::Definition
         })
+    }
+
+    /// 查询光标处的协议定义并在旁边窗格打开。
+    pub(in crate::app) fn lsp_navigate_beside(&mut self) -> bool {
+        self.lsp_request_places(Goal::DefinitionBeside)
     }
 
     /// 查询光标处符号的目标位置，没有结果时显示提示。
@@ -110,9 +119,8 @@ impl App {
         if !self.editor.active().is_some_and(Document::lsp_attached) {
             return false;
         }
-        let name = self
-            .name_span()
-            .and_then(|(start, end)| self.editor.active()?.text_range(start, end));
+        let span = self.name_span();
+        let name = span.and_then(|(start, end)| self.editor.active()?.text_range(start, end));
         let name = match (goal, name) {
             (_, Some(name)) => name,
             // 类型层次结构允许光标停在声明空白或符号上，由服务器在 `prepareTypeHierarchy` 中解析类型名。
@@ -120,9 +128,13 @@ impl App {
             (_, None) => return false,
         };
         self.request_lsp(Feature::Navigate { goal, name }, move |doc, caps| {
-            let position = caps
-                .encoding
-                .position(doc.text().rope()?, doc.selection.head)?;
+            // 光标紧贴名字末尾（如点击方法名末字符右半边落在 `(` 前）时，向服务器查询名字最后
+            // 一个字符的位置，避免服务器将分隔符视作无符号而放弃跳转。
+            let head = match span {
+                Some((start, end)) if doc.selection.head == end && start < end => end - 1,
+                _ => doc.selection.head,
+            };
+            let position = caps.encoding.position(doc.text().rope()?, head)?;
             match goal {
                 Goal::References | Goal::Usages if caps.references => {
                     Some(winc_lsp::Request::References {
@@ -130,7 +142,7 @@ impl App {
                         include_declaration: false,
                     })
                 }
-                Goal::Definition if caps.definition => {
+                Goal::Definition | Goal::DefinitionBeside if caps.definition => {
                     Some(winc_lsp::Request::Definition(position))
                 }
                 Goal::Symbol(NavigationKind::Supertypes) if caps.interactive.type_hierarchy => {
@@ -211,9 +223,15 @@ impl App {
         {
             locations.clear();
         }
-        if goal == Goal::Definition && self.lsp_points_at_caret(&locations, encoding) {
+        if matches!(goal, Goal::Definition | Goal::DefinitionBeside)
+            && self.lsp_points_at_caret(&locations, encoding)
+        {
             if !self.lsp_request_places(Goal::Usages) {
-                self.text_definition();
+                if goal == Goal::DefinitionBeside {
+                    self.text_definition_beside();
+                } else {
+                    self.text_definition();
+                }
             }
             return;
         }
@@ -230,8 +248,10 @@ impl App {
                 !rules.excludes_any(&root, &place.path)
             });
         }
+        let beside = goal == Goal::DefinitionBeside;
         match (goal, items.as_slice()) {
             (Goal::Definition, []) => return self.text_definition(),
+            (Goal::DefinitionBeside, []) => return self.text_definition_beside(),
             (Goal::References, []) if had_locations => {
                 return self.hint_at_name(t!("editor-usages-not-found", name = name.as_str()));
             }
@@ -258,11 +278,12 @@ impl App {
                     }
                 });
             }
+            (_, [only]) if beside => return self.open_place_beside(only, &name),
             (_, [only]) => return self.open_place(only, &name),
             _ => {}
         }
         let kind = match goal {
-            Goal::Definition => PlacesKind::Definitions,
+            Goal::Definition | Goal::DefinitionBeside => PlacesKind::Definitions,
             Goal::Symbol(NavigationKind::Implementation) => PlacesKind::Implementations,
             Goal::Symbol(NavigationKind::Supertypes) => PlacesKind::Supertypes,
             Goal::Symbol(NavigationKind::Declaration) => PlacesKind::Declarations,
@@ -270,12 +291,12 @@ impl App {
             Goal::References | Goal::Usages => PlacesKind::Usages,
         };
         if items.iter().all(|place| place.col.is_some()) {
-            return self.list_lsp_places(kind, name, items);
+            return self.list_lsp_places(kind, name, items, beside);
         }
         let origin = self.navigation_here();
         let Some(proxy) = self.link.proxy.clone() else {
             // 测试中没有事件循环，同步读取。
-            return self.list_lsp_places(kind, name, read_previews(items));
+            return self.list_lsp_places(kind, name, read_previews(items), beside);
         };
         let (sender, receiver) = mpsc::channel();
         std::thread::spawn(move || {
@@ -287,6 +308,7 @@ impl App {
             kind,
             name,
             origin,
+            beside,
         });
     }
 
@@ -304,12 +326,12 @@ impl App {
             Err(mpsc::TryRecvError::Disconnected) => return,
         };
         if self.navigation_here() == previews.origin {
-            let (kind, name) = (previews.kind, previews.name);
+            let (kind, name, beside) = (previews.kind, previews.name, previews.beside);
             if self.diff_navigation_doc().is_some() {
-                let list = |app: &mut App| app.list_lsp_places(kind, name, items);
+                let list = |app: &mut App| app.list_lsp_places(kind, name, items, beside);
                 self.in_active_diff(|app| app.in_diff_navigation(list));
             } else {
-                self.list_lsp_places(kind, name, items);
+                self.list_lsp_places(kind, name, items, beside);
             }
             self.request_redraw();
         }
@@ -319,7 +341,13 @@ impl App {
     ///
     /// 用法按当前文件在前、其余按路径和行号排列，同一行的几处合并成一项。
     /// 合并后只剩一处时直接跳转。其他结果保持服务器给出的顺序。
-    fn list_lsp_places(&mut self, kind: PlacesKind, name: String, mut items: Vec<Place>) {
+    fn list_lsp_places(
+        &mut self,
+        kind: PlacesKind,
+        name: String,
+        mut items: Vec<Place>,
+        beside: bool,
+    ) {
         if kind == PlacesKind::Usages {
             let from = self.editor.active().and_then(|doc| doc.path.clone());
             let key = |p: &Place| {
@@ -338,8 +366,9 @@ impl App {
             merge_lines(&mut items);
         }
         match items.as_slice() {
+            [only] if beside => self.open_place_beside(only, &name),
             [only] => self.open_place(only, &name),
-            _ => self.show_places(kind, name, items),
+            _ => self.show_places_in(kind, name, items, beside),
         }
     }
 

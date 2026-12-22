@@ -32,16 +32,12 @@ fn hwnd(window: &Window) -> Option<HWND> {
 /// 使去除系统边框、由应用绘制标题栏（`custom`）的窗口 `window` 保留阴影，与其他窗口重叠时
 /// 可以区分边界。
 ///
-/// winit 的阴影选项在客户区上方留出一像素：系统支持圆角（`rounded`，Windows 11 起）时被系统
-/// 绘制的窗口边线盖住；Windows 10 上显示为黑线，改为把窗口框架向客户区延伸一像素，由背景盖住。
+/// 不使用 winit 的 `set_undecorated_shadow(true)`：它在 `WM_NCCALCSIZE` 中把客户区的上、下边界
+/// 同时下移 1 个物理像素（Windows 10 上显示为顶部黑线，Windows 11 上导致客户区底边超出窗口 1px
+/// 并触发 DWM 裁切或拉伸发糊）。统一改为将窗口框架向客户区延伸 1 像素，由应用背景盖住，客户区
+/// 与窗口严格对齐。
 #[allow(unsafe_code)] // DwmExtendFrameIntoClientArea
-pub fn keep_shadow(window: &Window, rounded: bool, custom: bool) {
-    use winit::platform::windows::WindowExtWindows;
-
-    if rounded {
-        window.set_undecorated_shadow(true);
-        return;
-    }
+pub fn keep_shadow(window: &Window, custom: bool) {
     let Some(hwnd) = hwnd(window) else {
         return;
     };

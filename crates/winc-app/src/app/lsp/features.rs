@@ -1,7 +1,7 @@
 //! 文档请求的路由、排队、取消和版本校验。
 //!
-//! 文档可以同时使用多个服务器。补全与代码操作交给每个支持的服务器，全部应答后合并；其余请求
-//! 按顺序交给第一个支持的服务器，悬停、签名、导航和符号在结果为空或出错时改问下一个。
+//! 文档可以同时使用多个服务器。悬停说明逐份显示，补全、代码操作与内联提示等全部应答后合并。
+//! 其余请求按顺序交给第一个支持的服务器，签名、导航和符号在结果为空或出错时改问下一个。
 
 use std::time::Duration;
 
@@ -14,9 +14,10 @@ use super::*;
 /// 给正在索引的服务器留出应答时间，同时限制等待回退操作的时长。
 pub(super) const REQUEST_TIMEOUT: Duration = Duration::from_secs(2);
 
-/// 重命名、执行命令与拉取诊断的时限（秒，30）。
+/// 重命名、执行命令、拉取诊断与搜索工作区符号的时限（秒，30）。
 ///
-/// 重命名与执行命令要遍历整个工作区，拉取诊断要检查文件及其依赖，耗时随项目规模增长，大型
+/// 重命名与执行命令要遍历整个工作区，拉取诊断要检查文件及其依赖，搜索工作区符号首次要建立
+/// 全工程的符号索引，耗时随项目规模增长，大型
 /// 项目常需数秒。重命名等待期间文档只读，用户可按 `Esc` 随时取消，因此取较长的上限，只防止
 /// 服务器无应答时一直等待。
 pub(super) const WORKSPACE_REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
@@ -165,9 +166,8 @@ impl Feature {
             Self::Completion | Self::Actions | Self::CardActions(_) | Self::InlayHints(_) => {
                 Mode::All
             }
-            Self::Hover | Self::Signature | Self::Navigate { .. } | Self::Symbols => {
-                Mode::One { retry: true }
-            }
+            Self::Hover => Mode::Stream,
+            Self::Signature | Self::Navigate { .. } | Self::Symbols => Mode::One { retry: true },
             _ => Mode::One { retry: false },
         }
     }
@@ -183,6 +183,8 @@ enum Mode {
     },
     /// 交给每个能构造请求的服务器，全部应答后合并。
     All,
+    /// 交给每个能构造请求的服务器，各份应答到达时分别处理。
+    Stream,
 }
 
 /// 按服务器的能力构造请求；服务器不支持时返回 `None`。
@@ -229,7 +231,7 @@ pub(super) struct Pending {
     pub(super) encoding: PositionEncoding,
     /// 应答对应的操作。
     pub(super) feature: Feature,
-    /// 所属的合并组；只交给一个服务器时为 `None`。
+    /// 所属的合并组，无需等待其他服务器时为 `None`。
     pub(super) group: Option<u64>,
     /// 结果为空或出错时改问的服务器（按顺序）及构造请求的方式；不改问时为 `None`。
     retry: Option<(Vec<ServerKey>, Make)>,
@@ -261,7 +263,7 @@ impl App {
         self.forget_lsp_pulls(id);
         self.forget_symbols(id);
         if self.editor.active().is_some_and(|doc| doc.id == id) || self.lsp.active == Some(id) {
-            self.lsp.hover = Default::default();
+            self.forget_detached_hover(id);
             self.lsp.signature = Default::default();
             self.lsp.actions = Default::default();
             self.lsp.card = Default::default();
@@ -278,7 +280,9 @@ impl App {
         &mut self,
         now: std::time::Instant,
     ) -> Option<std::time::Instant> {
-        let manifest = self.manifest_tick(now);
+        let manifest = (self.manifest_tick(now).into_iter())
+            .chain(self.lsp_workspace_symbols_tick(now))
+            .min();
         // 就地重命名期间不查询悬停说明、补全等：临时修改不发给服务器。
         if self.lsp_renaming() {
             return manifest;
@@ -300,7 +304,9 @@ impl App {
             || self.snippet_completion_available()
             || self.manifest_active()
             || self.lsp.completion.active();
-        let a = hover.then(|| self.lsp_hover_tick(now)).flatten();
+        let a = (hover || self.config.preview_images_on_hover == Some(true))
+            .then(|| self.lsp_hover_tick(now, hover))
+            .flatten();
         let b = signature.then(|| self.lsp_signature_tick(now)).flatten();
         let c = completion_active
             .then(|| self.lsp_completion_tick(now))
@@ -425,7 +431,10 @@ impl App {
             return false;
         };
         let lane = feature.lane();
-        if let Some(lane) = lane {
+        // 重新请求一台服务器的悬停说明时，保留其他服务器对同一位置的查询。
+        if let Some(lane) = lane
+            && (attempt == 0 || lane != Lane::Hover)
+        {
             for (key, session) in &mut self.lsp.sessions {
                 if let Some(old) = session.requests.remove(&lane) {
                     hub.cancel(key, old.id);
@@ -463,11 +472,11 @@ impl App {
                 continue;
             };
             sent.push((index, request, caps.encoding));
-            if mode != Mode::All {
+            if matches!(mode, Mode::One { .. }) {
                 break;
             }
         }
-        let group = (sent.len() > 1).then(|| {
+        let group = (mode == Mode::All && sent.len() > 1).then(|| {
             self.lsp.last_group += 1;
             let order = sent
                 .iter()
@@ -824,11 +833,9 @@ impl App {
             }
 
             Feature::Hover => {
-                let hover = match result {
-                    Ok(Response::Hover(hover)) => hover,
-                    _ => None,
-                };
-                self.lsp_hover_result(wake, encoding, hover);
+                if let Ok(Response::Hover(hover)) = result {
+                    self.lsp_hover_result(wake, encoding, hover);
+                }
             }
 
             Feature::Format => {
@@ -857,7 +864,6 @@ fn unanswered(result: &Result<Response, RequestError>) -> bool {
     match result {
         Err(RequestError::Timeout) => false,
         Err(_) => true,
-        Ok(Response::Hover(hover)) => hover.is_none(),
         Ok(
             Response::Definition(places)
             | Response::Navigation(places)

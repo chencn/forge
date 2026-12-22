@@ -76,7 +76,7 @@ fn spawn_waiter() -> std::io::Result<()> {
     // 以 `-Command` 传入，不受执行策略限制（同更新程序，见 `updates::installer`）。
     let script = "Wait-Process -Id $env:WINC_RESTART_PARENT -ErrorAction SilentlyContinue; \
                   Start-Process -FilePath $env:WINC_RESTART_PROGRAM";
-    Command::new("powershell.exe")
+    Command::new(crate::updates::system_powershell())
         .args(["-NoProfile", "-NonInteractive", "-Command", script])
         .env("WINC_RESTART_PARENT", std::process::id().to_string())
         .env("WINC_RESTART_PROGRAM", program()?)

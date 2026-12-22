@@ -77,9 +77,7 @@ pub enum PromptKind {
     /// 储藏改动的说明（可为空）。
     Stash,
     /// 储藏这些文件的更改时输入说明。
-    StashFiles(Vec<PathBuf>),
-    /// 新 Git 标签的名称；`at` 为标签指向的提交（完整的提交号）。
-    NewTag { at: String },
+    StashFiles { root: PathBuf, paths: Vec<PathBuf> },
     /// 分支的新名称；`old` 为当前名称。
     RenameBranch { old: String },
     /// 新建自定义变更列表的名称；`move_paths` 非空时创建后立即将这些文件移入新列表。
@@ -106,8 +104,7 @@ impl PromptKind {
         matches!(
             self,
             Self::Stash
-                | Self::StashFiles(_)
-                | Self::NewTag { .. }
+                | Self::StashFiles { .. }
                 | Self::RenameBranch { .. }
                 | Self::NewChangelist { .. }
                 | Self::RenameChangelist { .. }

@@ -12,6 +12,17 @@ pub(super) mod palette;
 pub(super) mod tap;
 pub(super) mod touch;
 
+/// 触摸手势、组合键与连按修饰键的输入状态。
+#[derive(Default)]
+pub(crate) struct InputState {
+    /// 当前的触摸接触点与正在识别的触摸手势。
+    pub(in crate::app) touch: touch::TouchState,
+    /// 两段组合键（如 `⌘K ⌘S`）的第一段，正在等待第二段。
+    pub(crate) pending_chord: Option<keyboard::PendingChord>,
+    /// 单按修饰键的状态，用于连按两下修饰键的快捷键。
+    pub(crate) taps: tap::Taps,
+}
+
 /// 鼠标与修饰键的状态：位置、悬停与拖动的目标、按下时所在的控件。
 pub(crate) struct Pointer {
     /// 鼠标悬停的目标。

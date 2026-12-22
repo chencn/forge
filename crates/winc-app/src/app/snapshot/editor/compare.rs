@@ -2,7 +2,7 @@
 
 use winc_editor::diff_view::DiffView;
 
-use crate::keymap::Action;
+use winc_keymap::Action;
 
 use super::*;
 

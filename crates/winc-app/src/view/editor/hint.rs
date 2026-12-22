@@ -37,7 +37,7 @@ pub(in crate::view) fn hint_lines(
     let mut lines = Vec::new();
     for part in trimmed.split('\n') {
         let part = part.trim_end_matches('\r');
-        lines.extend(crate::layout::wrap_text(part, room, &mut measure));
+        lines.extend(winc_layout::wrap_text(part, room, &mut measure));
     }
     if lines.is_empty() {
         lines.push("");

@@ -5,7 +5,7 @@ use winit::keyboard::Key;
 
 use super::*;
 use crate::app::input::keyboard::is_modifier;
-use crate::keymap::{Action, Lookup, Stroke};
+use winc_keymap::{Action, Lookup, Stroke};
 
 /// 显示格式工具栏的选区，以及工具栏固定的位置。
 #[derive(Debug, Clone, Copy, PartialEq)]

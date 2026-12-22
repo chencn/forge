@@ -156,15 +156,33 @@ pub enum Card {
     Alert,
     /// 在文件中查找的对话框。
     Search,
+    /// 窗口内绘制的菜单（平台没有系统菜单时使用）：只有出现的动画，关闭时直接消失。
+    Menu,
+    /// 插件的输入对话框和声明式对话框：只有出现的动画，关闭时直接消失。
+    Plugin,
 }
 
 impl Card {
     /// 返回卡片的圆角半径：输入条和面板用较小的 `RADIUS_BAR`，对话框和提示框用 `RADIUS_CARD`。
     pub fn radius(self) -> f32 {
         match self {
-            Card::Picker | Card::Bar => crate::theme::RADIUS_BAR,
-            Card::Dialog | Card::Alert | Card::Search => crate::theme::RADIUS_CARD,
+            Card::Picker | Card::Bar => winc_theme::RADIUS_BAR,
+            Card::Dialog | Card::Alert | Card::Search | Card::Plugin => winc_theme::RADIUS_CARD,
+            Card::Menu => winc_theme::RADIUS_POPUP,
         }
+    }
+
+    /// 返回出现的动画时长：菜单与位置浮窗相同，其余卡片用 [`DIALOG_IN`]。
+    fn opening(self) -> Duration {
+        match self {
+            Card::Menu => POPUP_IN,
+            _ => DIALOG_IN,
+        }
+    }
+
+    /// 关闭时是否有淡出的动画。
+    fn fades_out(self) -> bool {
+        !matches!(self, Card::Menu | Card::Plugin)
     }
 }
 
@@ -308,8 +326,10 @@ impl App {
     pub(crate) fn track_card(&mut self, card: Card, open: bool) {
         let shown = self.card_fx(card).shown;
         if shown != open {
-            let duration = if open { DIALOG_IN } else { DIALOG_OUT };
-            let motion = self.clock(duration).map(|clock| (open, clock));
+            let motion = (open || card.fades_out())
+                .then(|| self.clock(if open { card.opening() } else { DIALOG_OUT }))
+                .flatten()
+                .map(|clock| (open, clock));
             let fx = self.card_fx(card);
             fx.shown = open;
             fx.motion = motion;
@@ -335,6 +355,15 @@ impl App {
         fx.motion = Some((true, enter));
     }
 
+    /// 返回 `card` 出现时展开的位置（逻辑像素）：从触发它的菜单或按钮那一侧长大，居中的卡片从中心。
+    pub(crate) fn card_origin(&self, card: Card, rect: cpui_render::Rect) -> (f32, f32) {
+        match card {
+            Card::Picker => self.picker_origin(rect),
+            Card::Bar => (rect.x + rect.w / 2.0, rect.y),
+            _ => (rect.x + rect.w / 2.0, rect.y + rect.h / 2.0),
+        }
+    }
+
     /// 返回 `card` 的动画状态。
     pub(crate) fn card_fx(&mut self, card: Card) -> &mut CardFx {
         match card {
@@ -343,6 +372,8 @@ impl App {
             Card::Dialog => &mut self.motion.dialog_card,
             Card::Alert => &mut self.motion.alert_card,
             Card::Search => &mut self.motion.search_card,
+            Card::Menu => &mut self.motion.menu_card,
+            Card::Plugin => &mut self.motion.plugin_card,
         }
     }
 
@@ -456,6 +487,8 @@ impl App {
         self.motion.dialog_card.settle();
         self.motion.alert_card.settle();
         self.motion.search_card.settle();
+        self.motion.menu_card.settle();
+        self.motion.plugin_card.settle();
         if self.settings.motion.is_none() {
             self.settings.cache = None;
         }
@@ -595,6 +628,8 @@ impl App {
             || self.motion.dialog_card.motion.is_some()
             || self.motion.alert_card.motion.is_some()
             || self.motion.search_card.motion.is_some()
+            || self.motion.menu_card.motion.is_some()
+            || self.motion.plugin_card.motion.is_some()
             || self.settings.mode_slide.is_some()
             || self.settings.switch_slide.is_some()
             || self.settings.key_slide.is_some()
@@ -684,9 +719,9 @@ impl App {
     /// 当前悬停目标对应的提示延迟：行尾 Git Blame 卡片更长，普通提示用 [`TOOLTIP_DELAY`]。
     pub(crate) fn tooltip_delay(&self) -> Duration {
         if matches!(self.pointer.hover, Hover::InlineBlame(_)) {
-            crate::theme::BLAME_HOVER_DELAY
+            winc_theme::BLAME_HOVER_DELAY
         } else {
-            crate::theme::TOOLTIP_DELAY
+            winc_theme::TOOLTIP_DELAY
         }
     }
 
@@ -790,6 +825,10 @@ pub(crate) struct Motions {
     pub(crate) alert_card: animation::CardFx,
     /// 在文件中查找的对话框出现、消失的动画。
     pub(crate) search_card: animation::CardFx,
+    /// 窗口内绘制的菜单出现的动画。
+    pub(crate) menu_card: animation::CardFx,
+    /// 插件输入对话框出现的动画。
+    pub(crate) plugin_card: animation::CardFx,
     /// 开关 Git、终端模块时，视图切换器中的「提交」一段、状态栏的终端开关和分支名
     /// 出现、消失的动画。
     pub(crate) module_fx: animation::ModuleFx,

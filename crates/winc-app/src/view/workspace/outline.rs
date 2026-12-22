@@ -15,8 +15,8 @@ use winc_i18n::t;
 use super::*;
 use crate::app::{Focus, OUTLINE_GAP, OUTLINE_TOP, OutlineTarget, outline_has_children};
 use crate::icons::SymbolGlyph;
-use crate::layout::tree_row_slot;
-use crate::theme::{BUTTON_SMALL, TREE_INDENT};
+use winc_layout::tree_row_slot;
+use winc_theme::{BUTTON_SMALL, TREE_INDENT};
 
 /// 第一级箭头的中心离标题行底色左边的距离（逻辑像素），与文件树第一级目录的箭头同一列。
 const ARROW: f32 = 10.0;

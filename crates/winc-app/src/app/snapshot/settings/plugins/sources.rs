@@ -243,12 +243,12 @@ fn a_source_with_more_than_32_plugins_scrolls_installs_the_chosen_and_stops_past
     // 各行在 Tab 顺序中只占一项：从行上按 Tab 到「全选」，Shift+Tab 回到原来的行。
     app.plugin_input_key(&Key::Named(NamedKey::Tab));
     let focus = app.overlays.plugin_input.as_ref().unwrap().focus;
-    assert_eq!(focus, crate::layout::PluginInputPart::Remember);
+    assert_eq!(focus, winc_layout::PluginInputPart::Remember);
     app.pointer.modifiers = winit::keyboard::ModifiersState::SHIFT;
     app.plugin_input_key(&Key::Named(NamedKey::Tab));
     app.pointer.modifiers = winit::keyboard::ModifiersState::empty();
     let focus = app.overlays.plugin_input.as_ref().unwrap().focus;
-    assert_eq!(focus, crate::layout::PluginInputPart::Field(39));
+    assert_eq!(focus, winc_layout::PluginInputPart::Field(39));
 
     // 滚轮回到顶部后点击第一行取消勾选，再点击「安装」。
     app.wheel_plugin_input(layout.max_scroll * 2.0);

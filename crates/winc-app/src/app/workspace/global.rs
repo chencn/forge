@@ -10,23 +10,23 @@ use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
 use cpui_render::Rect;
-use winc_core::text::line_slice;
-use winc_editor::{
-    DocumentId, LineMatch, ProjectSearch, Query, ReplacePreview, replace_in_document,
-    replace_in_file, untitled_id,
-};
+use winc_editor::{DocumentId, LineMatch, ProjectSearch, Query, ReplacePreview, untitled_id};
 use winc_i18n::t;
 
 use super::*;
 use crate::app::animation::Presence;
 use crate::app::input::context_menu::MenuCommand;
-use crate::layout::{PanelButton, PanelParts, PanelTool, RowAction, SidebarView};
+use winc_layout::{PanelButton, PanelParts, PanelTool, RowAction, SidebarView};
 
+mod export;
 mod motion;
 mod open;
+mod replace;
 mod tree;
 
+pub(in crate::app::workspace) use export::{EXPORT_MAX_FILE_BYTES, EXPORT_MAX_TOTAL_BYTES};
 pub use motion::ResultMotion;
+use replace::ReplaceTally;
 pub(crate) use tree::{ResultLayout, ResultTree};
 
 /// 搜索条件变化之后到开始搜索之间的等待时间。
@@ -58,36 +58,8 @@ impl ResultRow {
     }
 }
 
-/// 跨文件替换的统计。
-#[derive(Debug, Default)]
-struct ReplaceTally {
-    /// 有替换的文件数。
-    files: usize,
-    /// 替换的总处数。
-    count: usize,
-    /// 有替换且已打开的文件数：替换在文档中进行，尚未保存。
-    opened: usize,
-    /// 替换失败的文件，每项是文件名和原因（显示给用户的文字）。
-    failed: Vec<String>,
-}
-
-impl ReplaceTally {
-    /// 记录文件 `path` 的替换结果：成功时为替换的处数，失败时为原因；`open` 表示文件已打开。
-    fn add(&mut self, path: &Path, result: Result<usize, String>, open: bool) {
-        match result {
-            Ok(n) => {
-                self.files += usize::from(n > 0);
-                self.count += n;
-                self.opened += usize::from(open && n > 0);
-            }
-            Err(e) => {
-                let name = winc_editor::display_name(path);
-                let message = t!("workspace-replace-failed-file", name = name, error = e);
-                self.failed.push(message);
-            }
-        }
-    }
-}
+/// 单个未打开文件的后台替换任务：记录文件路径与完成通知通道。
+type RowReplace = (PathBuf, mpsc::Receiver<(PathBuf, Result<usize, String>)>);
 
 /// 全局搜索面板的状态。
 pub struct GlobalSearch {
@@ -149,8 +121,8 @@ pub struct GlobalSearch {
     pub browse: Option<(Instant, bool)>,
     /// 正在后台写回磁盘的跨文件替换：接收统计结果的通道，以及开始替换时结果列表中的总处数。
     replacing: Option<(mpsc::Receiver<ReplaceTally>, usize)>,
-    /// 正在后台替换的单个未打开文件：每个文件一个通道，接收路径和替换的处数（或失败的原因）。
-    row_replacing: Vec<mpsc::Receiver<(PathBuf, Result<usize, String>)>>,
+    /// 正在后台替换的单个未打开文件：记录路径与接收通道，防止同一文件并发读写或与全部替换冲突。
+    row_replacing: Vec<RowReplace>,
     /// 展开后的结果行；结果、显示方式或折叠状态变化时重新生成。
     rows: Vec<ResultRow>,
     /// 生成 `rows` 时结果的版本号和显示方式。
@@ -256,7 +228,7 @@ impl GlobalSearch {
     pub(crate) fn settled_field_heights(&self) -> (f32, f32) {
         let height = |lines: usize| {
             let extra = lines.clamp(1, FIELD_MAX_LINES) - 1;
-            crate::layout::PANEL_FIELD + extra as f32 * FIELD_LINE
+            winc_layout::PANEL_FIELD + extra as f32 * FIELD_LINE
         };
         (height(self.field_lines.0), height(self.field_lines.1))
     }
@@ -413,8 +385,7 @@ impl App {
     /// 返回侧栏中顶栏以下的区域，搜索面板绘制在这里。
     pub(crate) fn panel_rect(&self) -> Rect {
         let s = self.layout.sidebar;
-        let top = self.layout.sidebar_header.y;
-        Rect::new(s.x, top, s.w, (s.bottom() - top).max(0.0))
+        Rect::new(s.x, TOP_BAR_END, s.w, (s.bottom() - TOP_BAR_END).max(0.0))
     }
 
     /// 返回搜索面板各部分的布局。
@@ -671,7 +642,7 @@ impl App {
     pub(crate) fn result_actions(&self, index: usize) -> (Option<Rect>, Rect) {
         match self.panels.global.overflow {
             Some(overflow) if overflow.index == index => overflow.actions,
-            _ => crate::layout::row_actions(
+            _ => winc_layout::row_actions(
                 self.result_row_rect(index),
                 self.panels.global.replace_open,
             ),
@@ -783,310 +754,6 @@ impl App {
 
         self.clamp_results_scroll();
         self.reset_blink();
-        self.request_redraw();
-    }
-
-    /// 弹出确认框，用户确认后执行全部替换。
-    ///
-    /// 未打开的文件会直接写回磁盘且无法撤销，因此须先确认；确认后经事件循环进入
-    /// [`App::replace_all_confirmed`]。搜索未完成、结果被截断或不全、没有结果时不弹出确认框，
-    /// 改为在状态栏提示原因。
-    pub(in crate::app) fn ask_replace_all(&mut self) {
-        let g = &self.panels.global;
-
-        if g.replacing.is_some() {
-            self.flash(t!("workspace-replace-all-busy"));
-        } else if g.due.is_some() || g.engine.is_running() {
-            self.flash(t!("workspace-replace-all-searching"));
-        } else if g.engine.is_truncated() {
-            self.flash(t!(
-                "workspace-replace-all-too-many",
-                max = winc_editor::MAX_RESULTS
-            ));
-        } else if g.engine.gave_up() {
-            self.flash(t!("editor-replace-all-gave-up"));
-        } else if g.engine.remote_failed() {
-            self.flash(t!("workspace-replace-all-remote-failed"));
-        } else if g.engine.total() == 0 {
-            self.flash(t!("workspace-replace-all-nothing"));
-        } else {
-            self.confirm_replace_all();
-        }
-
-        self.request_redraw();
-    }
-
-    /// 弹出全部替换的确认框。
-    ///
-    /// 主文本写明文件数、匹配数和替换文字，说明文本提示操作无法撤销。
-    /// 「替换」为默认按钮（`↩`），「取消」对应 `Esc`。
-    fn confirm_replace_all(&mut self) {
-        let total = self.panels.global.engine.total();
-        if self.window.handle.is_some() {
-            use crate::app::AlertButton;
-            let files = self.panels.global.engine.results.len();
-            let replacement = self.panels.global.replace.text();
-            let message = if replacement.is_empty() {
-                t!(
-                    "workspace-replace-all-confirm-delete",
-                    files = files,
-                    total = total
-                )
-            } else {
-                // 替换文字完整显示、不截短，便于用户核对；过长时提示框自动折行。
-                t!(
-                    "workspace-replace-all-confirm",
-                    files = files,
-                    total = total,
-                    replacement = replacement
-                )
-            };
-            let buttons = vec![
-                AlertButton::new(t!("workspace-replace-all-button")),
-                AlertButton::cancel(t!("common-cancel")),
-            ];
-            let warning = t!("workspace-replace-all-warning");
-            self.show_alert(&message, warning, buttons, None, move |index, _| {
-                (index == 0).then_some(UserEvent::ReplaceAllConfirmed(total))
-            });
-            return;
-        }
-
-        // 没有窗口（测试中）时直接替换。
-        self.replace_all_confirmed(total);
-    }
-
-    /// 处理确认框上的全部替换确认。
-    ///
-    /// 仅当结果与弹出确认框时相同（期间没有重新搜索、总处数不变）时替换；
-    /// 否则在状态栏说明原因，不替换用户未确认的结果。
-    pub(in crate::app) fn replace_all_confirmed(&mut self, total: usize) {
-        let g = &self.panels.global;
-        if g.due.is_some() || g.engine.is_running() || g.engine.total() != total {
-            self.flash(t!("workspace-replace-all-changed"));
-            return;
-        }
-        self.replace_all_global();
-    }
-
-    /// 替换结果列表中剩余的全部匹配，在状态栏提示结果，之后重新搜索。
-    ///
-    /// 已打开的文件在文档中替换，在界面线程完成；没有打开的文件需要逐个读取、写回磁盘，文件数可达
-    /// 数千个，在后台完成，结束后由 [`App::poll_replace_all`] 提示结果。
-    pub(in crate::app) fn replace_all_global(&mut self) {
-        let Some(query) = self.panels.global.engine.query().cloned() else {
-            return;
-        };
-        // 只替换结果列表中剩余的匹配；用户已从结果中移除的不替换。结果替换完就作废（最后重新
-        // 搜索），直接取走，不复制；引擎随即清空，结果行跟着重排，即使之后没能重新搜索也不会
-        // 指向已取走的结果。
-        let expected = self.panels.global.engine.total();
-        let files_left = std::mem::take(&mut self.panels.global.engine.results);
-        self.panels.global.engine.clear();
-        self.panels.global.rebuild_rows();
-        let replacement = self.panels.global.replace.text().to_owned();
-        self.panels.global.replace.remember();
-
-        let mut tally = ReplaceTally::default();
-        let mut closed = Vec::new();
-        for file in files_left {
-            match self.document_at(&file.path) {
-                Some(doc) => {
-                    let result = replace_in_document(doc, &query, &replacement, &file.matches)
-                        .map_err(str::to_owned);
-                    tally.add(&file.path, result, true);
-                }
-                // 已经关闭的未命名文档没有可以替换的内容。
-                None if untitled_id(&file.path).is_some() => {}
-                None => closed.push(file),
-            }
-        }
-        if closed.is_empty() {
-            self.sync_lsp_documents();
-            self.finish_replace_all(tally, expected);
-            return;
-        }
-
-        let (sender, receiver) = mpsc::channel();
-        self.panels.global.replacing = Some((receiver, expected));
-        self.spawn_then(UserEvent::Replaced, move || {
-            for file in &closed {
-                let result = replace_in_file(&file.path, &query, &replacement, &file.matches);
-                tally.add(&file.path, result, false);
-            }
-            let _ = sender.send(tally);
-        });
-    }
-
-    /// 收取后台完成的替换，提示结果：单个文件的替换（[`App::replace_row`]）和跨文件替换。
-    pub(in crate::app) fn poll_replace_all(&mut self) {
-        let mut rows = Vec::new();
-        self.panels
-            .global
-            .row_replacing
-            .retain(|receiver| match receiver.try_recv() {
-                Ok(done) => {
-                    rows.push(done);
-                    false
-                }
-                Err(mpsc::TryRecvError::Empty) => true,
-                Err(mpsc::TryRecvError::Disconnected) => false,
-            });
-        for (path, result) in rows {
-            self.row_replaced(path, result);
-        }
-
-        let Some((receiver, expected)) = &self.panels.global.replacing else {
-            return;
-        };
-        let Ok(tally) = receiver.try_recv() else {
-            return;
-        };
-        let expected = *expected;
-        self.panels.global.replacing = None;
-        self.finish_replace_all(tally, expected);
-    }
-
-    /// 提示跨文件替换的结果 `tally`，之后重新搜索；`expected` 是替换前结果列表中的总处数。
-    fn finish_replace_all(&mut self, tally: ReplaceTally, expected: usize) {
-        let ReplaceTally {
-            files,
-            count,
-            opened,
-            failed,
-        } = tally;
-        let mut message = t!("workspace-replace-all-done", files = files, count = count);
-
-        if opened > 0 {
-            message.push_str(&t!("workspace-replace-all-unsaved", opened = opened));
-        }
-
-        let stale = expected.saturating_sub(count);
-        if failed.is_empty() && stale > 0 {
-            message.push_str(&t!("workspace-replace-all-stale", stale = stale));
-        }
-
-        // 部分文件未能写入时在右上角提示，状态栏的消息容易错过。
-        match failed.first() {
-            Some(first) => {
-                message.push_str(&t!(
-                    "workspace-replace-all-failed",
-                    count = failed.len(),
-                    error = first.as_str()
-                ));
-                self.notify(NoticeKind::Warning, message);
-            }
-            None => self.flash(message),
-        }
-        self.run_global_search();
-    }
-
-    /// 替换文件 `path` 中 `matches` 对应的匹配：已打开的文件改在文档里，没有打开的写回磁盘。
-    ///
-    /// 成功时返回替换的处数，以及文件是否已打开。
-    ///
-    /// # Errors
-    ///
-    /// 替换失败时（例如文件无法读写）返回失败原因。
-    fn replace_in_path(
-        &mut self,
-        path: &Path,
-        query: &Query,
-        replacement: &str,
-        matches: &[LineMatch],
-    ) -> Result<(usize, bool), String> {
-        match self.document_at(path) {
-            Some(doc) => replace_in_document(doc, query, replacement, matches)
-                .map(|n| (n, true))
-                .map_err(str::to_owned),
-            None => replace_in_file(path, query, replacement, matches).map(|n| (n, false)),
-        }
-    }
-
-    /// 替换第 `index` 个结果行：目录行替换其中各个文件剩余的全部匹配，文件行替换该文件中剩余的
-    /// 全部匹配，匹配行只替换这一处。
-    fn replace_row(&mut self, index: usize) {
-        let Some(&row) = self.panels.global.rows().get(index) else {
-            return;
-        };
-        let Some(query) = self.panels.global.engine.query().cloned() else {
-            return;
-        };
-        let g = &self.panels.global;
-        let targets: Vec<(PathBuf, Vec<LineMatch>, Option<usize>)> = match row {
-            ResultRow::Match(f, m) => {
-                let file = &g.engine.results[f];
-                vec![(file.path.clone(), vec![file.matches[m].clone()], Some(m))]
-            }
-            ResultRow::Dir(_) | ResultRow::File(_) => (g.row_files(row).into_iter())
-                .map(|f| &g.engine.results[f])
-                .map(|file| (file.path.clone(), file.matches.clone(), None))
-                .collect(),
-        };
-        let replacement = self.panels.global.replace.text().to_owned();
-        for (path, matches, m) in targets {
-            self.replace_matches((&query, &replacement), path, matches, m);
-        }
-        self.after_results_changed(index);
-    }
-
-    /// 替换文件 `path` 中的 `matches`：`m` 是只替换其中一处时它的序号。
-    ///
-    /// 已打开的文件在文档中替换。没有打开的文件需要读取、替换并写回磁盘（最大可达 4 GB），
-    /// 在后台进行：这些匹配先从结果中移除，完成后由 [`App::row_replaced`] 提示结果，
-    /// 并在后台重新搜索该文件。
-    fn replace_matches(
-        &mut self,
-        (query, replacement): (&Query, &str),
-        path: PathBuf,
-        matches: Vec<LineMatch>,
-        m: Option<usize>,
-    ) {
-        if self.document_at(&path).is_none() {
-            // 已经关闭的未命名文档：没有可以替换的内容，移出结果。
-            if untitled_id(&path).is_some() {
-                self.panels.global.engine.remove_file(&path);
-                return;
-            }
-            match m {
-                None => self.panels.global.engine.remove_file(&path),
-                Some(m) => self.panels.global.engine.remove_match(&path, m),
-            }
-            let (sender, receiver) = mpsc::channel();
-            self.panels.global.row_replacing.push(receiver);
-            let (query, replacement) = (query.clone(), replacement.to_owned());
-            self.spawn_then(UserEvent::Replaced, move || {
-                let result = replace_in_file(&path, &query, &replacement, &matches);
-                let _ = sender.send((path, result));
-            });
-            return;
-        }
-        let result = self
-            .replace_in_path(&path, query, replacement, &matches)
-            .map(|(n, _)| n > 0);
-
-        match result {
-            Ok(true) => {}
-            Ok(false) => self.flash(t!("workspace-replace-stale")),
-            Err(e) => self.notify(
-                NoticeKind::Error,
-                t!("workspace-replace-failed", error = e.to_string()),
-            ),
-        }
-
-        // 只重新搜索这一个文件，避免结果列表被整个清空再重建。
-        let rope = self.result_rope(&path);
-        self.panels.global.engine.refresh_file(&path, rope.as_ref());
-    }
-
-    /// 后台替换完没有打开的文件 `path`：替换失败或匹配已经过时时提示，之后在后台重新搜索该文件。
-    fn row_replaced(&mut self, path: PathBuf, result: Result<usize, String>) {
-        match result {
-            Ok(0) => self.flash(t!("workspace-replace-stale")),
-            Ok(_) => {}
-            Err(e) => self.notify(NoticeKind::Error, t!("workspace-replace-failed", error = e)),
-        }
-        self.panels.global.engine.refresh_files([(path, None)]);
         self.request_redraw();
     }
 
@@ -1396,39 +1063,6 @@ impl App {
         self.set_focus(focus);
     }
 
-    /// 处理替换输入框中的 `↩`：选中的是一处匹配时替换它并跳到下一处；没有选中匹配时只选中下一处，
-    /// 再次执行才替换，使用户先看到再替换。
-    ///
-    /// 焦点留在替换输入框。
-    pub(in crate::app) fn replace_from_field(&mut self) {
-        if self.global_stale() {
-            self.run_global_search();
-            return;
-        }
-
-        let focus = self.focus;
-        let selected = self.panels.global.selected_row();
-
-        match selected.map(|i| (i, self.panels.global.rows()[i])) {
-            Some((index, ResultRow::Match(..))) => {
-                self.replace_row(index);
-
-                // 替换后原位置上是下一处匹配；该文件的匹配都已替换时，
-                // 原位置可能是下一个文件的文件行。
-                match self.panels.global.selected_row() {
-                    Some(i) if matches!(self.panels.global.rows()[i], ResultRow::Match(..)) => {
-                        self.open_result(i, false, false);
-                    }
-                    Some(_) => self.next_result(false),
-                    None => {}
-                }
-            }
-            _ => self.next_result(false),
-        }
-
-        self.set_focus(focus);
-    }
-
     /// 执行结果行菜单里的命令 `command`：作用于文件 `path` 的文件行（`m` 为 `None`），或其中
     /// 第 `m` 处匹配。
     ///
@@ -1460,275 +1094,6 @@ impl App {
             MenuCommand::OpenSearchInEditor => self.open_search_results_in_editor(),
             _ => {}
         }
-    }
-
-    /// 把当前全局搜索结果的全部匹配行（同一行多处匹配仅输出一次）复制到剪贴板。
-    pub(in crate::app) fn copy_all_global_search_results(&mut self) {
-        let text = self.collect_engine_lines(&self.panels.global.engine);
-        self.copy_search_text(text);
-    }
-
-    /// 把非空的搜索结果文本写入剪贴板并给出轻提示。
-    pub(super) fn copy_search_text(&mut self, text: String) {
-        if text.is_empty() {
-            return;
-        }
-        self.set_clipboard(text, false);
-        self.flash(t!("workspace-search-line-copied"));
-    }
-
-    /// 把第 `index` 个结果行（匹配行）所在那一行的文字复制到剪贴板，不带行尾。
-    ///
-    /// 预览去掉了行首空白、可能截去两端，所以取原文：文件打开着时取文档里的（可能还没保存），
-    /// 否则读磁盘上的文件；都取不到（超大文件、刚被删掉）时才用预览。
-    fn copy_result_line(&mut self, index: usize) {
-        let Some(&ResultRow::Match(f, m)) = self.panels.global.rows().get(index) else {
-            return;
-        };
-        let file = &self.panels.global.engine.results[f];
-        let found = &file.matches[m];
-        let text = self
-            .line_text(&file.path, found.line)
-            .unwrap_or_else(|| found.preview.clone());
-        self.set_clipboard(text, false);
-        self.flash(t!("workspace-search-line-copied"));
-    }
-
-    /// 将当前全局搜索结果按文件与行号整理后打开到新的可编辑未命名标签页，便于二次搜索、编辑或保存。
-    ///
-    /// 已打开文档和较小的本地文件会读出完整行文（避免日志长行被侧栏预览截断），远端或超大文件
-    /// 回退到预览文本，不阻塞界面线程。
-    pub(in crate::app) fn open_search_results_in_editor(&mut self) {
-        if !self
-            .panels
-            .global
-            .engine
-            .results
-            .iter()
-            .any(|f| !f.matches.is_empty())
-        {
-            return;
-        }
-        let query = self.panels.global.query.text().to_owned();
-        let (text, targets) = self.format_engine_results(&self.panels.global.engine, &query);
-        self.open_formatted_search_results(&query, &text, targets);
-    }
-
-    /// 将已整理好的搜索结果文本打开到新的可编辑未命名标签页，并记录各行对应的原始位置。
-    pub(super) fn open_formatted_search_results(
-        &mut self,
-        query: &str,
-        text: &str,
-        targets: Vec<Option<SearchEditorTarget>>,
-    ) {
-        let title = search_editor_title(query);
-        let index = self.editor.open_untitled_with(&title, text);
-        let doc = &self.editor.documents[index];
-        let (id, revision) = (doc.id, doc.revision);
-        let open: HashSet<DocumentId> = self.editor.documents.iter().map(|d| d.id).collect();
-        self.panels
-            .global
-            .result_editors
-            .retain(|doc_id, _| open.contains(doc_id));
-        if !targets.is_empty() {
-            self.panels.global.result_editors.insert(
-                id,
-                SearchEditorLinks {
-                    revision,
-                    lines: targets,
-                },
-            );
-        }
-        self.set_focus(Focus::Editor);
-        self.relayout();
-        self.ensure_caret_visible();
-        self.request_redraw();
-    }
-
-    /// 返回当前结果标签页中字符位置 `pos` 所在行对应的原始文件、行号和列号；文档已被编辑、
-    /// 不是结果标签页或该行不可跳转时返回 `None`。
-    pub(in crate::app) fn search_result_target_at(
-        &self,
-        pos: usize,
-    ) -> Option<(PathBuf, Option<usize>, usize)> {
-        let doc = self.editor.active()?;
-        let links = self
-            .panels
-            .global
-            .result_editors
-            .get(&doc.id)
-            .filter(|links| links.revision == doc.revision)?;
-        let (line, col) = doc.text().pos_to_line_col(pos);
-        let target = links.lines.get(line)?.as_ref()?;
-        let col = match (target.line, target.text_col) {
-            (Some(_), Some(start)) => col.saturating_sub(start),
-            _ => 0,
-        };
-        Some((target.path.clone(), target.line, col))
-    }
-
-    /// 打开结果标签页中一行对应的原始文件；有行号时把光标放到第 `line` 行第 `col` 列（从 0 起）。
-    pub(in crate::app) fn open_search_result_target(
-        &mut self,
-        path: &Path,
-        line: Option<usize>,
-        col: usize,
-    ) {
-        let then = move |app: &mut App| {
-            if let Some(line) = line {
-                app.jump_to(line, col, 0);
-            }
-        };
-        if untitled_id(path).is_some() {
-            self.open_untitled_result(path, then);
-        } else {
-            self.open_path_then(path, then);
-        }
-    }
-
-    /// 将搜索结果整理为按文件分组、行号右对齐的纯文本（同一行多处匹配仅输出一次），同时返回
-    /// 每一行对应的原始位置。
-    pub(super) fn format_engine_results(
-        &self,
-        engine: &ProjectSearch,
-        query: &str,
-    ) -> (String, Vec<Option<SearchEditorTarget>>) {
-        use std::fmt::Write;
-
-        let files = engine
-            .results
-            .iter()
-            .filter(|f| !f.matches.is_empty())
-            .count();
-        let total: usize = engine.results.iter().map(|f| f.matches.len()).sum();
-        let more = if engine.is_truncated() || engine.gave_up() || engine.remote_failed() {
-            "+"
-        } else {
-            ""
-        };
-        let summary = t!(
-            "workspace-search-summary",
-            files = files,
-            total = total,
-            more = more
-        );
-        let mut out = String::new();
-        let mut targets = Vec::new();
-        let single = query.replace('\r', "").replace('\n', "↵");
-        if single.is_empty() {
-            let _ = writeln!(out, "# {summary}");
-        } else {
-            let _ = writeln!(out, "# {summary} — {single}");
-        }
-        targets.push(None);
-        let mut budget = EXPORT_MAX_TOTAL_BYTES;
-        for file in &engine.results {
-            if file.matches.is_empty() {
-                continue;
-            }
-            out.push('\n');
-            targets.push(None);
-            let _ = writeln!(out, "{}:", file.relative);
-            targets.push(Some(SearchEditorTarget {
-                path: file.path.clone(),
-                line: None,
-                text_col: None,
-            }));
-            let max_line = file.matches.last().map_or(1, |m| m.line + 1);
-            let width = max_line.to_string().len().max(2);
-            self.visit_file_match_lines(file, &mut budget, |line_idx, text, full| {
-                let prefix = format!("  {:>width$}: ", line_idx + 1);
-                let _ = writeln!(out, "{prefix}{text}");
-                targets.push(Some(SearchEditorTarget {
-                    path: file.path.clone(),
-                    line: Some(line_idx),
-                    text_col: full.then_some(prefix.len()),
-                }));
-            });
-        }
-        (out, targets)
-    }
-
-    /// 收集搜索结果中全部匹配行的原文（同一行多处匹配仅输出一次），按换行拼接。
-    pub(in crate::app) fn collect_engine_lines(&self, engine: &ProjectSearch) -> String {
-        let mut out = String::new();
-        let mut budget = EXPORT_MAX_TOTAL_BYTES;
-        for file in &engine.results {
-            if file.matches.is_empty() {
-                continue;
-            }
-            self.visit_file_match_lines(file, &mut budget, |_, text, _| {
-                if !out.is_empty() {
-                    out.push('\n');
-                }
-                out.push_str(text);
-            });
-        }
-        out
-    }
-
-    /// 按行去重遍历 `file` 中的所有匹配行，优先取已打开文档或小文件的完整原文，否则回退到预览；
-    /// 回调第三个参数表示是否为完整行文（未因侧栏预览被截断）。
-    fn visit_file_match_lines(
-        &self,
-        file: &winc_editor::FileResult,
-        budget: &mut u64,
-        mut emit: impl FnMut(usize, &str, bool),
-    ) {
-        let open_doc = self.result_document(&file.path);
-        let disk_text = if open_doc.is_none()
-            && untitled_id(&file.path).is_none()
-            && !winc_backend::is_remote(&file.path)
-        {
-            winc_backend::fs::metadata(&file.path)
-                .ok()
-                .filter(|meta| meta.len <= EXPORT_MAX_FILE_BYTES && meta.len <= *budget)
-                .and_then(|meta| {
-                    let bytes = winc_backend::fs::read(&file.path).ok()?;
-                    *budget = budget.saturating_sub(meta.len);
-                    Some(winc_editor::encoding::decode_unknown(&bytes).0)
-                })
-        } else {
-            None
-        };
-        let disk_lines: Option<Vec<&str>> = disk_text.as_deref().map(|t| t.lines().collect());
-        let mut last_line = None;
-        for m in &file.matches {
-            if last_line == Some(m.line) {
-                continue;
-            }
-            last_line = Some(m.line);
-            let line = if let Some(doc) = open_doc {
-                let text = doc.text();
-                (m.line < text.line_count()).then(|| {
-                    text.line_prefix(m.line, winc_core::text::MAX_LINE_BYTES)
-                        .slice()
-                        .to_string()
-                })
-            } else if let Some(lines) = &disk_lines {
-                lines.get(m.line).map(|s| (*s).to_owned())
-            } else {
-                None
-            };
-            let full = line.is_some();
-            let text = line.as_deref().unwrap_or(&m.preview);
-            emit(m.line, text, full);
-        }
-    }
-
-    /// 返回文件 `path` 第 `line` 行（从 0 起）的文字，不带行尾；见 [`Self::copy_result_line`]。
-    pub(super) fn line_text(&self, path: &Path, line: usize) -> Option<String> {
-        if let Some(doc) = self.result_document(path) {
-            let rope = doc.text().rope()?;
-            return (line < rope.len_lines()).then(|| line_slice(rope, line).to_string());
-        }
-        // 未命名文档的键不是路径，不读磁盘。
-        if untitled_id(path).is_some() {
-            return None;
-        }
-        let bytes = winc_backend::fs::read(path).ok()?;
-        let (text, _) = winc_editor::encoding::decode_unknown(&bytes);
-        text.lines().nth(line).map(str::to_owned)
     }
 
     /// 处理第 `index` 个结果行上悬停时出现的按钮 `action` 的点击。
@@ -1775,28 +1140,6 @@ impl App {
         self.reset_blink();
         self.request_redraw();
     }
-}
-
-/// 导出或复制搜索结果时，单个离线文件与一次操作读取原文的字节上限。
-const EXPORT_MAX_FILE_BYTES: u64 = 8 * 1024 * 1024;
-const EXPORT_MAX_TOTAL_BYTES: u64 = 32 * 1024 * 1024;
-
-/// 生成搜索结果标签页的标题：把多行查询压为单行，并在过长时截断。
-fn search_editor_title(query: &str) -> String {
-    const MAX_CHARS: usize = 24;
-    let single = query.replace(['\r', '\n'], " ");
-    let trimmed = single.trim();
-    if trimmed.is_empty() {
-        return t!("workspace-sidebar-search").to_owned();
-    }
-    let mut chars = trimmed.chars();
-    let short: String = chars.by_ref().take(MAX_CHARS).collect();
-    let shown = if chars.next().is_some() {
-        format!("{short}…")
-    } else {
-        short
-    };
-    t!("workspace-search-editor-title", query = shown)
 }
 
 #[cfg(test)]

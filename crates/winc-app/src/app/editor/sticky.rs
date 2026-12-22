@@ -223,6 +223,10 @@ impl App {
         let Some(doc) = self.editor.active_mut() else {
             return;
         };
+        // 固定行取自上一次绘制，此后切换或缩短的文档中可能已没有这一行。
+        if doc.is_pending() || row.line >= doc.text().line_count() {
+            return;
+        }
         let content = doc.text().line_content(row.line);
         use text::CellLayout;
         let units = self.metrics.text_x(origin - doc.scroll_x).units(x);

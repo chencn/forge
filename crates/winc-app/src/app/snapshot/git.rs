@@ -15,7 +15,7 @@ use crate::app::git::Target;
 use crate::app::git::commit::CommitGroup;
 use crate::app::git::form::FormKind;
 use crate::app::{CommitRow, CommitTarget, DiffTarget};
-use crate::keymap::Action;
+use winc_keymap::Action;
 
 use super::*;
 
@@ -396,8 +396,7 @@ fn press_alert(app: &mut App, button: usize) {
         return;
     }
     let rect = app.overlays.alert.as_ref().unwrap().parts.buttons[button];
-    app.on_mouse_move(rect.x + 4.0, rect.y + 4.0);
-    app.alert_mouse_down();
+    click(app, (rect.x + 4.0, rect.y + 4.0));
 }
 
 /// 在测试仓库 `dir` 中运行 `git` 命令，失败时 panic。
@@ -432,9 +431,6 @@ fn git_app_in(name: &str, long: bool, dark: bool) -> Option<(App, PathBuf)> {
 
 fn open_git_app(dir: &Path, dark: bool) -> Option<(App, PathBuf)> {
     let mut app = app_with(dir, dark);
-    // 这些用例按原来的默认布局（勾选式、平铺）编写，显式写出来避免受 Git 模块默认值影响。
-    app.config.git_staging_area = Some(false);
-    app.config.git_commit_tree = Some(false);
     app.settings_toggle(Setting::GitModule);
     if git_unusable(&app) {
         return None;

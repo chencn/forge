@@ -7,7 +7,7 @@ use winc_config::plugin::Platforms;
 
 use super::super::hidden::{self, Clause, Hidden, Need, Shown};
 use super::*;
-use crate::layout::PluginShownLine;
+use winc_layout::PluginShownLine;
 
 /// 返回栏 `bar` 上按钮的种类名称。
 fn button_kind(bar: ButtonLocation) -> &'static str {

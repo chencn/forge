@@ -33,14 +33,21 @@ pub enum SaveChoice {
     Discard,
     /// 取消，不关闭任何内容。
     Cancel,
+    /// 关闭目录时，未命名的文档留在窗口里，不再属于该目录。
+    Keep,
 }
 
 impl SaveChoice {
     /// 提示框按钮的顺序，下标即按钮序号。
     ///
     /// `NSAlert` 的按钮按序号从右向左排列，因此从右向左依次为：保存（`↩`，默认按钮）、
-    /// 取消（`Esc`）、不保存（`⌘D`）。
-    const BUTTONS: [SaveChoice; 3] = [SaveChoice::Save, SaveChoice::Cancel, SaveChoice::Discard];
+    /// 取消（`Esc`）、不保存（`⌘D`）、保留为未命名（只在关闭目录时出现）。
+    const BUTTONS: [SaveChoice; 4] = [
+        SaveChoice::Save,
+        SaveChoice::Cancel,
+        SaveChoice::Discard,
+        SaveChoice::Keep,
+    ];
 
     /// 返回按钮序号 `index` 对应的选择；序号超出范围时视为取消。
     fn from_index(index: usize) -> SaveChoice {
@@ -58,6 +65,13 @@ pub struct SavePrompt {
     pub request: Option<CloseRequest>,
     /// 有未保存修改、需要询问的文档，按保存顺序排列。
     pub dirty: Vec<DocumentId>,
+    /// 关闭目录时留在窗口里的未命名文档，关闭后不再属于该目录。
+    pub keep: Vec<DocumentId>,
+}
+
+/// 文档是否是有未保存内容的未命名文档。
+pub(in crate::app) fn is_unsaved_untitled(doc: &Document) -> bool {
+    doc.path.is_none() && doc.title.is_none() && !doc.terminal && doc.is_dirty()
 }
 
 impl App {
@@ -73,6 +87,9 @@ impl App {
 
     /// 一次关闭多个标签：没有修改的直接关闭，有修改的合并为一次询问。
     pub(in crate::app) fn close_tabs(&mut self, ids: Vec<DocumentId>) {
+        if ids.is_empty() {
+            return;
+        }
         if !self.confirm_editor_terminal_tabs(&ids) {
             self.request_close(CloseRequest::Tabs(ids));
         }
@@ -126,7 +143,7 @@ impl App {
 
     /// 处理关闭窗口：标题栏左侧的关闭按钮、`⇧⌘W`，以及没有标签时的 `⌘W`；开了关闭前确认
     /// 时先询问。
-    pub(crate) fn request_close_window(&mut self) {
+    pub(in crate::app) fn request_close_window(&mut self) {
         if self.is_settings_window() {
             self.close_settings();
             return;
@@ -220,7 +237,7 @@ impl App {
     }
 
     /// 关闭目录（项目名菜单中的「关闭目录」）：先记录它的现场，再关闭所有标签和终端，回到开始页。
-    pub(crate) fn close_folder(&mut self) {
+    pub(in crate::app) fn close_folder(&mut self) {
         if self.editor.workspace.is_none() {
             return;
         }
@@ -242,6 +259,12 @@ impl App {
         let mut owns_dirty_sources = false;
         let request = match request {
             CloseRequest::Tabs(mut ids) => {
+                // 没有要关闭的标签（或确认期间标签已经关闭）时不做处理，避免无谓排版、重绘，或
+                // 在空窗口上误触发 `close_when_empty`。
+                ids.retain(|&id| self.editor.index_of(id).is_some());
+                if ids.is_empty() {
+                    return;
+                }
                 let sources = self.unused_diff_documents(&ids);
                 owns_dirty_sources = sources
                     .iter()
@@ -313,13 +336,14 @@ impl App {
         };
 
         if dirty.is_empty() {
-            self.finish_close(request);
+            self.finish_close(request, &[]);
             return;
         }
 
         self.closing.prompt = Some(SavePrompt {
             request: Some(request),
             dirty,
+            keep: Vec::new(),
         });
         self.show_save_prompt();
     }
@@ -337,6 +361,10 @@ impl App {
             .filter_map(|&id| self.editor.document(id))
             .map(|d| d.name().into_owned())
             .collect();
+        // 关闭目录时，未命名的文档可以留在窗口里，不必保存。
+        let keeps = prompt.request == Some(CloseRequest::CloseFolder)
+            && (prompt.dirty.iter())
+                .any(|&id| self.editor.document(id).is_some_and(is_unsaved_untitled));
 
         let (message, detail, save) = if let [name] = names.as_slice() {
             (
@@ -369,7 +397,7 @@ impl App {
         if self.window.handle.is_none() {
             return;
         }
-        let buttons = vec![
+        let mut buttons = vec![
             AlertButton::new(save).mnemonic('s'),
             AlertButton::cancel(t!("common-cancel")),
             AlertButton {
@@ -378,6 +406,11 @@ impl App {
             }
             .mnemonic('n'),
         ];
+        let mut detail = detail;
+        if keeps {
+            buttons.push(AlertButton::new(t!("workspace-close-keep-untitled")).mnemonic('k'));
+            detail = format!("{detail}\n\n{}", t!("workspace-close-keep-detail"));
+        }
         let shown = self.show_alert(&message, &detail, buttons, None, move |index, _| {
             Some(UserEvent::SaveChoice(SaveChoice::from_index(index)))
         });
@@ -402,13 +435,34 @@ impl App {
             }
             SaveChoice::Discard => {
                 if let Some(request) = prompt.request {
-                    self.finish_close(request);
+                    self.finish_close(request, &prompt.keep);
                 }
             }
             SaveChoice::Save => self.save_then_close(prompt),
+            SaveChoice::Keep => self.keep_untitled(prompt),
         }
 
         self.request_redraw();
+    }
+
+    /// 关闭目录时选择了「保留为未命名」：未命名的文档留在窗口里，其余有修改的文档再询问一次
+    /// 保存还是放弃。
+    ///
+    /// 在真正关闭之前不改动任何文档和备份，中途取消时一切照旧。
+    fn keep_untitled(&mut self, mut prompt: SavePrompt) {
+        if prompt.request != Some(CloseRequest::CloseFolder) {
+            return;
+        }
+        let (keep, dirty): (Vec<_>, Vec<_>) = (prompt.dirty.iter().copied())
+            .partition(|&id| self.editor.document(id).is_some_and(is_unsaved_untitled));
+        prompt.keep = keep;
+        prompt.dirty = dirty;
+        if prompt.dirty.is_empty() {
+            self.save_then_close(prompt);
+        } else {
+            self.closing.prompt = Some(prompt);
+            self.show_save_prompt();
+        }
     }
 
     /// 「全部保存」：依次保存所有有未保存修改的文档，先保存有路径的，再为未命名的逐个弹出
@@ -439,6 +493,7 @@ impl App {
         self.save_then_close(SavePrompt {
             request: None,
             dirty,
+            keep: Vec::new(),
         });
     }
 
@@ -471,13 +526,15 @@ impl App {
         }
 
         match prompt.request {
-            Some(request) => self.finish_close(request),
+            Some(request) => self.finish_close(request, &prompt.keep),
             None => self.request_redraw(),
         }
     }
 
     /// 在所有未保存的修改都已保存或放弃之后，执行 `request` 对应的关闭。
-    fn finish_close(&mut self, request: CloseRequest) {
+    ///
+    /// 关闭目录时 `keep` 中的文档不关闭，留在没有目录的窗口里。
+    fn finish_close(&mut self, request: CloseRequest, keep: &[DocumentId]) {
         match request {
             CloseRequest::Tabs(ids) => {
                 self.remove_tabs(&ids);
@@ -500,7 +557,7 @@ impl App {
                 self.open_folder_now(&folder);
             }
             CloseRequest::CloseFolder => {
-                self.remove_all_tabs();
+                self.remove_tabs_except(keep);
                 self.close_all_terminal_tabs();
                 self.set_terminal_open(false);
                 self.close_folder_now();
@@ -551,6 +608,7 @@ impl App {
         self.stage_closed_workspace();
         self.close_all_terminal_tabs();
         self.remove_all_tabs();
+        self.discard_debugging();
         if self.editor.workspace.is_some() {
             self.close_folder_now();
         }
@@ -577,9 +635,17 @@ impl App {
     }
 
     fn remove_all_tabs(&mut self) {
+        self.remove_tabs_except(&[]);
+    }
+
+    /// 关闭除 `keep` 之外的所有标签，不询问。
+    fn remove_tabs_except(&mut self, keep: &[DocumentId]) {
         // 各窗格的文档都关掉：先合并成一个窗格。
         self.unsplit_editor();
-        let ids: Vec<DocumentId> = self.editor.documents.iter().map(|d| d.id).collect();
+        let ids: Vec<DocumentId> = (self.editor.documents.iter())
+            .map(|d| d.id)
+            .filter(|id| !keep.contains(id))
+            .collect();
         self.remove_tabs(&ids);
     }
 
@@ -616,6 +682,9 @@ impl App {
     /// 关闭的标签。全部去掉以后才重新排版一次：逐个排版时，中途轮到当前的每个文档都会按自动换行
     /// 整篇折一遍，下一步又被去掉。
     pub(in crate::app) fn take_tabs(&mut self, ids: &[DocumentId], closing: bool) -> Vec<Document> {
+        if ids.is_empty() {
+            return Vec::new();
+        }
         // 前台窗格的标签全部关掉时窗格随之去掉：先记下现在的样子，供过渡使用。
         if self.editor.panes.is_split() && self.editor.tabs().iter().all(|d| ids.contains(&d.id)) {
             self.capture_panes();
@@ -700,10 +769,7 @@ impl App {
         if let Some(doc) = &closed {
             self.forget_preview_tab(doc.id);
             self.debug.forget_opened(doc.id);
-            if doc.run_pane {
-                // 关闭「运行」页签只收起工具窗口，不结束仍在运行的会话。
-                self.hide_run_pane_session(doc.id);
-            } else if doc.terminal {
+            if doc.terminal {
                 self.close_editor_terminal_session(doc.id);
             }
             self.cancel_load(doc.id);

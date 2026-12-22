@@ -15,7 +15,7 @@ use winc_editor::git::PluginTrees;
 use super::*;
 use crate::app::git::unusable;
 use crate::app::input::context_menu::MenuLabel;
-use crate::layout::{SettingRow, plugin_update_button};
+use winc_layout::{SettingRow, plugin_update_button};
 
 mod all;
 

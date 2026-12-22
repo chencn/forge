@@ -14,11 +14,6 @@ fn open_markdown(app: &mut App, dir: &Path, text: &str) -> PathBuf {
     path
 }
 
-fn text(app: &App) -> String {
-    let doc = app.editor.active().unwrap();
-    doc.text_range(0, doc.text().end_pos()).unwrap()
-}
-
 fn selected(app: &App) -> String {
     let doc = app.editor.active().unwrap();
     let range = doc.selection.range();

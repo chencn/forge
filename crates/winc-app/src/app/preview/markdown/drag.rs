@@ -548,7 +548,7 @@ impl MarkdownPreview {
         if x < left || x > laid.left + laid.width() {
             return None;
         }
-        let top = area.y + laid.pad - crate::layout::drawn_scroll(self.scroll());
+        let top = area.y + laid.pad - winc_layout::drawn_scroll(self.scroll());
         let y = y - top;
         // 按块的上边缘划分整个纵向范围，块之间的间距归上一块：指针从一段移向下一段时把手
         // 不消失。
@@ -769,7 +769,7 @@ impl MarkdownPreview {
     /// 返回第 `block` 块在屏幕上的上边缘（窗口坐标，逻辑像素，含过渡动画的偏移）。
     pub(crate) fn block_top(&self, block: usize) -> Option<f32> {
         let laid = self.layout.as_ref()?;
-        let y = self.area.y + laid.pad - crate::layout::drawn_scroll(self.scroll())
+        let y = self.area.y + laid.pad - winc_layout::drawn_scroll(self.scroll())
             + laid.tops.get(block)?;
         Some(y + self.motion.as_ref().map_or(0.0, |m| m.offset(block)))
     }
@@ -1178,7 +1178,7 @@ impl App {
         let boundary = geometry.boundary;
         let center = geometry.center
             - (self.preview.markdown.area.y + laid.pad
-                - crate::layout::drawn_scroll(self.preview.markdown.scroll()));
+                - winc_layout::drawn_scroll(self.preview.markdown.scroll()));
         let left = laid.left;
         let target = match element {
             Element::Block(block) => Boundary::Block(block),
@@ -1239,7 +1239,7 @@ impl App {
             return;
         };
         let content =
-            y - (area.y + laid.pad - crate::layout::drawn_scroll(self.preview.markdown.scroll()));
+            y - (area.y + laid.pad - winc_layout::drawn_scroll(self.preview.markdown.scroll()));
         let Some(parsed) = self.preview.markdown.parsed.as_ref() else {
             return;
         };

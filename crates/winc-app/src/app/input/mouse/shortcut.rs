@@ -1,6 +1,6 @@
 //! 绑定到快捷键的鼠标键：中键和两个侧键（见 `Stroke::from_mouse`），可以带修饰键。
 
-use crate::keymap::{self, Context, Lookup, Stroke};
+use winc_keymap::{Context, Lookup, Stroke};
 
 use super::*;
 
@@ -51,11 +51,11 @@ impl App {
         };
         // 切换之后才知道按下处的区域：编辑区和终端里限定区域的绑定都留给切换之后。
         let switch = global.then(|| self.press_switch_context(x, y)).flatten();
-        let table = keymap::current();
+        let table = winc_keymap::current();
         let has_scoped = |context| {
-            let area = |b: &keymap::Binding| !b.when.covers(Context::Other);
+            let area = |b: &winc_keymap::Binding| !b.when.covers(Context::Other);
             matches!(
-                keymap::lookup_allowed(&table, stroke, None, context, area),
+                winc_keymap::lookup_allowed(&table, stroke, None, context, area),
                 Lookup::Run(_)
             )
         };
@@ -69,7 +69,7 @@ impl App {
         if scoped && global {
             return false;
         }
-        let Lookup::Run(actions) = keymap::lookup(&table, stroke, None, context) else {
+        let Lookup::Run(actions) = winc_keymap::lookup(&table, stroke, None, context) else {
             return false;
         };
         if scoped

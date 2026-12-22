@@ -39,12 +39,6 @@ fn keys(app: &mut App, keys: &str) {
     }
 }
 
-/// 返回当前文档的文本。
-fn text(app: &App) -> String {
-    let doc = app.editor.active().unwrap();
-    doc.text_range(0, doc.text().end_pos()).unwrap()
-}
-
 /// 返回当前文档主选区的端点。
 fn head(app: &App) -> usize {
     app.editor.active().unwrap().selection.head

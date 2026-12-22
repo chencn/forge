@@ -11,6 +11,12 @@ impl App {
             MenuCommand::PluginContribution(index) => {
                 MenuLabel::plain(self.plugin_menu_title(index))
             }
+            MenuCommand::Locale(i) => MenuLabel::plain(
+                self.locale_choices()
+                    .get(i)
+                    .map(|(_, label)| label.as_str())
+                    .unwrap_or_default(),
+            ),
             MenuCommand::CommitChangelistMove(Some(id)) => {
                 let name = self
                     .git
@@ -21,12 +27,6 @@ impl App {
                     .map_or("", |l| l.name.as_str());
                 MenuLabel::plain(name)
             }
-            MenuCommand::Locale(i) => MenuLabel::plain(
-                self.locale_choices()
-                    .get(i)
-                    .map(|(_, label)| label.as_str())
-                    .unwrap_or_default(),
-            ),
             MenuCommand::PluginButton(index) => MenuLabel::plain(&self.plugin_button_title(index)),
             MenuCommand::Language(index)
             | MenuCommand::UseLanguage(index)
@@ -92,9 +92,13 @@ impl App {
                     .get(i)
                     .map_or("", |source| &source.name),
             ),
-            MenuCommand::NamedTheme(dark, i) => {
-                MenuLabel::plain(self.themes.list(dark).get(i).map_or("", ThemeEntry::name))
-            }
+            MenuCommand::NamedTheme(dark, i) => MenuLabel::plain(
+                self.appearance
+                    .themes
+                    .list(dark)
+                    .get(i)
+                    .map_or("", ThemeEntry::name),
+            ),
             MenuCommand::ImportKeymap(i) => {
                 let source = self.settings.import_sources.get(i);
                 let name = source.map_or("", |s| s.name.as_str());
@@ -123,23 +127,22 @@ impl App {
             }
             MenuCommand::RunSelect(i) => {
                 let entry = self.run.list.get(i);
-                // 配置行只有图标和名称一行，命令行收在悬停提示里。
+                // 名字就是命令时不重复显示。
+                let subtitle = entry.and_then(|e| {
+                    let c = &e.config;
+                    if self.config_running(e) {
+                        Some(t!(
+                            "terminal-run-menu-running",
+                            command = c.command.as_str()
+                        ))
+                    } else {
+                        (c.command != c.name).then(|| c.command.clone())
+                    }
+                });
                 MenuLabel {
                     title: entry.map(|e| self.run.label(e)).unwrap_or_default(),
-                    subtitle: None,
-                    tooltip: entry.and_then(|e| {
-                        let c = &e.config;
-                        if self.config_running(e) {
-                            Some(t!(
-                                "terminal-run-menu-running",
-                                command = c.command.as_str()
-                            ))
-                        } else if c.command != c.name {
-                            Some(c.command.clone())
-                        } else {
-                            None
-                        }
-                    }),
+                    subtitle,
+                    tooltip: None,
                 }
             }
             // 暂存区视图中这两项是暂存、取消暂存；勾选式下是勾选、取消勾选。
@@ -195,7 +198,11 @@ impl App {
                 }
             }
             MenuCommand::NewTerminalShell(i) | MenuCommand::NewEditorTerminalShell(i) => {
-                let shell = self.terminal_shell_list().into_iter().nth(i);
+                let shells = match command {
+                    MenuCommand::NewTerminalShell(_) => self.terminal_menu_shells(),
+                    _ => self.terminal_shell_list(),
+                };
+                let shell = shells.into_iter().nth(i);
                 MenuLabel {
                     title: shell.as_ref().map(|s| s.name.clone()).unwrap_or_default(),
                     subtitle: shell.map(|s| s.command),
@@ -267,13 +274,20 @@ impl App {
             }
             MenuCommand::ToolAuto | MenuCommand::ToolPreset(_) => self.tool_label(command),
             MenuCommand::LspServerChoice(i) => self.lsp_server_label(i),
-            MenuCommand::LspLogOf(i) => match &self.overlays.context_menu {
-                Some(ContextMenu {
+            MenuCommand::LspInfo(i) | MenuCommand::LspLogOf(i) => {
+                let Some(ContextMenu {
                     target: MenuTarget::Lsp(id),
                     ..
-                }) => self.lsp_log_label(*id, i),
-                _ => MenuLabel::plain(""),
-            },
+                }) = &self.overlays.context_menu
+                else {
+                    return MenuLabel::plain("");
+                };
+                if matches!(command, MenuCommand::LspInfo(_)) {
+                    self.lsp_info_label(*id, i)
+                } else {
+                    self.lsp_log_label(*id, i)
+                }
+            }
             MenuCommand::LogSquashCommits => {
                 let target = self.overlays.context_menu.as_ref().map(|m| &m.target);
                 let count = match target {
@@ -305,10 +319,9 @@ impl App {
             MenuCommand::FormRemote(i) => {
                 MenuLabel::plain(self.git.remotes.get(i).map_or("", String::as_str))
             }
-            MenuCommand::LogRepo(_)
-            | MenuCommand::LogAuthor(1..)
-            | MenuCommand::LogSince(1..)
-            | MenuCommand::LogPath(1..) => MenuLabel::plain(&self.log_filter_label(command)),
+            MenuCommand::LogSince(days @ 1..) => {
+                MenuLabel::plain(&crate::app::git::log::since_label(days))
+            }
             MenuCommand::GitBranch(..)
             | MenuCommand::GitFetch
             | MenuCommand::GitPush
@@ -370,7 +383,11 @@ impl App {
                 }
             }
             _ => {
-                let branch = self.current_branch_label();
+                let branch = if in_log && self.active_log_root() != self.git.root.as_deref() {
+                    "HEAD".to_owned()
+                } else {
+                    self.current_branch_label()
+                };
                 MenuLabel::plain(&t!("menu-log-cherry-pick-onto", branch = branch))
             }
         }

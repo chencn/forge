@@ -3,7 +3,7 @@
 use cpui_render::{Font, Frame, Rect};
 
 use crate::app::{App, Hover};
-use crate::theme::RADIUS_POPUP;
+use winc_theme::RADIUS_POPUP;
 
 /// 编译状态离预览右上角的距离（逻辑像素）。
 const MARGIN: f32 = 12.0;

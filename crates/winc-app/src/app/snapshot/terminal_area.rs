@@ -70,3 +70,30 @@ fn terminal_editor_alt_drag_moves_a_single_live_session_instead_of_duplicating_i
     );
     std::fs::remove_dir_all(dir).unwrap();
 }
+
+#[test]
+fn renaming_a_split_terminal_survives_repainting_the_other_pane() {
+    let (mut app, dir, _) = terminal_app("terminal-editor-rename");
+    app.terminal.tabs.push(TermTab::new(2, app.terminal_size()));
+    app.move_terminal_to_editor();
+    let left = app.editor.active().unwrap().id;
+    app.move_terminal_tab_to_editor(
+        2,
+        TabDrop::Split {
+            pane: app.editor.panes.focused,
+            axis: Axis::Row,
+            before: false,
+        },
+    );
+    let right = app.editor.active().unwrap().id;
+    paint(&mut app);
+    let tab = app.hits.tabs[0].tab;
+    right_click(&mut app, (tab.x + tab.w / 2.0, tab.y + tab.h / 2.0));
+    app.run_menu_command(MenuCommand::RenameTerminal);
+    paint(&mut app);
+    app.on_ime(winit::event::Ime::Commit("server".into()));
+    app.finish_terminal_rename(true);
+    let titles = [left, right].map(|id| app.editor.document(id).unwrap().title.as_deref());
+    assert_eq!(titles, [Some("session"), Some("server")]);
+    std::fs::remove_dir_all(dir).unwrap();
+}

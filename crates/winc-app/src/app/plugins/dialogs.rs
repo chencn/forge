@@ -21,12 +21,12 @@ use super::interface::{Conditions, OwnedPluginTarget, PluginTarget, add_patterns
 use super::platforms::matches_platform;
 use super::secrets;
 use super::*;
-use crate::keymap::Action;
-use crate::layout::{
+use winc_keymap::Action;
+use winc_layout::{
     PluginInputFooterSpec, PluginInputGroupSpec, PluginInputLayout, PluginInputPart,
     PluginInputRowSpec,
 };
-use crate::theme::{DIALOG_BUTTON_PAD, DIALOG_BUTTON_W};
+use winc_theme::{DIALOG_BUTTON_PAD, DIALOG_BUTTON_W};
 
 /// 对话框命令按钮解析后的执行目标。
 #[derive(Debug, Clone, PartialEq, Eq)]

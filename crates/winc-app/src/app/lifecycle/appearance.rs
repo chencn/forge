@@ -2,6 +2,18 @@
 
 use super::*;
 
+/// 窗口的外观主题列表与背景图状态。
+pub(crate) struct AppearanceState {
+    /// 配置中的主题选择；`Auto` 时跟随系统外观。
+    pub theme_choice: ThemeChoice,
+    /// 同一进程内各窗口共享的主题列表。
+    pub(crate) themes: Arc<Themes>,
+    /// 最近一次在本窗口修改主题文件后重新读取目录的时刻。
+    pub(crate) themes_edited_at: Option<Instant>,
+    /// 窗口背景图的状态。
+    pub(crate) wallpaper: super::wallpaper::WallpaperState,
+}
+
 /// 独立设置窗口在 100% 缩放下的最小尺寸（逻辑像素）。
 pub(super) fn settings_window_min(zoom: f32) -> (f64, f64) {
     let zoom = f64::from(zoom);
@@ -72,7 +84,7 @@ impl App {
 
     /// 应用主题选择：`Auto` 交由系统决定，`Dark`、`Light` 固定为指定外观。
     pub(in crate::app) fn apply_theme(&mut self, choice: ThemeChoice) {
-        self.theme_choice = choice;
+        self.appearance.theme_choice = choice;
         // macOS 要先解除窗口的固定外观，才能取得系统的外观。
         #[cfg(target_os = "macos")]
         if let Some(window) = &self.window.handle {
@@ -116,7 +128,8 @@ impl App {
     pub(crate) fn system_theme_changed(&mut self, theme: Theme) {
         #[cfg(target_os = "macos")]
         self.defer_traffic_lights();
-        if self.palette.dark != (theme == Theme::Dark) && forced_theme(&self.theme_choice).is_none()
+        if self.palette.dark != (theme == Theme::Dark)
+            && forced_theme(&self.appearance.theme_choice).is_none()
         {
             // 窗口的系统外观（标题栏、系统菜单、输入法窗口）一并切换。
             #[cfg(windows)]
@@ -137,12 +150,12 @@ impl App {
 
     /// 深色（`dark`）或浅色外观时用的主题在列表中的位置。
     pub(crate) fn theme_slot(&self, dark: bool) -> usize {
-        configured_theme_slot(&self.config, &self.themes, dark)
+        configured_theme_slot(&self.config, &self.appearance.themes, dark)
     }
 
     /// 深色（`dark`）或浅色外观时用的主题。
     pub(crate) fn theme_palette(&self, dark: bool) -> Arc<Palette> {
-        Arc::clone(&self.themes.list(dark)[self.theme_slot(dark)].palette)
+        Arc::clone(&self.appearance.themes.list(dark)[self.theme_slot(dark)].palette)
     }
 
     /// 终端内容区使用的配色：按 `terminal.theme` 跟随窗口主题，或固定使用已选的浅色/深色主题。
@@ -189,7 +202,7 @@ impl App {
     pub(in crate::app) fn replace_themes(&mut self, themes: Arc<Themes>) {
         use crate::app::input::context_menu::MenuTarget;
 
-        self.themes = themes;
+        self.appearance.themes = themes;
         if matches!(self.settings.hover, Some(SettingsPart::NamedTheme(..))) {
             self.settings.hover = None;
         }
@@ -247,10 +260,17 @@ impl App {
 
 /// 创建字体系统并在 Windows 上同步系统的 `ClearType` 抗锯齿设置。
 pub(crate) fn new_font_system(set: &FontSet) -> Result<FontSystem, cpui_render::Error> {
-    let fonts = FontSystem::new(set)?;
+    Ok(font_system_from_preload(cpui_render::FontPreload::new(
+        set,
+    )?))
+}
+
+/// 由后台预加载的字体创建字体系统，并在 Windows 上同步系统的 `ClearType` 抗锯齿设置。
+pub(crate) fn font_system_from_preload(preload: cpui_render::FontPreload) -> FontSystem {
+    let fonts = FontSystem::from_preload(preload);
     #[cfg(windows)]
     fonts.set_desktop_settings(crate::windows::desktop_text_settings());
-    Ok(fonts)
+    fonts
 }
 
 /// 按 Windows 字体平滑设置构造渲染层的桌面文字抗锯齿参数。
@@ -338,8 +358,18 @@ pub(crate) fn font_set(config: &Config) -> FontSet {
         .then(crate::cjk_language)
         .flatten()
         .map(str::to_owned);
+    let mono_features = configured_font_features(&config.editor_font_features);
+    fonts.features.mono = mono_features.clone();
     // 终端未单独配置字体时字体组为空，使用编辑区的字体。
-    let terminal = FontStack::monospaced(terminal).weight(FontWeight(terminal_font_weight(config)));
+    let mut terminal =
+        FontStack::monospaced(terminal).weight(FontWeight(terminal_font_weight(config)));
+    let terminal_features = match &config.terminal_font_features {
+        Some(_) => configured_font_features(&config.terminal_font_features),
+        None => mono_features,
+    };
+    if !terminal_features.is_empty() {
+        terminal = terminal.features(terminal_features);
+    }
     let terminal = fonts.add(terminal);
     let prose = fonts.add(FontStack::proportional(configured_fonts(
         &config.markdown_font,
@@ -375,6 +405,14 @@ pub(in crate::app) fn configured_fonts(configured: &Option<String>) -> Vec<FontS
         winc_config::FontRequest::Path(path) => FontSpec::Path(path),
     };
     requests.into_iter().map(spec).collect()
+}
+
+/// 把配置中的 OpenType 字体特性字符串转为渲染层的 [`cpui_render::FontFeature`] 列表。
+fn configured_font_features(configured: &Option<String>) -> Vec<cpui_render::FontFeature> {
+    winc_config::parse_font_features(configured.as_deref())
+        .into_iter()
+        .map(|(tag, value)| cpui_render::FontFeature::new(tag, value))
+        .collect()
 }
 
 /// 配置的字体列表中第一个不可用的字体，及其写法和原因；都可用或未配置时返回 `None`。

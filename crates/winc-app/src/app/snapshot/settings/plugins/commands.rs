@@ -310,8 +310,8 @@ fn queued_terminal_runs_survive_setting_changes_and_report_removal() {
 
 #[test]
 fn a_printed_folder_opens_here_or_in_a_new_window_and_only_inside_the_working_directory() {
-    use crate::layout::PluginInputPart;
     use crate::winc::{Request, Winc};
+    use winc_layout::PluginInputPart;
 
     let dir = search_folder("plugin-open-folder");
     let parent = dir.join("clones");

@@ -8,7 +8,7 @@ use winc_i18n::t;
 use super::*;
 use crate::app::input::context_menu::{MenuCommand, MenuTarget};
 use crate::app::plugins::PluginCatalog;
-use crate::layout::{PluginInputPart, Setting, SettingsPage};
+use winc_layout::{PluginInputPart, Setting, SettingsPage};
 
 fn cpp_manifest() -> &'static str {
     r#"{

@@ -12,7 +12,7 @@ use winc_backend::remote::{Host, Shell};
 use winc_config::RunConfig;
 use winc_pty::scripts::single_quoted;
 
-use super::super::helper::{Launch, host_env, posix_dir, terminal_ssh_args};
+use super::super::helper::{Launch, host_env, posix_dir, remote_command_launch};
 use super::super::shells::program_path;
 use super::{ShellKind, command_line, quote};
 
@@ -38,14 +38,7 @@ pub(super) fn remote_run(config: &RunConfig, root: &Path) -> Option<Launch> {
         ShellKind::Cmd => cmd(&at, config),
         _ => posix(&at, config),
     };
-    let mut args = terminal_ssh_args(&at);
-    args.push(command);
-    Some(Launch {
-        program: Some(b"ssh".to_vec()),
-        args: args.into_iter().map(String::into_bytes).collect(),
-        login: false,
-        cwd: Vec::new(),
-    })
+    Some(remote_command_launch(&at, command, true))
 }
 
 /// 登录 shell 为 POSIX 写法（Unix 主机，或 Windows 主机上的 Git Bash 等）时的远端命令：进入目录，
@@ -57,8 +50,13 @@ pub(super) fn remote_run(config: &RunConfig, root: &Path) -> Option<Launch> {
 fn posix(at: &Location, config: &RunConfig) -> String {
     let host = winc_backend::remote::host(&at.target);
     let own = crate::app::remote::hosts::shell(&at.target);
+    let fallback = if at.target.is_container() {
+        "${SHELL:-/bin/sh}"
+    } else {
+        "$SHELL"
+    };
     let shell = (own.as_deref().and_then(program_path))
-        .map_or("$SHELL".to_owned(), |shell| single_quoted(&shell));
+        .map_or_else(|| fallback.to_owned(), |shell| single_quoted(&shell));
     let words = host_env::posix_env_words(&at.target, &config.env);
     let env = match words.is_empty() {
         true => String::new(),

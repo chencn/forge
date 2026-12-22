@@ -1,7 +1,7 @@
 //! 设置浮层的按键处理。
 
 use super::*;
-use crate::layout::Setting;
+use winc_layout::Setting;
 
 impl App {
     /// 处理设置浮层的按键，包括搜索、文本编辑和控件导航。
@@ -43,7 +43,6 @@ impl App {
                     self.settings_named_key(*key);
                 }
                 _ if cmd && base == "f" => self.focus_settings_search(),
-                _ if cmd && base == "v" => self.paste(),
                 _ => self.on_key_field(event, base, cmd),
             }
             return;
@@ -62,15 +61,14 @@ impl App {
                 Key::Named(NamedKey::Tab) => {
                     self.settings_move(!self.pointer.modifiers.shift_key())
                 }
-                // 粘贴通过 `paste` 处理，其他文本操作交给输入框。
-                _ if cmd && base == "v" => self.paste(),
+                // 文本操作交给输入框。
                 _ => self.on_key_field(event, base, cmd),
             }
             return;
         }
 
         // 「快捷键」页没有设置行：按键交给页内的搜索框。
-        if self.settings.selected.page() == crate::layout::SettingsPage::Keys
+        if self.settings.selected.page() == winc_layout::SettingsPage::Keys
             && !self.settings_searching()
         {
             self.set_focus(Focus::KeySearch);
@@ -105,7 +103,6 @@ impl App {
                 true
             }),
             _ if cmd && matches!(base, "," | "w") => self.close_settings(),
-            _ if cmd && base == "v" => self.paste(),
             _ => self.on_key_field(event, base, cmd),
         }
     }
@@ -145,7 +142,7 @@ impl App {
             if self.close_plugin_settings() {
                 return;
             }
-            if self.settings.selected.page() == crate::layout::SettingsPage::Plugins
+            if self.settings.selected.page() == winc_layout::SettingsPage::Plugins
                 && !self.settings.plugin_query.text().is_empty()
             {
                 self.settings.plugin_query.set_text("");

@@ -56,8 +56,6 @@ fn files_with_conflict_markers_are_not_committed() {
         return;
     }
     let mut app = app_with(&dir.join("src/main.rs"), false);
-    // 这个用例按勾选式提交视图编写，显式关闭暂存区布局。
-    app.config.git_staging_area = Some(false);
     app.settings_toggle(Setting::GitModule);
     if git_unusable(&app) {
         return;
@@ -326,8 +324,6 @@ fn merge_review_app(name: &str, dark: bool) -> Option<(App, PathBuf)> {
     git(&["commit", "-q", "--no-edit"]);
 
     let mut app = app_with(&dir, dark);
-    // 日志详情按平铺列表验证，显式关闭树形显示。
-    app.config.git_commit_tree = Some(false);
     app.settings_toggle(Setting::GitModule);
     if git_unusable(&app) {
         return None;

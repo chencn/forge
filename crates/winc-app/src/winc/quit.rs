@@ -11,8 +11,6 @@ use super::{Winc, WindowKey};
 pub(super) struct Quitting {
     asking: Option<Asking>,
     rest: Vec<WindowKey>,
-    /// 这次退出是安装更新触发的：请其他窗口退出时也跳过终端确认。
-    force: bool,
     /// 已同意退出的各窗口同意时会丢失的修改（[`App::unsaved_on_quit`]）。
     ///
     /// 别的窗口还在询问时，已同意退出的窗口仍可编辑；全部同意后与当时比较，又有修改的窗口
@@ -55,12 +53,10 @@ impl Winc {
                 .map(|slot| slot.key)
                 .collect();
             rest.sort_by_key(|key| Some(*key) != active);
-            let force = self.windows.iter().any(|slot| slot.app.closing.force_quit);
             let (asking, agreed) = (None, Vec::new());
             self.quitting = Some(Quitting {
                 asking,
                 rest,
-                force,
                 agreed,
             });
         }
@@ -143,10 +139,6 @@ impl Winc {
         let active = self.active_key();
         self.windows.sort_by_key(|slot| Some(slot.key) == active);
         for slot in &mut self.windows {
-            // 同一系统窗口里后台项目先记现场、当前项目最后记，`State::last` 才会是当前项目。
-            for parked in &mut slot.parked {
-                parked.app.prepare_exit();
-            }
             slot.app.prepare_exit();
         }
         // 各窗口提交的现场先写完：进程结束前文件里是全的，下面的写入也排在它们之后。
@@ -159,13 +151,8 @@ impl Winc {
     /// 该窗口正在进行其他询问（例如关闭标签时的保存确认）时，退出请求不会打断该询问，
     /// 记为推迟。
     fn ask_to_quit(&mut self, key: WindowKey) {
-        let force = self.quitting.as_ref().is_some_and(|q| q.force);
         let deferred = self.by_key(key).is_some_and(|app| {
-            if force {
-                app.request_quit_for_update();
-            } else {
-                app.request_quit();
-            }
+            app.request_quit();
             !app.closing.quit_requested && app.closing_pending() && !app.quit_pending()
         });
         if let Some(quitting) = &mut self.quitting {
@@ -183,15 +170,13 @@ impl Winc {
         crate::updates::cancel_restart();
         for slot in &mut self.windows {
             slot.app.closing.quit_requested = false;
-            slot.app.closing.force_quit = false;
         }
     }
 
-    /// 退出时记下其他项目/窗口开着的目录（`State::others`）。当前项目打开目录时由它自己记入
-    /// `State::last`，没有打开目录时记下其中的标签（`State::standalone`）。
+    /// 退出时记下其他窗口开着的目录（`State::others`），下次启动时各开一个窗口；当前窗口打开了
+    /// 目录时由它自己记入 `State::last`，没有打开目录时记下其中的标签（`State::standalone`）。
     ///
-    /// `State::others` 保留写入以兼容状态格式并供 `launch_home` 定位文件所在项目；启动时不
-    /// 自动恢复这些项目。设置里关掉了「恢复上次的会话」时不记。
+    /// 设置里关掉了「恢复上次的会话」时不记。
     pub(super) fn remember_windows(&mut self) {
         let Some(path) = self.template.as_ref().and_then(|t| t.state_path.clone()) else {
             return;
@@ -202,15 +187,9 @@ impl Winc {
         let standalone = current
             .filter(|_| reopen)
             .and_then(|slot| slot.app.standalone_session());
-        let others: Vec<PathBuf> = self
-            .windows
-            .iter()
-            .flat_map(|slot| {
-                std::iter::once((slot.key, &slot.app))
-                    .chain(slot.parked.iter().map(|p| (p.key, &p.app)))
-            })
-            .filter(|(key, app)| reopen && !app.is_settings_window() && Some(*key) != active)
-            .filter_map(|(_, app)| app.session_key())
+        let others: Vec<PathBuf> = (self.windows.iter())
+            .filter(|slot| reopen && !slot.app.is_settings_window() && Some(slot.key) != active)
+            .filter_map(|slot| slot.app.session_key())
             .collect();
         let (_, result) = State::update(&path, &State::default(), |state| {
             state.others = others;
@@ -221,9 +200,8 @@ impl Winc {
         }
     }
 
-    /// 运行期间记下当前会话和各项目目录：各窗口的目录或当前项目变了时写入状态文件，进程被结束
-    /// 或关机后下次启动仍能恢复最近/最后激活的项目。当前项目目录记入 `State::last`，其余记入
-    /// `State::others`（保留写入兼容，启动时不自动恢复）。
+    /// 运行期间记下开着的窗口：各窗口的目录或当前窗口变了时写入状态文件，进程被结束或关机后
+    /// 下次启动仍打开它们。当前窗口的目录记入 `State::last`，其余的记入 `State::others`。
     ///
     /// 每个事件处理完都调用，没变时不分配内存；写入在后台进行，退出时仍由
     /// [`Self::remember_windows`] 记下最终的现场。
@@ -239,14 +217,9 @@ impl Winc {
         let reopen = current.app.config.restore_folder != Some(false);
         // 当前窗口的目录排在最前，其余按窗口的先后。
         let open = || {
-            self.windows
-                .iter()
-                .flat_map(|slot| {
-                    std::iter::once((slot.key, &slot.app))
-                        .chain(slot.parked.iter().map(|p| (p.key, &p.app)))
-                })
-                .filter(|(_, app)| reopen && !app.is_settings_window() && !app.window.hidden)
-                .filter_map(|(key, app)| Some((Some(key) == active, app.session_path()?)))
+            (self.windows.iter())
+                .filter(|slot| reopen && !slot.app.is_settings_window() && !slot.app.window.hidden)
+                .filter_map(|slot| Some((Some(slot.key) == active, slot.app.session_path()?)))
         };
         let ordered = open()
             .filter(|(front, _)| *front)

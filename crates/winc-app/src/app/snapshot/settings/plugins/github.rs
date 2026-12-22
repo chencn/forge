@@ -111,7 +111,7 @@ fn github_token_field_keeps_the_token_in_the_credential_store() {
     app.settings_show_page(SettingsPage::Plugins);
     click_part(
         &mut app,
-        SettingsPart::PluginTab(crate::layout::PluginTab::Settings),
+        SettingsPart::PluginTab(winc_layout::PluginTab::Settings),
     );
     let row = Setting::GithubToken;
     assert_eq!(app.plugin_value_text(row).as_deref(), Some(""));

@@ -3,7 +3,7 @@
 use super::*;
 use winc_config::TerminalRightClick;
 
-use crate::keymap::latin;
+use winc_keymap::latin;
 
 impl App {
     /// 把字节写给正在看的标签里的程序：回到最新的输出；程序的输出到了下一帧马上能发，不等这一帧
@@ -164,11 +164,11 @@ impl App {
         let Some((track, _, content)) = self.terminal_scrollbar() else {
             return;
         };
-        let Some(thumb) = crate::layout::scrollbar_thumb(track, 0.0, content) else {
+        let Some(thumb) = winc_layout::scrollbar_thumb(track, 0.0, content) else {
             return;
         };
         let max = content - track.h;
-        let top = crate::layout::scroll_for_thumb(track.y, track.h, thumb.h, y, grab, max);
+        let top = winc_layout::scroll_for_thumb(track.y, track.h, thumb.h, y, grab, max);
         let lh = self.fonts.terminal_line_height;
         if let Some(tab) = self.terminal.tab_mut() {
             tab.set_scroll_position(f64::from((max - top) / lh));

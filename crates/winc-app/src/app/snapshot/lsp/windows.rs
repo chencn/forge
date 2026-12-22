@@ -209,7 +209,7 @@ fn edits_to_files_open_in_another_window_are_refused_even_when_not_attached() {
 /// 已列出的导航位置在共用服务器重启后仍沿用同一项目，不为依赖目录启动进程。
 #[test]
 fn a_listed_definition_keeps_its_source_after_restart_in_another_window() {
-    use crate::keymap::Action;
+    use winc_keymap::Action;
 
     let mut ws = workspace("lsp-definition-source-restarted");
     let project = sample_folder("lsp-definition-source-restarted-target");
@@ -564,8 +564,8 @@ fn a_new_local_lsp_choice_does_not_mask_a_read_for_another_project() {
 #[test]
 fn idle_server_shuts_down_after_last_document_closes_and_restarts_on_demand() {
     use crate::app::lsp::IDLE_SHUTDOWN_AFTER;
-    use crate::keymap::Action;
     use std::time::{Duration, Instant};
+    use winc_keymap::Action;
 
     let ws = workspace("lsp-idle-shutdown");
     let first = ws.dir.join("short.rs");

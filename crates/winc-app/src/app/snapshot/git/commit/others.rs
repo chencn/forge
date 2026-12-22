@@ -1,4 +1,4 @@
-//! 「显示全部仓库」的测试：其他仓库的更改列在当前仓库之后，点击即切换过去。
+//! 「显示全部仓库」的测试：文件选择和操作不改变当前仓库。
 
 use super::*;
 use winc_editor::git::Change;
@@ -16,8 +16,6 @@ pub(super) fn two_repositories(name: &str, dark: bool) -> Option<(App, PathBuf, 
     }
     let mut app = app_with(&dir, dark);
     app.config.repository_scan_depth = Some(1);
-    // 下面的用例按勾选式编写，显式关闭暂存区布局。
-    app.config.git_staging_area = Some(false);
     app.settings_toggle(Setting::GitModule);
     if git_unusable(&app) {
         return None;
@@ -118,4 +116,55 @@ fn the_tree_marks_changes_in_repositories_other_than_the_current_one() {
     app.remove_repository(&b);
     assert_eq!(app.git.change_of(&untracked), None);
     let _ = std::fs::remove_dir_all(a.parent().unwrap());
+}
+
+/// 两个仓库的文件相对路径完全相同，菜单只能暂存被选中仓库的文件。
+#[test]
+fn staging_a_selection_in_another_repository_keeps_the_current_index() {
+    let Some((mut app, a, b)) = two_repositories("git-other-selection", false) else {
+        return;
+    };
+    app.state.commit_all_repositories = Some(true);
+    app.git.commit.set_staging(true);
+    app.run_action(Action::ShowCommit);
+    paint(&mut app);
+    let point = |t| {
+        let r = app.hits.commit.iter().find(|(_, hit)| *hit == t).unwrap().0;
+        (r.x + r.w / 2.0, r.y + r.h / 2.0)
+    };
+    let current = point(CommitTarget::File(0));
+    let first = point(CommitTarget::OtherFile(1, 0));
+    let last = point(CommitTarget::OtherFile(1, 1));
+    click(&mut app, current);
+    app.pointer.modifiers = command_modifiers();
+    click(&mut app, first);
+    click(&mut app, last);
+    assert_eq!(
+        app.commit_selection(),
+        [b.join("src/main.rs"), b.join("src/new.rs")]
+    );
+    click(&mut app, last);
+    app.pointer.modifiers = winit::keyboard::ModifiersState::SHIFT;
+    click(&mut app, first);
+    app.pointer.modifiers = Default::default();
+    right_click(&mut app, last);
+    app.run_menu_command(MenuCommand::CommitCheck(true));
+    git_wait(&mut app, |app| !app.git.commit.other_staging_active());
+    let staged = |root: &Path| {
+        let output = Command::new(git_program())
+            .arg("-C")
+            .arg(root)
+            .args(["diff", "--cached", "--name-only"])
+            .output()
+            .unwrap();
+        assert!(output.status.success());
+        String::from_utf8(output.stdout).unwrap()
+    };
+    assert_eq!(
+        staged(&b).lines().collect::<Vec<_>>(),
+        ["src/main.rs", "src/new.rs"]
+    );
+    assert!(staged(&a).is_empty());
+    assert_eq!(app.git.root.as_ref(), Some(&a));
+    std::fs::remove_dir_all(a.parent().unwrap()).unwrap();
 }

@@ -5,19 +5,30 @@ use super::*;
 use super::{click, show_terminal};
 use crate::app::terminal::{HeaderHit, TabEnd};
 
+/// 未打开目录时，终端输出里的文件位置仍属于该终端连接的主机。
 #[test]
-fn update_quit_skips_busy_terminal_confirmation() {
-    let dir = sample_folder("terminal-update-quit");
-    let mut app = app_with(&dir.join("short.rs"), false);
-    show_terminal(&mut app, "$ spring-boot:run");
-    app.terminal.tabs[0].process = "spring-boot".into();
-    assert_eq!(app.terminal.tabs[0].busy(), Some("spring-boot"));
-
-    app.request_quit_for_update();
-    assert!(app.closing.force_quit);
-    assert!(app.closing.quit_requested);
-    assert!(app.closing.confirming.is_none());
-    std::fs::remove_dir_all(&dir).unwrap();
+fn standalone_ssh_links_resolve_on_the_terminal_host() {
+    use crate::app::terminal::link::Target;
+    let mut app = blank_app(false);
+    show_terminal(&mut app, "src/main.rs:12:3 /opt/app.rs:4");
+    let host = winc_backend::Target::new("terminal-links").unwrap();
+    let tab = &mut app.terminal.tabs[0];
+    tab.set_remote_target(Some(host.clone()));
+    tab.cwd = winc_backend::virtual_path(&host, b"/home/me")
+        .as_os_str()
+        .as_encoded_bytes()
+        .to_vec();
+    let grid = app.terminal_grid();
+    for (cell, file, line) in [(2., "/home/me/src/main.rs", 12), (20., "/opt/app.rs", 4)] {
+        app.pointer.mouse = (grid.x + cell * app.metrics.terminal_cell, grid.y + 1.);
+        app.update_terminal_link();
+        let Target::File { path, line: at, .. } = &app.terminal.pointed.as_ref().unwrap().target
+        else {
+            panic!("expected a file link");
+        };
+        assert_eq!(*path, winc_backend::virtual_path(&host, file.as_bytes()));
+        assert_eq!(*at, Some(line));
+    }
 }
 
 #[test]

@@ -12,7 +12,7 @@ use winc_typeset::{Colors, Cx, Drift, Env, LaidBlock, Out, Raw};
 use super::Key;
 use crate::app::preview::markdown::LiveLeaf;
 use crate::app::{App, Focus};
-use crate::theme::PROSE_FONT;
+use winc_theme::PROSE_FONT;
 
 /// 光标所在顶层块现在的原文，以及叶子块、光标在其中的位置（字节偏移，相对顶层块）。
 ///
@@ -35,6 +35,8 @@ pub(super) struct LiveRaw {
     prose: bool,
     /// 输入法正在组合的文字；只排入正文和表格。
     preedit: Option<Arc<str>>,
+    /// 文档中的链接引用定义（用于解析单段中的引用式链接与图片）。
+    link_defs: Option<Arc<str>>,
 }
 
 /// 读取光标所在叶子块 `live` 的顶层块现在的原文；没有光标或文档不是文本时返回 `None`。
@@ -58,6 +60,7 @@ pub(super) fn live_raw(app: &App, parsed: &Markdown, live: Option<&LiveLeaf>) ->
         caret: snap(live.at).saturating_sub(start),
         prose: live.prose,
         preedit: ((live.prose || live.table) && !preedit.is_empty()).then(|| Arc::from(preedit)),
+        link_defs: parsed.link_defs.clone(),
     })
 }
 
@@ -159,7 +162,7 @@ pub(super) fn lay_block(
     cx.memo.take_touched();
     cx.raw = raw.map(|r| {
         let (text, preedit) = (Arc::clone(&r.text), r.preedit.clone());
-        Raw::new(
+        let mut raw = Raw::new(
             text,
             r.leaf.clone(),
             r.parsed_end,
@@ -167,7 +170,9 @@ pub(super) fn lay_block(
             r.caret,
             r.prose,
             preedit,
-        )
+        );
+        raw.link_defs = r.link_defs.clone();
+        raw
     });
     cx.preedit = false;
     cx.cell = None;

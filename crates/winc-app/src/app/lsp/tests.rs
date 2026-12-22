@@ -46,6 +46,7 @@ fn diagnostics_accept_server_monotonic_versions_and_reject_regressed_versions() 
             synced: true,
             revision,
             diagnostic_version: None,
+            inactive_version: None,
             counts: (0, 0),
             pulled: (0, 0),
         },

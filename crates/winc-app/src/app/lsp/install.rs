@@ -14,7 +14,7 @@ use super::{Hub, Probe, ServerKey};
 use crate::app::plugins::program_platform;
 use crate::app::terminal::run::RunEntry;
 use crate::app::{App, NoticeAction, NoticeKind, UserEvent};
-use crate::layout::Setting;
+use winc_layout::Setting;
 
 /// 内置语言服务器的安装方式、执行目录和目标平台。
 #[derive(Debug, Clone, PartialEq, Eq)]

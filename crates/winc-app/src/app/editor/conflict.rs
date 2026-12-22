@@ -152,7 +152,7 @@ impl App {
         match doc.finish_take_disk_version(read) {
             Ok(None) => {}
             Ok(Some(undoable)) => {
-                let undo = crate::keymap::shortcut(crate::keymap::Action::Undo);
+                let undo = winc_keymap::shortcut(winc_keymap::Action::Undo);
                 self.flash(match undo {
                     Some(key) if undoable => {
                         t!(

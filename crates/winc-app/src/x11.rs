@@ -4,6 +4,8 @@
 // Xlib 调用；只读鼠标位置，不保存连接和窗口。
 #![allow(unsafe_code)]
 
+pub(crate) mod xim;
+
 use std::os::raw::{c_int, c_uint, c_ulong};
 
 use winit::raw_window_handle::{
@@ -51,4 +53,13 @@ pub fn mouse_location(window: &Window) -> Option<(f32, f32)> {
     }
     let scale = window.scale_factor() as f32;
     Some((x as f32 / scale, y as f32 / scale))
+}
+
+/// 返回 X11 窗口的 XID；不是 X11 窗口时返回 `None`。
+pub(super) fn x11_id(window: &Window) -> Option<u32> {
+    match window.window_handle().ok()?.as_raw() {
+        RawWindowHandle::Xlib(handle) => Some(handle.window as u32),
+        RawWindowHandle::Xcb(handle) => Some(handle.window.get()),
+        _ => None,
+    }
 }

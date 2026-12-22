@@ -28,6 +28,8 @@ use crate::theme::*;
 mod alert;
 mod avatar;
 mod bar_buttons;
+mod card;
+use card::draw_pop_in;
 mod controls;
 mod dialog;
 mod diff;
@@ -1702,6 +1704,11 @@ fn draw_curly_underline(
         })
         .collect();
     frame.stroke(&wave, TEXT_LINE_WIDTH, color, clip);
+}
+
+/// 键帽文字两侧各留 7 个逻辑像素。
+pub(super) fn keycap_width(app: &App, frame: &mut Frame<'_>, key: &str) -> f32 {
+    frame.measure(Font::ui(app.fonts.ui_small), key) + 14.0
 }
 
 /// 在 `row` 的右端垂直居中绘制快捷键的圆角键帽。

@@ -105,7 +105,21 @@ impl App {
 
     /// 请求按钮是否在动画中：发送中且开着动画效果时转动，结束后淡回常态。
     pub(in crate::app) fn http_animating(&self) -> bool {
-        self.http.running.is_some() && self.animations_on() || self.http.finished.is_some()
+        // 发送期间可以切换或关闭标签。只有仍在某个窗格中显示的请求文件需要逐帧重绘。
+        let shown = |id| {
+            self.editor.active().is_some_and(|doc| doc.id == id)
+                || self
+                    .editor
+                    .panes
+                    .others
+                    .iter()
+                    .any(|pane| pane.active == Some(id))
+        };
+        self.http
+            .running
+            .as_ref()
+            .is_some_and(|r| shown(r.doc) && self.animations_on())
+            || self.http.finished.as_ref().is_some_and(|f| shown(f.doc))
     }
 
     /// 当前标签页是否为 `.http` 请求文件。
@@ -369,4 +383,31 @@ pub(crate) fn send_error(error: &SendError) -> String {
             crate::web::Failure::from_curl(*code, stderr, proxied).message()
         }
     }
+}
+
+#[test]
+fn http_animation_follows_the_request_across_panes() {
+    let mut editor = winc_editor::Editor::default();
+    editor.new_untitled();
+    let doc = editor.active().unwrap().id;
+    let original = editor.panes.focused;
+    editor.split(Axis::Row).unwrap();
+    editor.new_untitled();
+    let mut app = App::for_test(editor, winc_config::Config::default());
+    let (_send, receive) = mpsc::channel();
+    app.http.running = Some(Running {
+        doc,
+        line: 0,
+        title: String::new(),
+        cancel: Cancel::default(),
+        receive,
+    });
+
+    assert!(app.http_animating());
+    assert!(app.editor.focus_pane(original));
+    app.editor.new_untitled();
+    assert!(!app.http_animating());
+    assert!(app.http_busy());
+    app.editor.close(app.editor.active.unwrap());
+    assert!(app.http_animating());
 }

@@ -1,4 +1,4 @@
-//! 表格预览的列筛选与排序弹窗绘制：使用弹出菜单的轻量无框行风格。
+//! 表格预览的列筛选与排序弹窗绘制：沿用 Winc 弹出菜单的轻量无框行风格。
 
 use cpui_render::{Color, Font, Frame, Rect, Stroke};
 use winc_i18n::t;
@@ -6,9 +6,9 @@ use winc_preview::table::{MAX_UNIQUE_VALUES, SheetFilter, SortOrder};
 
 use crate::app::App;
 use crate::icons;
-use crate::layout::drawn_scroll;
-use crate::theme::RADIUS_ROW;
 use crate::view::{fit, ui_baseline};
+use winc_layout::drawn_scroll;
+use winc_theme::RADIUS_ROW;
 
 /// 弹窗宽度（逻辑像素）。
 const POPOVER_W: f32 = 228.0;
@@ -377,7 +377,7 @@ enum CheckState {
 /// 绘制 14×14 圆角复选框。
 fn draw_checkbox(
     frame: &mut Frame<'_>,
-    p: &crate::theme::Palette,
+    p: &winc_theme::Palette,
     rect: Rect,
     state: CheckState,
     clip: Rect,

@@ -18,7 +18,7 @@ use winc_preview::table::{self, Area, Table};
 use winit::keyboard::{Key, NamedKey};
 
 use crate::app::{App, Drag, Focus, UserEvent};
-use crate::layout::{hscrollbar_thumb, scroll_for_thumb, scrollbar_thumb};
+use winc_layout::{hscrollbar_thumb, scroll_for_thumb, scrollbar_thumb};
 
 /// 后台读好的表格：文档、读取依据的文档版本号、读取结果。
 type Done = (DocumentId, u64, Result<Table, String>);

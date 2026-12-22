@@ -23,8 +23,7 @@ const PARAGRAPH_LOOK: usize = 500;
 
 /// 第 `line` 行的文字，不含换行符。
 fn line_text(rope: &ropey::Rope, line: usize) -> String {
-    let text = rope.line(line).to_string();
-    text.trim_end_matches(['\n', '\r']).to_owned()
+    winc_core::text::line_slice(rope, line).to_string()
 }
 
 impl App {

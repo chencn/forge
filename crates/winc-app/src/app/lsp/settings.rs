@@ -18,7 +18,7 @@ use crate::app::Focus;
 use crate::app::input::context_menu::{MenuCommand, MenuEntry, MenuLabel, add_language_menu};
 use crate::app::plugins::Bins;
 use crate::app::settings::FormatRow;
-use crate::layout::{Setting, SettingsPage};
+use winc_layout::{Setting, SettingsPage};
 
 use super::*;
 

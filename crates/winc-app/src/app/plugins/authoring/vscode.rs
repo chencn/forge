@@ -16,7 +16,7 @@ use winc_i18n::t;
 
 use super::check::inspect_or_report;
 use super::{EXIT_FAILED, EXIT_OK, EXIT_UNREADABLE};
-use crate::theme::vscode::{Source, convert_inside};
+use winc_theme::vscode::{Source, convert_inside};
 
 mod languages;
 mod snippets;

@@ -38,3 +38,28 @@ fn added_folders_come_back_when_the_last_folder_is_restored_at_launch() {
     let _ = std::fs::remove_dir_all(&main);
     let _ = std::fs::remove_dir_all(&other);
 }
+
+#[test]
+fn a_relative_folder_restores_its_session_only_when_opened_alone() {
+    use crate::cli::{Args, Diff, Target};
+
+    let mut args = Args {
+        targets: vec![Target::path(".".into())],
+        ..Default::default()
+    };
+    let mut editor = Editor::default();
+    crate::open_targets(&mut editor, &args);
+    let folder = editor.root().unwrap().to_owned();
+    let mut state = winc_config::State::default();
+    state.set_session(winc_config::Session {
+        folder: folder.clone(),
+        ..Default::default()
+    });
+    assert_eq!(crate::launch_home(&state, &args), Some(folder.clone()));
+    args.targets[0].path = folder;
+    args.diffs.push(Diff {
+        left: "a".into(),
+        right: "b".into(),
+    });
+    assert!(crate::launch_home(&state, &args).is_none());
+}

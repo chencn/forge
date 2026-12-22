@@ -3,7 +3,7 @@
 use cpui_render::{Color, Font, Frame, Rect};
 
 use crate::icons;
-use crate::theme::Palette;
+use winc_theme::Palette;
 
 /// 绘制代码块或图右上角的一个按钮：不透明底色遮住下方内容，中间绘制图标 `icon`。
 pub(super) fn code_button(
@@ -53,7 +53,7 @@ pub(super) fn copied_pill(
     let text = winc_i18n::t!("preview-markdown-copied");
     let w = PAD * 2.0 + CHECK + GAP + frame.measure(Font::ui(SIZE), text);
     let pill = Rect::new(button.right() - w, button.y, w, button.h);
-    let ink = crate::theme::readable(p.text_on_accent, p.git_added, 4.5);
+    let ink = winc_theme::readable(p.text_on_accent, p.git_added, 4.5);
     frame.rect_clipped(pill, 6.0, p.editor_bg, clip);
     frame.rect_clipped(pill, 6.0, p.git_added, clip);
     let center_y = pill.y + pill.h / 2.0;

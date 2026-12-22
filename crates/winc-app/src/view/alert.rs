@@ -46,7 +46,8 @@ pub(super) fn draw(app: &mut App, frame: &mut Frame<'_>) {
     } else {
         regular
     };
-    let width = widened.min(window.w - 32.0).max(160.0).round();
+    // 向上取整，避免本来放得下的一行因少了不足一个像素而再次折行。
+    let width = widened.ceil().min(window.w - 32.0).max(160.0);
     let text_w = width - 2.0 * PAD;
 
     let message: Vec<String> = lines(frame, size, &alert.message, text_w);
@@ -144,6 +145,9 @@ fn draw_contents(
             (false, false) => ButtonRole::Normal,
         };
         draw_action_button(app, frame, rect, &title, role, enabled, hovered);
+        if enabled && alert.focus == AlertPart::Button(i) {
+            ring(frame, rect, p.accent, card);
+        }
         buttons.push(rect);
     }
 
@@ -157,12 +161,20 @@ fn draw_contents(
         let row = Rect::new(card.x + PAD, y, w.min(room), BUTTON_H);
         let label = truncate_end(frame, text, size, row.w - 20.0);
         draw_check_option(app, frame, row, &label, alert.checked);
+        if alert.focus == AlertPart::Checkbox {
+            ring(frame, row, p.accent, card);
+        }
         row
     });
 
     if let Some(alert) = app.overlays.alert.as_mut() {
         alert.parts = AlertParts { buttons, checkbox };
     }
+}
+
+/// 在 `rect` 外绘制键盘焦点环。
+fn ring(frame: &mut Frame<'_>, rect: Rect, color: Color, clip: Rect) {
+    super::dialog::focus_outline(frame, rect.inset(-2.0, -2.0), RADIUS_ROW + 2.0, color, clip);
 }
 
 /// 返回 `count` 个按钮占的高度（逻辑像素）：纵向时一个一行，否则都在一行。

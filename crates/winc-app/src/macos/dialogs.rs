@@ -482,17 +482,47 @@ pub(super) unsafe fn pop_up(
     let on_close = std::cell::Cell::new(Some(on_close));
     let block = RcBlock::new(move || {
         // SAFETY: 在主运行循环默认模式下执行，已退出 `winit` 的事件回调；`menu`、`positioning`、
-        // `view` 均由本块持有。先确认视图仍挂在窗口上，再弹出菜单；视图是翻转的（左上角为原点），
-        // 逻辑坐标可以直接使用。
+        // `view` 均由本块持有。先确认视图仍挂在窗口上，再把翻转视图的逻辑坐标换算为屏幕坐标并以
+        // `inView: nil` 弹出：在 macOS 上直接对翻转的 `NSView` 调用 `popUpMenuPositioningItem:`
+        // 在贴近屏幕底部时会触发 AppKit 翻转计算错误，导致菜单跳到屏幕顶部、高度塌陷且无法滚动。
         unsafe {
             let ns_window: *mut AnyObject = msg_send![&*view, window];
             if !ns_window.is_null() {
+                let window_point: CGPoint = msg_send![
+                    &*view,
+                    convertPoint: CGPoint::new(x, y),
+                    toView: std::ptr::null::<AnyObject>()
+                ];
+                let screen_point: CGPoint = msg_send![
+                    ns_window,
+                    convertPointToScreen: window_point
+                ];
+                // `inView: nil` 不继承窗口外观：弹出期间临时同步 `NSApp` 外观为窗口外观，
+                // 避免系统浅色而 Winc 强制深色（或反之）时右键菜单与窗口配色割裂，关闭后还原。
+                let ns_app: *mut AnyObject = msg_send![class!(NSApplication), sharedApplication];
+                let prev_app = (!ns_app.is_null())
+                    .then(|| {
+                        let appearance: *mut AnyObject = msg_send![ns_app, appearance];
+                        Retained::retain(appearance)
+                    })
+                    .flatten();
+                let win_app: *mut AnyObject = msg_send![ns_window, appearance];
+                let prev_ptr = prev_app
+                    .as_deref()
+                    .map_or(std::ptr::null::<AnyObject>(), std::ptr::from_ref);
+                let synced = !ns_app.is_null() && prev_ptr != win_app.cast_const();
+                if synced {
+                    let () = msg_send![ns_app, setAppearance: win_app];
+                }
                 let _: bool = msg_send![
                     &*menu,
                     popUpMenuPositioningItem: positioning.as_deref(),
-                    atLocation: CGPoint::new(x, y),
-                    inView: &*view
+                    atLocation: screen_point,
+                    inView: std::ptr::null::<AnyObject>()
                 ];
+                if synced {
+                    let () = msg_send![ns_app, setAppearance: prev_ptr];
+                }
             }
         }
         if let Some(done) = on_close.take() {
@@ -635,8 +665,8 @@ pub fn alert(
 /// 把 `stroke` 转成菜单项的快捷键：AppKit 的键字符和修饰键位。
 ///
 /// 无法表示的键（如小键盘键、鼠标键）返回 `None`。
-pub fn key_equivalent(stroke: crate::keymap::Stroke) -> Option<(String, usize)> {
-    use crate::keymap::{KeyCode, Mods};
+pub fn key_equivalent(stroke: winc_keymap::Stroke) -> Option<(String, usize)> {
+    use winc_keymap::{KeyCode, Mods};
 
     // 功能键使用 AppKit 定义在 Unicode 私有区的字符（如 `NSUpArrowFunctionKey` 为 U+F700）。
     let key: char = match stroke.key {

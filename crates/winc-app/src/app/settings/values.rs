@@ -32,72 +32,62 @@ impl App {
             (self.locale_choice_label(&choice), false)
         } else if setting == Setting::RenderWhitespace {
             let choice = self.config.render_whitespace.unwrap_or_default();
-            (crate::layout::whitespace_label(choice).to_owned(), false)
+            (winc_layout::whitespace_label(choice).to_owned(), false)
         } else if setting == Setting::BracketGuides {
             (
-                crate::layout::bracket_guides_label(self.bracket_pair_guides()).to_owned(),
+                winc_layout::bracket_guides_label(self.bracket_pair_guides()).to_owned(),
                 false,
             )
         } else if setting == Setting::BracketGuidesHorizontal {
             (
-                crate::layout::bracket_guides_label(self.bracket_pair_guides_horizontal())
-                    .to_owned(),
+                winc_layout::bracket_guides_label(self.bracket_pair_guides_horizontal()).to_owned(),
                 false,
             )
         } else if setting == Setting::AutoSave {
             let choice = self.config.auto_save.unwrap_or_default();
-            (crate::layout::auto_save_label(choice).to_owned(), false)
+            (winc_layout::auto_save_label(choice).to_owned(), false)
         } else if matches!(setting, Setting::CursorStyle | Setting::TerminalCursorStyle) {
             let choice = self.cursor_style_of(setting);
-            (crate::layout::cursor_style_label(choice).to_owned(), false)
+            (winc_layout::cursor_style_label(choice).to_owned(), false)
         } else if setting == Setting::TerminalTheme {
             let choice = self
                 .config
                 .terminal_theme
                 .unwrap_or(winc_config::ThemeChoice::Auto);
-            (
-                crate::layout::terminal_theme_label(choice).to_owned(),
-                false,
-            )
+            (winc_layout::terminal_theme_label(choice).to_owned(), false)
         } else if setting == Setting::SmoothCaret {
             let choice = self.config.smooth_caret_movement.unwrap_or_default();
-            (crate::layout::smooth_caret_label(choice).to_owned(), false)
+            (winc_layout::smooth_caret_label(choice).to_owned(), false)
         } else if setting == Setting::OpenFolderInNewWindow {
-            let label = crate::layout::open_folder_label(self.config.open_folder_in_new_window);
+            let label = winc_layout::open_folder_label(self.config.open_folder_in_new_window);
             (label.to_owned(), false)
         } else if setting == Setting::DropFolder {
             let choice = self.config.drop_folder.unwrap_or_default();
-            (crate::layout::drop_folder_label(choice).to_owned(), false)
+            (winc_layout::drop_folder_label(choice).to_owned(), false)
         } else if setting == Setting::TreeSortOrder {
             let choice = self.config.tree_sort_order.unwrap_or_default();
-            (
-                crate::layout::tree_sort_order_label(choice).to_owned(),
-                false,
-            )
+            (winc_layout::tree_sort_order_label(choice).to_owned(), false)
         } else if setting == Setting::FindInFiles {
             let choice = self.search_style();
-            (crate::layout::search_style_label(choice).to_owned(), false)
+            (winc_layout::search_style_label(choice).to_owned(), false)
         } else if setting == Setting::GitOpenWorktree {
             let choice = self.config.git_open_worktree.unwrap_or_default();
-            (crate::layout::open_worktree_label(choice).to_owned(), false)
+            (winc_layout::open_worktree_label(choice).to_owned(), false)
         } else if setting == Setting::GitLogPlacement {
             let choice = self.config.git_log_placement.unwrap_or_default();
-            (crate::layout::log_placement_label(choice).to_owned(), false)
+            (winc_layout::log_placement_label(choice).to_owned(), false)
         } else if matches!(
             setting,
             Setting::CopyPathSeparator | Setting::CopyRelativePathSeparator
         ) {
             let choice = self.path_separator_of(setting);
-            (
-                crate::layout::path_separator_label(choice).to_owned(),
-                false,
-            )
+            (winc_layout::path_separator_label(choice).to_owned(), false)
         } else if setting == Setting::StartupView {
             let choice = self.startup_view();
-            (crate::layout::startup_view_label(choice).to_owned(), false)
+            (winc_layout::startup_view_label(choice).to_owned(), false)
         } else if setting == Setting::GitPullMode {
             let choice = self.config.git_pull.unwrap_or_default();
-            (crate::layout::pull_mode_label(choice).to_owned(), false)
+            (winc_layout::pull_mode_label(choice).to_owned(), false)
         } else if setting == Setting::AiProtocol {
             (
                 self.config
@@ -109,12 +99,12 @@ impl App {
             )
         } else if setting == Setting::VimClipboard {
             let choice = self.config.vim_clipboard.unwrap_or_default();
-            (crate::layout::vim_clipboard_label(choice).to_owned(), false)
+            (winc_layout::vim_clipboard_label(choice).to_owned(), false)
         } else if let Setting::VimKey(c) = setting {
-            let owner = crate::layout::vim_key_owner_label(self.vim_owns_key(c));
+            let owner = winc_layout::vim_key_owner_label(self.vim_owns_key(c));
             (owner.to_owned(), false)
         } else if setting == Setting::Keymap {
-            (crate::keymap::current_preset().title().to_owned(), false)
+            (winc_keymap::current_preset().title().to_owned(), false)
         } else if setting == Setting::Zoom {
             (format!("{}%", self.config.ui_zoom.unwrap_or(100)), false)
         } else if setting == Setting::DefaultLanguage {
@@ -124,23 +114,20 @@ impl App {
             };
             (name.to_owned(), false)
         } else if setting == Setting::SplitPreviewPosition {
-            let text = crate::layout::split_preview_position_label(self.split_position());
+            let text = winc_layout::split_preview_position_label(self.split_position());
             (text.to_owned(), false)
         } else if setting == Setting::OutlinePosition {
             let position = self.config.outline_position.unwrap_or_default();
             (
-                crate::layout::outline_position_label(position).to_owned(),
+                winc_layout::outline_position_label(position).to_owned(),
                 false,
             )
         } else if setting == Setting::TextWidth {
             let choice = self.config.markdown_text_width.unwrap_or_default();
-            (crate::layout::text_width_label(choice).to_owned(), false)
+            (winc_layout::text_width_label(choice).to_owned(), false)
         } else if setting == Setting::BackgroundFit {
             let choice = self.config.ui_background_fit.unwrap_or_default();
-            (
-                crate::layout::background_fit_label(choice).to_owned(),
-                false,
-            )
+            (winc_layout::background_fit_label(choice).to_owned(), false)
         } else if setting == Setting::BackgroundImage {
             let name = (self.config.ui_background_image.as_deref())
                 .map(|path| winc_editor::display_name(std::path::Path::new(path)).into_owned());
@@ -173,13 +160,10 @@ impl App {
             (text.to_owned(), false)
         } else if setting == Setting::TerminalRightClick {
             let choice = self.config.terminal_right_click.unwrap_or_default();
-            (crate::layout::right_click_label(choice).to_owned(), false)
+            (winc_layout::right_click_label(choice).to_owned(), false)
         } else if setting == Setting::TerminalOptionAsMeta {
             let choice = (self.config.option_as_meta).unwrap_or(winc_config::OptionAsMeta::Left);
-            (
-                crate::layout::option_as_meta_label(choice).to_owned(),
-                false,
-            )
+            (winc_layout::option_as_meta_label(choice).to_owned(), false)
         } else {
             let none = || t!("settings-skip-on-save-none").to_owned();
             (self.skipped_on_save().unwrap_or_else(none), false)
@@ -263,13 +247,13 @@ impl App {
     /// 这一项后取值会变的。
     pub(in crate::app) fn refresh_changed_settings(&mut self) {
         self.refresh_format_on_save_note();
-        let modules = crate::layout::Modules {
+        let modules = winc_layout::Modules {
             git: true,
             terminal: true,
             remote: true,
             lsp: true,
-            plugins: true,
             debug: true,
+            plugins: true,
         };
         let mut changed = Vec::new();
         for setting in Setting::all(&self.settings.listed, modules) {

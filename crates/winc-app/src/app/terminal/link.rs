@@ -9,7 +9,7 @@
 use std::path::{Path, PathBuf};
 
 use super::App;
-use super::blocks::path_from_bytes;
+use super::helper::{bytes_path, reported_path};
 use super::locate::{locations, position, url_across};
 use super::tab::{TermTab, cells_text, col_at, logical_text};
 use crate::app::plugins::problems::char_column;
@@ -74,7 +74,7 @@ fn file_url(url: &str) -> Option<(PathBuf, Option<TargetPos>)> {
 /// `file://` 地址中的路径与位置指向的文件。
 ///
 /// 地址中的 Windows 盘符路径写作 `/C:/…`。打开的目录在远端主机上时，这正是那台主机上路径的
-/// 写法，交给 [`in_project`] 换算；否则在 Windows 上是本机路径，去掉开头的斜杠，不再当作
+/// 写法，交给 [`reported_path`] 换算；否则在 Windows 上是本机路径，去掉开头的斜杠，不再当作
 /// WSL 发行版中的路径。
 fn file_url_target(
     root: Option<&Path>,
@@ -83,7 +83,7 @@ fn file_url_target(
     let remote = root.is_some_and(|root| winc_backend::locate(root).is_some());
     let path = match path.to_str() {
         Some(text) if cfg!(windows) && !remote && drive_path(text) => PathBuf::from(&text[1..]),
-        _ => in_project(root, path)?,
+        _ => reported_path(root, path)?,
     };
     let (line, col) = line_col(pos);
     Some(Target::File { path, line, col })
@@ -117,12 +117,6 @@ fn percent_decode(text: &str) -> String {
         }
     }
     String::from_utf8_lossy(&out).into_owned()
-}
-
-/// 把终端输出中的路径换成编辑器使用的路径：打开的目录位于 WSL 发行版中时，绝对路径属于同一
-/// 发行版。写成虚拟路径的不作为链接，返回 `None`。
-fn in_project(root: Option<&Path>, path: PathBuf) -> Option<PathBuf> {
-    super::helper::reported_path(root, path)
 }
 
 /// 向前、向后各查看的折行数上限：128 行在 80 列时约 1 万个字符，超过常见网址的长度上限；
@@ -268,7 +262,7 @@ fn link_at(
     }
     let path = match expand_home(root, &found.path) {
         Some(home) => home,
-        None => in_project(root, PathBuf::from(&found.path))?,
+        None => reported_path(root, PathBuf::from(&found.path))?,
     };
     let path = if path.is_absolute() {
         path
@@ -276,9 +270,9 @@ fn link_at(
         let block = tab.block_at(line).map(|i| &tab.blocks[i]);
         // 命令块的目录是 shell 报告的原值；标签的目录已经换算过。
         let cwd = match block.map(|b| &b.cwd).filter(|c| !c.is_empty()) {
-            Some(cwd) => in_project(root, path_from_bytes(cwd)),
+            Some(cwd) => reported_path(root, bytes_path(cwd)),
             None => Some(&tab.cwd).filter(|c| !c.is_empty()).map(|cwd| {
-                let cwd = path_from_bytes(cwd);
+                let cwd = bytes_path(cwd);
                 match root {
                     Some(root) => super::helper::terminal_path(root, cwd),
                     None => cwd,
@@ -286,9 +280,13 @@ fn link_at(
             }),
         }
         .or_else(|| root.map(Path::to_path_buf))?;
-        cwd.join(path)
+        winc_backend::join(&cwd, &found.path)
     };
-    exists(&path, found.line.is_some()).then_some((
+    exists(
+        &path,
+        found.line.is_some() || found.path.contains(['/', '\\']) || held && !plain,
+    )
+    .then_some((
         found.start,
         found.end,
         Target::File {
@@ -333,13 +331,13 @@ impl App {
         };
         let (x, y) = self.pointer.mouse;
         let view = self.terminal_view();
-        let root = self.editor.root().map(Path::to_path_buf);
         // 吸顶的命令行、折起的那一行底下的字看不见，不认链接。
         let pointed = if view.contains(x, y) && self.terminal_shows_line(y) {
             self.terminal_point(x, y, false).and_then(|point| {
                 let tab = self.terminal.tab()?;
-                let exists = |path: &Path, numbered| self.terminal_target(path, numbered);
+                let root = self.terminal_root(tab.id);
                 let root = root.as_deref();
+                let exists = |path: &Path, explicit| self.terminal_target(root, path, explicit);
                 let (start, end, target) =
                     link_at(tab, point.line, point.col, root, held, &exists)?;
                 Some(TermLink {

@@ -65,7 +65,7 @@ pub(super) fn draw_table_scrollbar(
     if hovered {
         app.preview.markdown.last_table = Some(bar.key);
     }
-    let thumb = crate::layout::hscrollbar_thumb(bar.track, off, bar.content);
+    let thumb = winc_layout::hscrollbar_thumb(bar.track, off, bar.content);
     // 滚动条状态的所属对象按表格区分：换到另一个表格时立即隐藏上一个表格的滚动条。
     let owner = ((bar.key.0 as u64) << 32) | bar.key.1 as u64;
     let look = app.scrollbar_look(

@@ -6,7 +6,7 @@ use winc_editor::shell::BackgroundOutput;
 use super::*;
 use crate::app::plugins::secrets::{self, DOTS};
 use crate::credentials;
-use crate::layout::PluginInputPart;
+use winc_layout::PluginInputPart;
 
 const TOKEN: Setting = Setting::PluginValue(0, 0, SettingType::Secret);
 const SPARE: Setting = Setting::PluginValue(0, 2, SettingType::Secret);

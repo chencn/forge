@@ -8,7 +8,7 @@ use winc_preview::svg;
 
 use super::*;
 use crate::app::preview::images::system_glyphs;
-use crate::layout::{PluginDoc, SettingRow, plugin_doc_buttons};
+use winc_layout::{PluginDoc, SettingRow, plugin_doc_buttons};
 
 /// 可以查看的说明文件和更新日志的大小上限（字节），1 MiB。
 pub(crate) const MAX_DOC_BYTES: u64 = 1024 * 1024;

@@ -174,6 +174,22 @@ impl App {
                 .is_some_and(|t| t.ended.is_none() && input::wants_mouse(t.modes))
     }
 
+    /// 坐标 `(x, y)` 所在终端当前是否需要鼠标：开了鼠标上报、没按住 ⇧。
+    pub(in crate::app) fn terminal_reports_mouse_at(&self, x: f32, y: f32) -> bool {
+        if self.pointer.modifiers.shift_key() {
+            return false;
+        }
+        let tab = match self.terminal_group_at(x, y) {
+            Some(at) if at != self.terminal.group_at => self
+                .terminal
+                .groups
+                .get(at)
+                .and_then(|group| group.tabs.get(group.active)),
+            _ => self.terminal.tab(),
+        };
+        tab.is_some_and(|t| t.ended.is_none() && input::wants_mouse(t.modes))
+    }
+
     /// 把一次鼠标事件上报给程序。
     fn report_terminal_mouse(&mut self, button: Button, action: MouseAction, (x, y): (f32, f32)) {
         let Some(cell) = self.terminal_cell(x, y) else {

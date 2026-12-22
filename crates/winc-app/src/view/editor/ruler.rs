@@ -1,7 +1,7 @@
 //! 滚动条上的标注，以及选中文字在文件中和屏幕上的其他出现。
 
 use super::*;
-use crate::layout::hscrollbar_thumb;
+use winc_layout::hscrollbar_thumb;
 
 /// 绘制编辑区的滚动条，同时是概览标尺。
 ///
@@ -178,8 +178,13 @@ fn occurrence_lines(app: &mut App, index: usize) -> Option<Arc<[usize]>> {
     let mut lines = Vec::new();
     let mut count = 0;
     let mut chars = Vec::new();
+    let needle: String = occurrences.needle.iter().collect();
     doc.text()
         .visit_lines(0, MAX_LINE_BYTES, |line, _, content| {
+            // 不含查找内容的行无需解码为字符。
+            if !content.contains(&needle) {
+                return ControlFlow::Continue(());
+            }
             chars.clear();
             chars.extend(content.chars().take(MAX_LINE_CHARS));
             let found = occurrences.find(&chars).count();
@@ -307,10 +312,15 @@ impl Occurrences {
     pub(super) fn count(&self, text: &impl Lines, segments: &[Range<usize>]) -> usize {
         let mut count = 0;
         let mut chars = Vec::new();
+        let needle: String = self.needle.iter().collect();
         for range in segments {
             text.visit_lines(range.start, MAX_LINE_BYTES, |line, _, content| {
                 if line >= range.end {
                     return ControlFlow::Break(());
+                }
+                // 不含查找内容的行无需解码为字符。
+                if !content.contains(&needle) {
+                    return ControlFlow::Continue(());
                 }
                 chars.clear();
                 chars.extend(content.chars().take(MAX_LINE_CHARS));

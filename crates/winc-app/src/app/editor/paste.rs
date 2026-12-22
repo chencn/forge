@@ -342,7 +342,7 @@ impl App {
     }
 
     /// 在光标处插入 `snippet`，并选中其中的占位文字（有时）。
-    fn insert_snippet(&mut self, snippet: Snippet) {
+    pub(in crate::app) fn insert_snippet(&mut self, snippet: Snippet) {
         let length = snippet.text.chars().count();
         self.run(Command::Paste(snippet.text));
         if let (Some(range), Some(doc)) = (snippet.placeholder, self.editor.active()) {
@@ -351,8 +351,8 @@ impl App {
         }
     }
 
-    /// 粘贴时在磁盘上新建了文件 `paths`：更新文件树和快速打开的文件表。
-    fn files_created(&mut self, paths: Vec<PathBuf>) {
+    /// 磁盘上新建或恢复了文件 `paths`：更新文件树和快速打开的文件表。
+    pub(in crate::app) fn files_created(&mut self, paths: Vec<PathBuf>) {
         if paths.is_empty() {
             return;
         }

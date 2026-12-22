@@ -250,14 +250,21 @@ impl App {
         let logged: Vec<bool> = servers.iter().map(Option::is_some).collect();
         drop(hub);
         let eligible = doc.supports_lsp();
-        let mut entries = vec![
+        let mut entries = Vec::new();
+        if full && !keys.is_empty() {
+            for i in 0..keys.len() {
+                entries.push(MenuEntry::Item(MenuCommand::LspInfo(i), false));
+            }
+            entries.push(MenuEntry::Separator);
+        }
+        entries.extend([
             MenuEntry::Item(
                 MenuCommand::LspStart,
                 eligible && (keys.is_empty() || stopped || can_adopt),
             ),
             MenuEntry::Item(MenuCommand::LspStop, running),
             MenuEntry::Item(MenuCommand::LspRestart, eligible && (running || failed)),
-        ];
+        ]);
         if full {
             entries.push(MenuEntry::Separator);
             match logged.as_slice() {
@@ -287,6 +294,30 @@ impl App {
             vec![MenuEntry::Submenu(t!("lsp-menu").into(), entries)]
         } else {
             Vec::new()
+        }
+    }
+
+    /// 返回状态栏语言服务器菜单中第 `index` 个服务器的名称与运行版本号。
+    pub(in crate::app) fn lsp_info_label(&self, id: DocumentId, index: usize) -> MenuLabel {
+        let Some(key) = self.lsp.keys(id).nth(index) else {
+            return MenuLabel::plain("");
+        };
+        let name = key.name();
+        let hub = self.link.shared.lsp.borrow();
+        let version = hub
+            .get(key)
+            .and_then(|server| server.caps.as_ref())
+            .and_then(|caps| caps.server_version.as_deref());
+        match version {
+            Some(version)
+                if version
+                    .strip_prefix(&name)
+                    .is_some_and(|rest| rest.starts_with(char::is_whitespace)) =>
+            {
+                MenuLabel::plain(version)
+            }
+            Some(version) => MenuLabel::plain(&format!("{name} {version}")),
+            None => MenuLabel::plain(&name),
         }
     }
 
@@ -657,7 +688,6 @@ impl App {
             }
         });
     }
-
 }
 
 /// 当前文档的语言服务器状态，供状态栏文案和悬停提示使用。

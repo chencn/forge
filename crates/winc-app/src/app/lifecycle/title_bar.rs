@@ -57,27 +57,13 @@ impl WindowControls {
     }
 }
 
-/// 主窗口标题栏上的窗口按钮：宽 56、高与标题栏同高、彼此紧挨。
-const MAIN_CONTROL_W: f32 = 56.0;
-/// 主窗口和设置窗口的窗口按钮尺寸与间隔：`(宽, 高, 间隔)`。
-fn control_metrics(main: bool) -> (f32, f32, f32) {
-    if main {
-        (MAIN_CONTROL_W, crate::theme::TOOLBAR_H, 0.0)
-    } else {
-        (BUTTON, BUTTON, BUTTON_GAP)
-    }
-}
-
-/// 一组窗口按钮占据的宽度（逻辑像素）：`count` 个按钮，相邻间隔 `gap`；没有按钮时为 0。
-fn controls_width(count: usize, w: f32, gap: f32) -> f32 {
+/// 一组窗口按钮占据的宽度（逻辑像素）：`count` 个按钮，彼此相隔 `BUTTON_GAP`；没有按钮时为 0。
+fn controls_width(count: usize) -> f32 {
     match count {
         0 => 0.0,
-        n => n as f32 * w + (n - 1) as f32 * gap,
+        n => n as f32 * BUTTON + (n - 1) as f32 * BUTTON_GAP,
     }
 }
-
-/// 窗口边缘可以拖动改变大小的宽度（逻辑像素）。
-pub(in crate::app) const RESIZE_EDGE: f32 = 4.0;
 
 /// 改变窗口大小的方向对应的鼠标指针。
 pub(crate) fn resize_cursor(direction: ResizeDirection) -> CursorIcon {
@@ -100,16 +86,12 @@ impl App {
             !cfg!(target_os = "macos") && self.config.ui_native_title_bar != Some(true);
         if let Some(window) = &self.window.handle {
             #[cfg(windows)]
-            if let Some(input) = &self.touch.window_input {
+            if let Some(input) = &self.input.touch.window_input {
                 input.set_custom_chrome(self.window.controls);
             }
             window.set_decorations(!self.window.controls);
             #[cfg(windows)]
-            crate::windows::keep_shadow(
-                window,
-                self.window.corners_supported,
-                self.window.controls,
-            );
+            crate::windows::keep_shadow(window, self.window.controls);
         }
         self.sync_window_corners();
     }
@@ -120,28 +102,24 @@ impl App {
     /// 不由应用绘制标题栏或窗口全屏时为空矩形。
     pub(in crate::app) fn place_window_controls(&mut self) {
         let window = self.layout.window;
-        let main = !self.is_settings_window();
-        let (cw, ch, gap) = control_metrics(main);
-        let top = if main {
-            // 主窗口的窗口按钮占满标题栏高度、贴右边缘（56px 宽平铺按钮）。
-            window.y
+        let top = if self.is_settings_window() {
+            window.y + (winc_theme::SETTINGS_HEADER - BUTTON) / 2.0
         } else {
-            window.y + (crate::theme::SETTINGS_HEADER - ch) / 2.0
+            ISLAND_MARGIN + (TOP_BAR - BUTTON) / 2.0
         };
         // 一组按钮的矩形：`x` 是这一组最左边一个按钮的左边缘。
         let group = |controls: &[WindowControl], x: f32| {
-            Rect::new(x, top, controls_width(controls.len(), cw, gap), ch)
+            Rect::new(x, top, controls_width(controls.len()), BUTTON)
         };
         let shown = self.window.controls && !self.window.fullscreen;
         let buttons = &self.window.buttons;
-        let edge = if main { 0.0 } else { ISLAND_MARGIN + 6.0 };
         let right = (shown && !buttons.right.is_empty()).then(|| {
-            let x = window.right() - edge - controls_width(buttons.right.len(), cw, gap);
+            let x = window.right() - ISLAND_MARGIN - 6.0 - controls_width(buttons.right.len());
             group(&buttons.right, x)
         });
         // 左端的按钮贴着窗口左上角，与右端到窗口右边缘的距离相同。
-        let left =
-            (shown && !buttons.left.is_empty()).then(|| group(&buttons.left, window.x + edge));
+        let left = (shown && !buttons.left.is_empty())
+            .then(|| group(&buttons.left, window.x + ISLAND_MARGIN + 6.0));
 
         let l = &mut self.layout;
         l.controls = right.unwrap_or_default();
@@ -164,10 +142,7 @@ impl App {
         if !self.window.controls || self.window.fullscreen || left.is_empty() {
             return 0.0;
         }
-        let main = !self.is_settings_window();
-        let (cw, _, gap) = control_metrics(main);
-        let edge = if main { 0.0 } else { ISLAND_MARGIN + 6.0 };
-        edge + controls_width(left.len(), cw, gap)
+        ISLAND_MARGIN + 6.0 + controls_width(left.len())
     }
 
     /// 本窗口红绿灯右端距窗口左边缘的距离（逻辑像素）。
@@ -175,13 +150,13 @@ impl App {
     /// 红绿灯尚未摆放时（窗口创建之前、测试中）取默认值 [`TRAFFIC_LIGHTS_END`]，窗口全屏时为
     /// 0。
     ///
-    /// [`TRAFFIC_LIGHTS_END`]: crate::theme::TRAFFIC_LIGHTS_END
+    /// [`TRAFFIC_LIGHTS_END`]: winc_theme::TRAFFIC_LIGHTS_END
     fn traffic_lights_end(&self) -> f32 {
         #[cfg(target_os = "macos")]
         if let Some(lights) = &self.link.traffic_lights {
             return lights.end();
         }
-        crate::theme::TRAFFIC_LIGHTS_END
+        winc_theme::TRAFFIC_LIGHTS_END
     }
 
     /// 顶栏左端的窗口按钮（红绿灯或应用绘制的窗口按钮）的右端距窗口左边缘的距离（逻辑像素），
@@ -191,9 +166,9 @@ impl App {
     }
 
     /// 本窗口侧栏的最小宽度：左端有窗口按钮时比 [`MIN_PANEL_WIDTH`] 宽，见
-    /// [`crate::layout::min_panel_width`]。
+    /// [`winc_layout::min_panel_width`]。
     pub(in crate::app) fn min_panel_width(&self) -> f32 {
-        crate::layout::min_panel_width(self.left_end())
+        winc_layout::min_panel_width(self.left_end())
     }
 
     /// 顶栏两端各一组窗口按钮及其位置：左端一组在前。不绘制标题栏、全屏或那一端没有按钮时，该组的
@@ -209,15 +184,13 @@ impl App {
     ///
     /// 每帧绘制时调用，逐个产出而不分配内存。
     pub(crate) fn window_control_rects(&self) -> impl Iterator<Item = (Rect, WindowControl)> + '_ {
-        let main = !self.is_settings_window();
-        let (cw, ch, gap) = control_metrics(main);
         self.control_groups()
             .into_iter()
             .filter(|(group, _, _)| group.w > 0.0)
-            .flat_map(move |(group, controls, _)| {
+            .flat_map(|(group, controls, _)| {
                 controls.iter().enumerate().map(move |(i, &control)| {
-                    let x = group.x + i as f32 * (cw + gap);
-                    (Rect::new(x, group.y, cw, ch), control)
+                    let x = group.x + i as f32 * (BUTTON + BUTTON_GAP);
+                    (Rect::new(x, group.y, BUTTON, BUTTON), control)
                 })
             })
     }
@@ -231,15 +204,13 @@ impl App {
     ) -> impl Iterator<Item = (Rect, WindowControl)> + '_ {
         let maximized = self.window_maximized();
         let window = self.layout.window;
-        let main = !self.is_settings_window();
-        let (cw, ch, gap) = control_metrics(main);
         self.control_groups()
             .into_iter()
             .filter(|(group, _, _)| group.w > 0.0)
             .flat_map(move |(group, controls, on_left)| {
                 controls.iter().enumerate().map(move |(i, &control)| {
-                    let x = group.x + i as f32 * (cw + gap);
-                    let mut area = Rect::new(x, group.y, cw, ch);
+                    let x = group.x + i as f32 * (BUTTON + BUTTON_GAP);
+                    let mut area = Rect::new(x, group.y, BUTTON, BUTTON);
                     if maximized {
                         area.h = area.bottom() - window.y;
                         area.y = window.y;
@@ -280,19 +251,23 @@ impl App {
             .map(|(_, control)| control)
     }
 
-    /// `(x, y)` 处可以拖动改变窗口大小的方向：只在应用绘制标题栏、窗口没有最大化或全屏时有。
-    pub(in crate::app) fn resize_edge_at(&self, x: f32, y: f32) -> Option<ResizeDirection> {
-        if !self.window.controls
-            || self.window.fullscreen
-            || self
-                .window
-                .handle
-                .as_ref()
-                .is_some_and(|w| w.is_maximized())
+    /// 自绘窗口的调整大小区域。设置浮层阻止操作主窗口，独立设置窗口保留四边和四角。
+    pub(in crate::app) fn resize_border(&self) -> f32 {
+        if self.window.controls
+            && !self.window.fullscreen
+            && (!self.settings.open || self.is_settings_window())
         {
-            return None;
+            4.0
+        } else {
+            0.0
         }
-        crate::layout::resize_direction(self.layout.window, RESIZE_EDGE, x, y)
+    }
+
+    /// 指针所在边缘的缩放方向。最大化时由系统统一禁用。
+    pub(in crate::app) fn resize_edge_at(&self, x: f32, y: f32) -> Option<ResizeDirection> {
+        let direction =
+            winc_layout::resize_direction(self.layout.window, self.resize_border(), x, y)?;
+        (!self.window_maximized()).then_some(direction)
     }
 
     /// 按下窗口边缘：交给系统拖动改变窗口大小。

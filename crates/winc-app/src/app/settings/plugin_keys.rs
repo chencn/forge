@@ -1,8 +1,8 @@
 //! 「快捷键」页中的插件行：按行取键、判断能否修改、与其他行的冲突，以及从插件设置页跳到某一行。
 
 use super::*;
-use crate::keymap::{Action, Keys, RowId, When};
-use crate::layout::KeyRows;
+use winc_keymap::{Action, Keys, RowId, When};
+use winc_layout::KeyRows;
 
 impl App {
     /// `row` 是否为插件为内置命令或内联片段指定、不能在页面中修改的行。
@@ -68,14 +68,14 @@ impl App {
             return Vec::new();
         };
         let rows = self.plugin_key_rows().rows;
-        let scopes = self.row_scopes(&keymap::current(), edit.row);
+        let scopes = self.row_scopes(&winc_keymap::current(), edit.row);
         (rows.iter().enumerate())
             .filter(|&(index, row)| {
                 edit.row != RowId::Plugin(index)
                     && row.keys.iter().any(|&keys| {
                         scopes
                             .iter()
-                            .any(|&when| keymap::conflicts((keys, row.when), (new, when)))
+                            .any(|&when| winc_keymap::conflicts((keys, row.when), (new, when)))
                     })
             })
             .map(|(index, _)| index)

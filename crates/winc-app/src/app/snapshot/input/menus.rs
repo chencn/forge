@@ -2,7 +2,7 @@
 //! 删除后标签的取舍、有未保存修改时的保存提示，以及「全部保存」。
 
 use super::*;
-use crate::keymap::Action;
+use winc_keymap::Action;
 
 #[test]
 fn closing_unsaved_tabs_asks_save_discard_or_cancel() {
@@ -463,8 +463,22 @@ fn the_tab_limit_closes_the_least_recently_used_tabs() {
     app.enforce_tab_limit();
     assert_eq!(names(&app), ["main.rs", "config.rs"]);
     app.config.max_tabs = Some(1);
+    // 没有可关闭的标签时，检查上限或传入空的/已失效的关闭列表都不应触发下一帧。
+    app.frame.dirty = false;
     app.enforce_tab_limit();
+    app.close_tabs(Vec::new());
+    app.request_close(crate::app::lifecycle::closing::CloseRequest::Tabs(vec![
+        DocumentId(u64::MAX),
+    ]));
+    assert!(!app.frame.dirty);
     assert_eq!(names(&app).len(), 2);
+
+    // 空窗口上执行「关闭全部标签页」没有关闭任何标签，不应触发 `close_when_empty` 关闭窗口。
+    let mut empty = blank_app(false);
+    empty.config.close_when_empty = Some(true);
+    empty.config.quit_on_last_window_close = Some(true);
+    empty.run_action(Action::CloseAllTabs);
+    assert!(!empty.closing.quit_requested);
 
     app.config.max_tabs = Some(0);
     app.enforce_tab_limit();

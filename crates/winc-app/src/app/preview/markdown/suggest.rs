@@ -270,6 +270,20 @@ impl App {
         if self.focus != Focus::Editor || !shown || modified || composing || !self.vim_typing() {
             return false;
         }
+        if matches!(
+            self.preview.markdown.suggest.at,
+            Some((_, _, Kind::LanguageServer))
+        ) {
+            match key {
+                Key::Named(NamedKey::Escape) => return self.escape_lsp_completion(),
+                Key::Named(NamedKey::Tab | NamedKey::Enter) => self.refresh_completion_before_key(),
+                Key::Named(NamedKey::ArrowDown | NamedKey::ArrowUp) => {
+                    self.refresh_completion_before_key();
+                    self.cancel_completion_refresh();
+                }
+                _ => {}
+            }
+        }
         let suggest = &mut self.preview.markdown.suggest;
         let Some((id, start, _)) = suggest.at else {
             return false;
@@ -342,10 +356,6 @@ impl App {
                 self.accept_suggest(selected);
             }
             Key::Named(NamedKey::Escape) => {
-                if matches!(suggest.at, Some((_, _, Kind::LanguageServer))) {
-                    self.dismiss_lsp_completion();
-                    return true;
-                }
                 (suggest.at, suggest.dismissed) = (None, Some((id, start)));
             }
             _ => return false,

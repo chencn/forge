@@ -1,7 +1,7 @@
 //! 很小的窗口的测试：窗口比界面的各部分还小时仍然布局、绘制和处理输入，不因几何退化而 panic。
 
 use super::*;
-use crate::keymap::Action;
+use winc_keymap::Action;
 
 /// 把离屏界面的窗口改为 `size`（逻辑像素）并重新布局。
 fn resize(app: &mut App, size: (f32, f32)) {

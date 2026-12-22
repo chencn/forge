@@ -1,7 +1,7 @@
 //! 插件设置页「按钮与命令」一组的绘制：标题与右侧的显示状态，下方是种类和原因。
 
 use super::*;
-use crate::layout::shown_lines;
+use winc_layout::shown_lines;
 
 /// 绘制「按钮与命令」第 `index` 行。插件未开启时不画右侧的状态。
 pub(super) fn draw_shown(

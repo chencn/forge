@@ -19,8 +19,8 @@ use crate::app::git::location_picker::Place;
 use crate::app::preview::markdown::drag::{DocStamp, Element};
 use crate::app::settings::ProxyMode;
 use crate::icons;
-use crate::keymap::{self, Action, Context, Stroke};
-use crate::layout::hit;
+use winc_keymap::{Action, Context, Stroke};
+use winc_layout::hit;
 
 mod block;
 mod checks;
@@ -100,6 +100,8 @@ pub enum MenuButton {
     TreeMore,
     /// 插件工具栏收起按钮以后的「⋯」。
     PluginOverflow,
+    /// 栏上打开菜单的内置按钮。
+    Bar(BarButtonId),
     /// 插件列表顶部的「添加插件」。
     AddPlugin,
     /// 插件设置页标题行的「⋯」，参数为安装列表中的序号。
@@ -193,6 +195,10 @@ pub enum MenuCommand {
     OpenProject,
     /// 保存尚无项目文件的项目。
     SaveProject,
+    /// 选择图片作为当前项目的图标。
+    ChangeProjectIcon,
+    /// 移除当前项目的图标，恢复默认徽章。
+    ResetProjectIcon,
     /// 关闭项目，窗口中是项目时代替「关闭目录」。
     CloseProject,
     /// 最近列表第几项是一组目录时，其子菜单的第一项：打开这一组。
@@ -254,7 +260,7 @@ pub enum MenuCommand {
     /// 「快捷键」页：恢复命令在键位方案中的快捷键。
     ShortcutReset,
     /// 「快捷键」页：改用一个键位方案。
-    KeymapPreset(crate::keymap::Preset),
+    KeymapPreset(winc_keymap::Preset),
     /// 「快捷键」页：从第几处来源（`SettingsState::import_sources` 的下标）导入快捷键。
     ImportKeymap(usize),
     /// 「快捷键」页：选择独立的键位方案文件导入。
@@ -281,6 +287,8 @@ pub enum MenuCommand {
     LspStop,
     /// 重新启动当前文档的语言服务器。
     LspRestart,
+    /// 状态栏语言服务器菜单顶部展示的服务器名称与版本号（只读展示项）。
+    LspInfo(usize),
     /// 显示服务器日志。
     LspLog,
     /// 文档使用多个服务器时显示其中一个的日志，参数为服务器在文档中的顺序（从 0 起）。
@@ -311,6 +319,12 @@ pub enum MenuCommand {
     RunSelect(usize),
     /// 选中第几个调试配置。
     DebugSelect(usize),
+    /// 用第几个 shell 新建终端。
+    NewTerminalShell(usize),
+    /// 终端面板「+」菜单：选一台 SSH 主机，在其上新建终端。
+    NewSshTerminal,
+    /// 打开运行配置文件。
+    RunEdit,
     /// 重新运行当前运行配置。
     RunRerun,
     /// 停止当前运行配置。
@@ -325,10 +339,6 @@ pub enum MenuCommand {
     MavenRestore,
     /// 收起 Maven 工具窗口。
     MavenClose,
-    /// 用第几个 shell 新建终端。
-    NewTerminalShell(usize),
-    /// 打开运行配置文件。
-    RunEdit,
     /// 重新读取/识别当前目录下的运行配置。
     RunRescan,
     /// 项目名菜单：最近列表中的目录，参数为列表下标（从 0 起）。
@@ -347,6 +357,8 @@ pub enum MenuCommand {
     OpenInNewWindow,
     /// 标签菜单：把标签连同未保存的修改移到新窗口。
     MoveToNewWindow,
+    /// 将选中的标签移到另一个已打开的窗口。
+    MoveToOtherWindow,
     OpenFolder,
     /// 项目菜单：打开 WSL 发行版中的目录。
     OpenWslFolder(usize),
@@ -389,22 +401,27 @@ pub enum MenuCommand {
     LocationForget,
     Cut,
     Copy,
+    /// Markdown 预览中复制选区对应的 Markdown 原文（保留标题、列表、粗体、公式等格式）。
+    CopyMarkdown,
     Paste,
     /// 远端的文件树：把这一项（多选时选中的各项）下载到本机的一个目录。
     Download,
     GoToDefinition,
+    GoToDefinitionBeside,
     /// 转到当前文档的语言服务器支持的符号位置。
     LspNavigate(NavigationKind),
     /// 打开光标处的链接。
     OpenLink,
     FindReferences,
+    /// 有选区时在文件中查找选中的文字。
+    FindInFiles,
     /// 在当前行添加书签。
     AddBookmark,
     /// 删除当前行的书签。
     RemoveBookmark,
     /// 列出当前文档的全部书签。
     ListBookmarks,
-    /// 在当前行切换断点。
+    /// 设置或移除当前行的断点。
     ToggleBreakpoint,
     Format,
     FormatSelection,
@@ -428,7 +445,7 @@ pub enum MenuCommand {
     /// 设置中「排除的语言」菜单的一项：切换某种语言保存时是否跳过格式化和修复，
     /// 参数为语言序号（从 0 起）。
     SkipOnSave(usize),
-    /// 设置中「语言」菜单的一项，参数为语言选项列表（内置选项加插件语言）中的序号
+    /// 设置中「语言」菜单的一项，参数为 [`LocaleChoice::ALL`](winc_i18n::LocaleChoice::ALL)
     /// 中的序号（从 0 起）。
     Locale(usize),
     /// 「首次设置」中「主题」菜单的一项：深色（`true`）或浅色主题列表中的序号（从 0 起）。
@@ -458,6 +475,9 @@ pub enum MenuCommand {
     AiProtocol(usize),
     /// 设置页「日志位置」菜单中的第几项（`winc_config::LogPlacement::ALL` 的下标）。
     LogPlacement(usize),
+    /// 设置中「打开目录」菜单的一项，参数为
+    /// [`OPEN_FOLDER_CHOICES`](winc_layout::OPEN_FOLDER_CHOICES) 中的序号（从 0 起）。
+    OpenFolderIn(usize),
     /// 设置中「拖入目录」菜单的一项，参数为
     /// [`FolderDrop::ALL`](winc_config::FolderDrop::ALL) 中的序号（从 0 起）。
     DropFolder(usize),
@@ -580,6 +600,8 @@ pub enum MenuCommand {
     UseLanguage(usize),
     /// 状态栏语言菜单：改为纯文本。
     UsePlainText,
+    /// 状态栏语言菜单：打开可搜索筛选的语言选择面板。
+    SearchLanguage,
     /// 状态栏语言菜单：按文件名重新识别。
     DetectLanguage,
     /// Git：获取所有远程。
@@ -635,22 +657,12 @@ pub enum MenuCommand {
     StatusPlace(usize),
     /// 推送对话框的远程：远程列表里第几个。
     FormRemote(usize),
-    /// 日志的仓库切换：`GitState::repositories` 的下标。
-    LogRepo(usize),
-    /// 日志的作者筛选：0 是全部作者，`i + 1` 是作者菜单里第 `i` 个作者。
-    LogAuthor(usize),
     /// 日志列表显示、隐藏一列。
     LogColumn(crate::app::git::log::LogColumn),
     /// 日志视图选项：切换是否仅显示第一父提交（`--first-parent`）。
     LogFirstParent,
-    /// 日志的作者筛选：只看自己（仓库配置的 `user.email`）的提交。
-    LogAuthorMe,
     /// 日志的日期筛选：只看最近几天的提交，0 是全部日期。
     LogSince(u32),
-    /// 日志的路径筛选：0 是全部路径，`i + 1` 是路径菜单里第 `i` 个路径（勾上或取消）。
-    LogPath(usize),
-    /// 日志的路径筛选：输入其他路径。
-    LogPathOther,
     /// 日志里的提交：签出（有本地分支指着它就签出该分支，没有就签出提交本身，先确认）。
     LogCheckout,
     /// 日志里的提交：从这里新建分支（输入名字）。
@@ -709,6 +721,8 @@ pub enum MenuCommand {
     LogCopyWebLink,
     /// 日志里改动的一个文件：把它在这个提交里的版本和工作区里的版本并排比较。
     LogCompareWithLocal,
+    /// 日志详情中的文件：将该文件恢复为此提交/版本的内容到工作区。
+    LogRestoreFile,
     /// 日志：转到提交号、分支或标签。
     LogGoTo,
     /// 日志里的提交：与当前本地工作区比较。
@@ -935,6 +949,7 @@ impl MenuCommand {
             MenuCommand::MoveToSplitRight => Action::MoveToSplitRight,
             MenuCommand::MoveToSplitDown => Action::MoveToSplitDown,
             MenuCommand::MoveToNewWindow => Action::MoveToNewWindow,
+            MenuCommand::MoveToOtherWindow => Action::MoveToOtherWindow,
             MenuCommand::ReadOnly(_) => Action::ToggleReadOnly,
             MenuCommand::ReadOnlyAll(_) => Action::ToggleReadOnlyAll,
             MenuCommand::CloseAll => Action::CloseAllTabs,
@@ -955,6 +970,7 @@ impl MenuCommand {
             MenuCommand::NewUntitled => Action::NewFile,
             MenuCommand::OpenFile => Action::OpenFile,
             MenuCommand::NewEditorTerminal => Action::NewEditorTerminal,
+            MenuCommand::NewSshTerminal => Action::NewSshTerminal,
             MenuCommand::SplitTerminal => Action::SplitTerminal,
             MenuCommand::MoveTerminalRight | MenuCommand::MoveTerminalDown => {
                 Action::MoveTerminalToGroup
@@ -972,9 +988,11 @@ impl MenuCommand {
             MenuCommand::GitOpenFile => Action::ChangesOpenSource,
             MenuCommand::GitRollbackFile => Action::ChangesRollback,
             MenuCommand::GoToDefinition => Action::GoToDefinition,
+            MenuCommand::GoToDefinitionBeside => Action::GoToDefinitionBeside,
             MenuCommand::LspNavigate(kind) => navigation_action(kind),
             MenuCommand::OpenLink => Action::OpenLink,
             MenuCommand::FindReferences => Action::FindReferences,
+            MenuCommand::FindInFiles => Action::FindInFiles,
             MenuCommand::LspCodeActions => Action::LspCodeActions,
             MenuCommand::LspRename => Action::LspRename,
             MenuCommand::AddBookmark | MenuCommand::RemoveBookmark => Action::ToggleBookmark,
@@ -1018,9 +1036,9 @@ impl MenuCommand {
             (Action::Paste, Context::Terminal) => Action::TerminalPaste,
             (action, _) => action,
         };
-        let stroke = keymap::single_stroke(action, context)?;
-        match keymap::lookup(&keymap::current(), stroke, None, context) {
-            keymap::Lookup::Run(actions) if actions.first() == Some(&action) => Some(stroke),
+        let stroke = winc_keymap::single_stroke(action, context)?;
+        match winc_keymap::lookup(&winc_keymap::current(), stroke, None, context) {
+            winc_keymap::Lookup::Run(actions) if actions.first() == Some(&action) => Some(stroke),
             _ => None,
         }
     }
@@ -1065,6 +1083,8 @@ impl MarkdownMenuLink {
 pub struct ContextMenu {
     /// 菜单作用的目标。
     pub target: MenuTarget,
+    /// 日志菜单打开时的仓库。
+    pub log_root: Option<PathBuf>,
     /// 菜单项。
     pub entries: Vec<MenuEntry>,
     /// 项目菜单弹出时的最近目录。

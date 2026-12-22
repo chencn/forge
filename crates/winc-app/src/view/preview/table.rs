@@ -19,10 +19,10 @@ use winc_preview::table::{Area, Sheet, SortOrder, Table, column_name, parse_nume
 
 use crate::app::App;
 use crate::icons::{self, Direction};
-use crate::layout::drawn_scroll;
-use crate::theme::RADIUS_ROW;
 use crate::view::workspace::top_bar::TAB_FADE;
 use crate::view::{ScrollArea, fade, fit, ui_baseline};
+use winc_layout::drawn_scroll;
+use winc_theme::RADIUS_ROW;
 
 /// 单元格左右的留白（逻辑像素，取自调参）。
 const PAD: f32 = 8.0;
@@ -458,7 +458,7 @@ pub(in crate::view) fn draw(app: &mut App, frame: &mut Frame<'_>, index: usize, 
     let content = (body.w + max_scroll.0, body.h + max_scroll.1 as f32);
     let area_scroll = ScrollArea::Table;
     crate::view::draw_scrollbar(app, frame, area_scroll, id.0, body, sy as f32, content.1);
-    let thumb = crate::layout::hscrollbar_thumb(body, sx, content.0);
+    let thumb = winc_layout::hscrollbar_thumb(body, sx, content.0);
     let area_hscroll = ScrollArea::TableHorizontal;
     let look = app.scrollbar_look(area_hscroll, id.0, sx, thumb.map(|_| body));
     if let Some(thumb) = thumb {

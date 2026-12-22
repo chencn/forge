@@ -155,7 +155,7 @@ impl App {
                 if self.git.panel.docked && self.git.panel.open && !self.git.panel.docs.is_empty() {
                     self.hide_git_panel();
                 } else if !self.focus_editor_log_tab() {
-                    self.git_toggle_log();
+                    self.git_show_log();
                 }
             }
         }

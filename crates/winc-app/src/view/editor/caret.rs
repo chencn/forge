@@ -409,17 +409,45 @@ pub(super) fn draw_selection(
     }
 }
 
+/// 组字文字的字符和定点宽度，行内占位和绘制共用一次测量。
+pub(super) struct PreeditLayout {
+    chars: Vec<char>,
+    units: Vec<usize>,
+    width: usize,
+}
+
+impl PreeditLayout {
+    pub(super) fn new(app: &App, text: &str, tab_width: usize) -> Self {
+        let chars: Vec<_> = text.chars().collect();
+        let rule = text::CellRule::plain(tab_width).with_advance(app.metrics.advance);
+        let units = loose_units(&chars, rule);
+        let width = units.iter().sum();
+        Self {
+            chars,
+            units,
+            width,
+        }
+    }
+
+    pub(super) fn cells(&self) -> usize {
+        self.width.div_ceil(text::SUB)
+    }
+}
+
 /// 绘制光标，或输入法正在组字的文本及其中的光标；返回输入法候选框应对齐的矩形。
-pub(in crate::view) fn draw_caret(
+///
+/// `reserved` 是行内已预留位置的组字排版。未预留时先铺一层编辑区底色。
+pub(super) fn draw_caret(
     app: &App,
     frame: &mut Frame<'_>,
     x: f32,
+    reserved: Option<&PreeditLayout>,
     y: f32,
     baseline: f32,
     clip: Rect,
 ) -> Rect {
     let p = &*app.palette;
-    let (cell, tab_width) = (app.metrics.cell, app.editor.active_tab_width());
+    let cell = app.metrics.cell;
     let preedit = app.preedit_at(Focus::Editor);
 
     if preedit.is_empty() {
@@ -427,19 +455,28 @@ pub(in crate::view) fn draw_caret(
         return caret_rect(x, y, app.fonts.line_height);
     }
 
-    let chars: Vec<char> = preedit.chars().collect();
-    let units = loose_units(
-        &chars,
-        text::CellRule::plain(tab_width).with_advance(app.metrics.advance),
-    );
+    let overlay;
+    let PreeditLayout {
+        chars,
+        units,
+        width,
+    } = match reserved {
+        Some(layout) => layout,
+        None => {
+            overlay = PreeditLayout::new(app, preedit, app.editor.active_tab_width());
+            &overlay
+        }
+    };
     let axis = app.metrics.text_x(x);
-    let width = axis.x(units.iter().sum()) - x;
-    frame.surface_clipped(
-        Rect::new(x, y, width, app.fonts.line_height),
-        0.0,
-        p.editor_bg,
-        clip,
-    );
+    let width = axis.x(*width) - x;
+    if reserved.is_none() {
+        frame.surface_clipped(
+            Rect::new(x, y, width, app.fonts.line_height),
+            0.0,
+            p.editor_bg,
+            clip,
+        );
+    }
     let mut offset = 0;
     let mut joined = 0;
     for (col, &step) in units.iter().enumerate() {
@@ -448,7 +485,7 @@ pub(in crate::view) fn draw_caret(
         if col >= joined {
             let font = (Font::mono(app.fonts.code), cell, axis.x(offset) - left);
             joined =
-                col + draw_grid_char(frame, font, (left, baseline), (&chars, col), p.text, clip);
+                col + draw_grid_char(frame, font, (left, baseline), (chars, col), p.text, clip);
         }
     }
 
@@ -520,26 +557,31 @@ pub(in crate::view) fn draw_modal_caret(
                 frame.rect_clipped(edge, 0.0, p.caret, clip);
             }
         }
-        CaretShape::Underline if app.blink.visible => {
+        CaretShape::Underline => {
             let line = Rect::new(block.x, block.bottom() - 2.0, block.w, 2.0);
-            frame.rect_clipped(line, 0.0, p.caret, clip);
+            app.note_blink_rect(line.intersect(clip));
+            if app.blink.visible {
+                frame.rect_clipped(line, 0.0, p.caret, clip);
+            }
         }
-        CaretShape::Block if app.blink.visible => {
-            frame.rect_clipped(block, 1.0, p.caret, clip);
-            if let Some((chars, col)) = under {
-                let c = chars[col];
-                if app.render_control_characters()
-                    && let Some(label) = text::control_label(c)
-                {
-                    draw_control_label(app, frame, (x, y, width), label, p.editor_bg, clip);
-                } else if !c.is_whitespace() && !c.is_control() {
-                    let font = (Font::mono(app.fonts.code), cell, width);
-                    let at = (x, baseline);
-                    draw_grid_cluster(frame, font, at, (chars, col), p.editor_bg, clip);
+        CaretShape::Block => {
+            app.note_blink_rect(block.intersect(clip));
+            if app.blink.visible {
+                frame.rect_clipped(block, 1.0, p.caret, clip);
+                if let Some((chars, col)) = under {
+                    let c = chars[col];
+                    if app.render_control_characters()
+                        && let Some(label) = text::control_label(c)
+                    {
+                        draw_control_label(app, frame, (x, y, width), label, p.editor_bg, clip);
+                    } else if !c.is_whitespace() && !c.is_control() {
+                        let font = (Font::mono(app.fonts.code), cell, width);
+                        let at = (x, baseline);
+                        draw_grid_cluster(frame, font, at, (chars, col), p.editor_bg, clip);
+                    }
                 }
             }
         }
-        CaretShape::Underline | CaretShape::Block => {}
     }
 }
 
@@ -559,7 +601,7 @@ pub(in crate::view) fn draw_text_caret(
             draw_modal_caret(app, frame, (x, y, width), under, baseline, shape, clip);
             caret_rect(x, y, app.fonts.line_height)
         }
-        _ => draw_caret(app, frame, x, y, baseline, clip),
+        _ => draw_caret(app, frame, x, None, y, baseline, clip),
     }
 }
 
@@ -580,13 +622,14 @@ pub(in crate::view) fn draw_extra_caret(
 
 /// 在一行的顶边 `y` 处、横坐标 `x` 绘制一道光标竖线；处于闪烁周期的熄灭阶段时不绘制。
 pub(in crate::view) fn caret_bar(app: &App, frame: &mut Frame<'_>, x: f32, y: f32, clip: Rect) {
+    let bar = Rect::new(
+        app.metrics.text_x(x).x(0),
+        y + 1.0,
+        2.0,
+        app.fonts.line_height - 2.0,
+    );
+    app.note_blink_rect(bar.intersect(clip));
     if app.blink.visible {
-        let bar = Rect::new(
-            app.metrics.text_x(x).x(0),
-            y + 1.0,
-            2.0,
-            app.fonts.line_height - 2.0,
-        );
         frame.rect_clipped(bar, 1.0, app.palette.caret, clip);
     }
 }

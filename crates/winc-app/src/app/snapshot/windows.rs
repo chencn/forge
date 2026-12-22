@@ -289,299 +289,106 @@ fn tabs_moved_to_a_new_window_keep_unsaved_changes_and_undo() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-/// 运行中同时打开多个项目，退出后只恢复最后激活的一个项目；`state.others` 仍保留写入。
+/// 选定目标之后目标窗口才打开同一文件时，原文档留在来源窗口，草稿仍可移入。
 #[test]
-fn restart_restores_only_the_last_active_project() {
-    let dir = search_folder("windows-restore-projects");
-    let state_path = dir.join("state.json");
-    let folders: Vec<PathBuf> = ["one", "two", "three"]
-        .into_iter()
-        .map(|name| {
-            let folder = dir.join(name);
-            std::fs::create_dir_all(&folder).unwrap();
-            std::fs::write(folder.join("main.rs"), "fn main() {}\n").unwrap();
-            folder
-        })
-        .collect();
-    let template = || crate::winc::Template {
-        config_path: None,
-        state_path: Some(state_path.clone()),
-        backup_root: None,
-        themes: Arc::new(Themes::built_in()),
+fn moving_tabs_checks_the_live_target_and_keeps_duplicates() {
+    let (mut winc, a, b, dir) = two_windows("windows-tab-target");
+    let source = winc.app(a);
+    let file = source.editor.active().unwrap().id;
+    source.run(Command::Insert("修改".into()));
+    source.new_file();
+    source.run(Command::Insert("草稿".into()));
+    let draft = source.editor.active().unwrap().id;
+    source.tabs.marked = vec![file, draft];
+    source.open_context_menu(MenuTarget::Tab(draft), (0.0, 0.0));
+    assert!(menu_commands(source).contains(&(MenuCommand::MoveToOtherWindow, true)));
+    source.run_menu_command(MenuCommand::MoveToOtherWindow);
+    let (mut requests, _) = winc.settle_for_test();
+    let Some(Request::PickTabWindow(from, ids)) = requests.pop() else {
+        panic!("{requests:?}");
     };
-
-    let mut first = blank_app(false);
-    first.store.state_path = Some(state_path.clone());
-    first.open_folder_now(&folders[0]);
-    let mut winc = Winc::new(None, Some(template()));
-    let window = winc.add_detached(first);
-    winc.set_active(window);
-    winc.open_project_for_test(&folders[1]).unwrap();
-    winc.open_project_for_test(&folders[2]).unwrap();
-    // 切回第二个项目作为最后激活项目，而不是最后新打开的项目。
-    let second = winc
-        .session_roots_for_test()
-        .into_iter()
-        .find_map(|(key, root)| (root == folders[1]).then_some(key))
-        .unwrap();
-    winc.set_active(second);
-    winc.record_exit_for_test();
-
-    let state = State::load_from(&state_path);
-    assert_eq!(
-        state.last.as_deref(),
-        Some(folders[1].as_path()),
-        "{state:?}"
-    );
-    assert_eq!(state.others.len(), 2, "{state:?}");
-    assert!(
-        state.others.contains(&folders[0]) && state.others.contains(&folders[2]),
-        "{state:?}"
-    );
-
-    // 启动只打开 state.last 对应的一个项目，不加载 state.others。
-    let mut restored = blank_app(false);
-    restored.store.state_path = Some(state_path.clone());
-    restored.state = state.clone();
-    restored.open_folder_now(state.last.as_deref().unwrap());
-    let mut winc = Winc::new(None, Some(template()));
-    winc.add_detached(restored);
-    winc.process_requests_for_test();
-    let live: Vec<PathBuf> = winc
-        .session_roots_for_test()
-        .into_iter()
-        .map(|(_, root)| root)
-        .collect();
-    assert_eq!(live, vec![folders[1].clone()], "{live:?}");
-    let _ = std::fs::remove_dir_all(&dir);
+    winc.pick_tab_window(from, ids);
+    winc.app(a).tabs.marked.clear();
+    winc.app(a).picker_accept();
+    let (mut requests, _) = winc.settle_for_test();
+    let Some(Request::MoveTabs(from, to, tabs)) = requests.pop() else {
+        panic!("{requests:?}");
+    };
+    assert_eq!((from, to), (a, b));
+    let closed = winc.add_detached(blank_app(false));
+    winc.app(closed).request_close_window();
+    winc.settle_for_test();
+    winc.move_tabs(from, closed, tabs.clone());
+    assert!(winc.app(a).editor.document(draft).is_some());
+    winc.app(b).editor.open_tab(&dir.join("src/main.rs"));
+    winc.move_tabs(from, to, tabs);
+    let source = winc.app(a);
+    assert!(source.editor.document(file).unwrap().is_dirty());
+    assert!(source.editor.document(draft).is_none());
+    let target = winc.app(b);
+    assert_eq!(target.editor.documents.len(), 2);
+    let moved = target.editor.active().unwrap();
+    assert_eq!(moved.text_range(0, usize::MAX).unwrap(), "草稿");
+    delete_for_test(&dir).unwrap();
 }
 
 #[test]
-fn opening_another_project_keeps_existing_parked_projects() {
-    let dir = search_folder("windows-open-more-projects");
-    let state_path = dir.join("state.json");
-    let folders: Vec<PathBuf> = ["one", "two", "three", "four"]
-        .into_iter()
-        .map(|name| {
-            let folder = dir.join(name);
-            std::fs::create_dir_all(&folder).unwrap();
-            std::fs::write(folder.join("main.rs"), "fn main() {}\n").unwrap();
-            folder
-        })
-        .collect();
-    let template = || crate::winc::Template {
-        config_path: None,
-        state_path: Some(state_path.clone()),
-        backup_root: None,
-        themes: Arc::new(Themes::built_in()),
-    };
-    let mut first = blank_app(false);
-    first.store.state_path = Some(state_path.clone());
-    first.open_folder_now(&folders[0]);
-    let mut winc = Winc::new(None, Some(template()));
-    let window = winc.add_detached(first);
-    winc.set_active(window);
-    for folder in &folders[1..3] {
-        winc.open_project_for_test(folder).unwrap();
-    }
-    winc.request_open_project_for_test(&folders[3]);
-    winc.process_requests_for_test();
-    let live: Vec<PathBuf> = winc
-        .session_roots_for_test()
-        .into_iter()
-        .map(|(_, root)| root)
-        .collect();
-    assert_eq!(live.len(), 4, "{live:?}");
-    winc.record_exit_for_test();
-    let state = State::load_from(&state_path);
-    assert_eq!(
-        state.last.as_deref(),
-        Some(folders[3].as_path()),
-        "{state:?}"
-    );
-    assert_eq!(state.others.len(), 3, "{state:?}");
-    let _ = std::fs::remove_dir_all(&dir);
-}
+fn move_tabs_skips_closing_or_busy_target_and_provisional_docs() {
+    let mut winc = Winc::new(None, None);
+    let a = winc.add_detached(blank_app(false));
+    let b = winc.add_detached(blank_app(false));
 
-#[test]
-fn switching_folder_and_closing_projects_keep_other_sessions() {
-    let dir = search_folder("windows-switch-and-close-projects");
-    let state_path = dir.join("state.json");
-    let folders: Vec<PathBuf> = ["one", "two", "three", "four"]
-        .into_iter()
-        .map(|name| {
-            let folder = dir.join(name);
-            std::fs::create_dir_all(&folder).unwrap();
-            std::fs::write(folder.join("main.rs"), "fn main() {}\n").unwrap();
-            folder
-        })
-        .collect();
-    let template = || crate::winc::Template {
-        config_path: None,
-        state_path: Some(state_path.clone()),
-        backup_root: None,
-        themes: Arc::new(Themes::built_in()),
-    };
-    let mut first = blank_app(false);
-    first.store.state_path = Some(state_path.clone());
-    first.open_folder_now(&folders[0]);
-    let mut winc = Winc::new(None, Some(template()));
-    let window = winc.add_detached(first);
-    winc.set_active(window);
-    winc.open_project_for_test(&folders[1]).unwrap();
-    winc.open_project_for_test(&folders[2]).unwrap();
-    let active = winc.active_key_for_test().unwrap();
-    winc.app(active).config.open_folder_in_new_window = Some(false);
-    winc.app(active).open_folder(&folders[3]);
-    winc.process_requests_for_test();
-    let live: Vec<PathBuf> = winc
-        .session_roots_for_test()
-        .into_iter()
-        .map(|(_, root)| root)
-        .collect();
-    assert_eq!(
-        live.len(),
-        4,
-        "open folder replaced a project session: {live:?}"
-    );
-    assert!(
-        folders.iter().all(|folder| live.contains(folder)),
-        "open folder lost sessions: {live:?}"
-    );
+    // 来源窗口 A 有未保存草稿。
+    winc.app(a).press_new_tab();
+    winc.app(a).run(Command::Insert("未保存内容".into()));
+    let draft = winc.app(a).editor.active().unwrap().id;
+    let tabs = vec![crate::winc::MovingTab {
+        id: draft,
+        path: None,
+        real: None,
+    }];
 
-    let active = winc.active_key_for_test().unwrap();
-    winc.request_close_project_for_test(active);
-    winc.process_requests_for_test();
-    let live: Vec<PathBuf> = winc
-        .session_roots_for_test()
-        .into_iter()
-        .map(|(_, root)| root)
-        .collect();
-    assert_eq!(live.len(), 3, "close active lost sessions: {live:?}");
-    assert!(
-        folders[..3].iter().all(|folder| live.contains(folder)),
-        "{live:?}"
-    );
-    let next = winc.active_key_for_test().unwrap();
-    assert_ne!(next, active);
-    let next_root = winc
-        .app(next)
-        .editor
-        .root()
-        .map(|p| p.to_path_buf())
-        .unwrap();
-    assert!(folders[..3].contains(&next_root), "{next_root:?}");
-    winc.record_exit_for_test();
-    let state = State::load_from(&state_path);
-    assert_eq!(
-        state.last.as_deref(),
-        Some(next_root.as_path()),
-        "{state:?}"
-    );
-    assert_eq!(state.others.len(), 2, "{state:?}");
-    assert!(
-        state
-            .others
-            .iter()
-            .all(|other| folders[..3].contains(other)),
-        "{state:?}"
-    );
-    let _ = std::fs::remove_dir_all(&dir);
-}
+    // 目标窗口 B 进入关闭确认流程（P1）：不能作为目标窗口，草稿必须保留在 A。
+    winc.app(b).press_new_tab();
+    winc.app(b).run(Command::Insert("B修改".into()));
+    winc.app(b).request_close_window();
+    assert!(winc.app(b).closing_pending());
+    assert!(!winc.app(b).accepts_moved_tabs());
+    winc.move_tabs(a, b, tabs.clone());
+    assert!(winc.app(a).editor.document(draft).is_some());
 
-#[test]
-fn open_folder_in_this_window_keeps_other_project_sessions() {
-    let dir = search_folder("windows-open-folder-in-session");
-    let state_path = dir.join("state.json");
-    let folders: Vec<PathBuf> = ["one", "two", "three"]
-        .into_iter()
-        .map(|name| {
-            let folder = dir.join(name);
-            std::fs::create_dir_all(&folder).unwrap();
-            std::fs::write(folder.join("main.rs"), "fn main() {}\n").unwrap();
-            folder
-        })
-        .collect();
-    let template = || crate::winc::Template {
-        config_path: None,
-        state_path: Some(state_path.clone()),
-        backup_root: None,
-        themes: Arc::new(Themes::built_in()),
-    };
-    let mut first = blank_app(false);
-    first.store.state_path = Some(state_path.clone());
-    first.open_folder_now(&folders[0]);
-    let mut winc = Winc::new(None, Some(template()));
-    let window = winc.add_detached(first);
-    winc.set_active(window);
-    winc.open_project_for_test(&folders[1]).unwrap();
-    let active = winc.active_key_for_test().unwrap();
-    // 提示框选择「此窗口」（不再询问不勾选）：应新建项目会话而不是替换当前项目。
-    winc.app(active).open_folder_in(&folders[2], false, false);
-    winc.process_requests_for_test();
-    let live: Vec<PathBuf> = winc
-        .session_roots_for_test()
-        .into_iter()
-        .map(|(_, root)| root)
-        .collect();
-    assert_eq!(
-        live.len(),
-        3,
-        "open in this window replaced a project: {live:?}"
-    );
-    assert!(
-        folders.iter().all(|folder| live.contains(folder)),
-        "{live:?}"
-    );
-    let _ = std::fs::remove_dir_all(&dir);
-}
+    // 目标窗口 B 打开「在文件中查找」对话框（P2）：不能抢夺焦点接收标签。
+    let c = winc.add_detached(blank_app(false));
+    winc.app(c).search_dialog.open = true;
+    assert!(!winc.app(c).accepts_moved_tabs());
+    winc.move_tabs(a, c, tabs.clone());
+    assert!(winc.app(a).editor.document(draft).is_some());
 
-#[test]
-fn closing_all_projects_leaves_clean_start_state() {
-    let dir = search_folder("windows-close-all-projects");
-    let state_path = dir.join("state.json");
-    let folders: Vec<PathBuf> = ["one", "two", "three"]
-        .into_iter()
-        .map(|name| {
-            let folder = dir.join(name);
-            std::fs::create_dir_all(&folder).unwrap();
-            std::fs::write(folder.join("main.rs"), "fn main() {}\n").unwrap();
-            folder
-        })
-        .collect();
-    let template = || crate::winc::Template {
-        config_path: None,
-        state_path: Some(state_path.clone()),
-        backup_root: None,
-        themes: Arc::new(Themes::built_in()),
-    };
-    let mut first = blank_app(false);
-    first.store.state_path = Some(state_path.clone());
-    first.open_folder_now(&folders[0]);
-    let mut winc = Winc::new(None, Some(template()));
-    let window = winc.add_detached(first);
-    winc.set_active(window);
-    winc.open_project_for_test(&folders[1]).unwrap();
-    winc.open_project_for_test(&folders[2]).unwrap();
-    for _ in 0..4 {
-        let keys: Vec<crate::winc::WindowKey> = winc
-            .session_roots_for_test()
-            .into_iter()
-            .map(|(k, _)| k)
-            .collect();
-        let Some(&key) = keys.first() else { break };
-        winc.request_close_project_for_test(key);
-        winc.process_requests_for_test();
-    }
-    assert!(
-        winc.session_roots_for_test().is_empty(),
-        "{:?}",
-        winc.session_roots_for_test()
+    // 正在进行 LSP 临时重命名的文档（P2）不可移动。
+    winc.app(a).editor.active_mut().unwrap().begin_provisional();
+    assert!(!crate::app::workspace::tab_windows::movable(
+        winc.app(a).editor.active().unwrap()
+    ));
+    winc.app(a).editor.active_mut().unwrap().end_provisional();
+    assert!(crate::app::workspace::tab_windows::movable(
+        winc.app(a).editor.active().unwrap()
+    ));
+
+    // 目标窗口恢复空闲后正常接收标签，且若 Git 面板处于最大化会先恢复编辑区可见（P2）。
+    winc.app(c).search_dialog.open = false;
+    winc.app(c).config.git_enabled = Some(true);
+    winc.app(c).git.panel.open = true;
+    winc.app(c).git.panel.full = true;
+    winc.move_tabs(a, c, tabs);
+    assert!(winc.app(a).editor.document(draft).is_none());
+    assert!(!winc.app(c).git.panel.full);
+    assert_eq!(
+        winc.app(c)
+            .editor
+            .active()
+            .unwrap()
+            .text_range(0, usize::MAX)
+            .unwrap(),
+        "未保存内容"
     );
-    winc.record_exit_for_test();
-    let state = State::load_from(&state_path);
-    assert!(state.last.is_none(), "{state:?}");
-    assert!(state.others.is_empty(), "{state:?}");
-    assert_eq!(state.recent.len(), 3, "{state:?}");
-    let _ = std::fs::remove_dir_all(&dir);
 }

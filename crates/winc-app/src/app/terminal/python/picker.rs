@@ -23,6 +23,8 @@ pub(crate) struct PythonList {
     pub(crate) typed: Option<Interpreter>,
     /// 打开的各个目录，用来把项目中的环境写成相对路径。
     pub(crate) folders: Vec<PathBuf>,
+    /// 打开的目录是否在远端主机上：解释器的路径是那台主机上的路径，不查找也不检查是否存在。
+    pub(crate) remote: bool,
 }
 
 /// 列表中的一行。
@@ -69,6 +71,9 @@ impl PythonList {
     pub(crate) fn detail(&self, row: PythonRow<'_>) -> String {
         match row {
             PythonRow::Auto => t!("terminal-python-auto-detail").to_owned(),
+            PythonRow::Interpreter(interpreter) if self.remote => {
+                interpreter.python.to_string_lossy().into_owned()
+            }
             PythonRow::Interpreter(interpreter) => self.relative(&interpreter.python),
         }
     }
@@ -91,45 +96,60 @@ fn conda_name(root: &Path) -> String {
     }
 }
 
+/// 远端主机上路径为 `python` 的解释器：不访问那台主机，不判断环境和版本。
+fn on_host(python: PathBuf) -> Interpreter {
+    Interpreter {
+        python,
+        env: Env::System,
+        version: None,
+    }
+}
+
 impl App {
     /// 命令「选择 Python 解释器」：在面板中列出找到的解释器，停在当前的选择上。
     ///
-    /// 要先打开目录；远端的目录不支持（运行按钮和终端不在远端使用选择的解释器）。查找只检查
-    /// 文件是否存在、读取环境的配置文件，在界面线程上进行。
+    /// 要先打开目录。本机的查找只检查文件是否存在、读取环境的配置文件，在界面线程上进行。远端
+    /// 的目录不查找，只列出「自动选择」和之前选择的解释器，输入的路径是那台主机上的路径，不检查
+    /// 是否存在。
     pub(in crate::app) fn open_python_picker(&mut self) {
         let Some(root) = self.editor.root().map(Path::to_path_buf) else {
             self.flash(t!("workspace-open-folder-first"));
             return;
         };
-        if winc_backend::is_remote(&root) {
-            self.flash(t!("terminal-python-remote"));
-            return;
-        }
         self.finish_name_input();
-        let folders: Vec<PathBuf> = std::iter::once(root).chain(self.extra_folders()).collect();
-        let home = home_dir();
-        let path = self.format.formatter.shell().path_now();
-        let path = path.or_else(|| std::env::var_os("PATH"));
-        let places = Places {
-            folders: &folders,
-            home: home.as_deref(),
-            path: path.as_deref(),
-            windows: cfg!(windows),
-        };
+        let remote = winc_backend::is_remote(&root);
         let mut list = PythonList {
-            found: found::interpreters(&places),
-            typed: None,
-            folders,
+            remote,
+            ..PythonList::default()
         };
+        if !remote {
+            let folders: Vec<PathBuf> = std::iter::once(root).chain(self.extra_folders()).collect();
+            let home = home_dir();
+            let path = self.format.formatter.shell().path_now();
+            let path = path.or_else(|| std::env::var_os("PATH"));
+            let places = Places {
+                folders: &folders,
+                home: home.as_deref(),
+                path: path.as_deref(),
+                windows: cfg!(windows),
+            };
+            list.found = found::interpreters(&places);
+            list.folders = folders;
+        }
         // 选择的解释器不在找到的里面（输入的路径）时也列出，停在它上面。
         let chosen = self.chosen_python();
         if let Some(chosen) = &chosen
             && !list.found.iter().any(|f| f.python == *chosen)
         {
-            list.found.insert(0, found::describe(chosen, cfg!(windows)));
+            let interpreter = match remote {
+                true => on_host(chosen.clone()),
+                false => found::describe(chosen, cfg!(windows)),
+            };
+            list.found.insert(0, interpreter);
         }
         let picker = &mut self.overlays.picker;
         picker.places = None;
+        picker.log_choices = None;
         picker.branch_rows = None;
         picker.location_rows = None;
         picker.folders = false;
@@ -138,6 +158,7 @@ impl App {
         picker.remote = None;
         picker.languages = false;
         picker.wsl_distros = false;
+        picker.tab_windows = None;
         picker.snippets = false;
         picker.notices = false;
         picker.python = Some(list);
@@ -162,14 +183,22 @@ impl App {
     }
 
     /// 按查询筛选：没有查询时按顺序列出；输入的是存在的文件的路径时只列出它；否则按名字匹配，
-    /// 名字不匹配的再按路径匹配，排在后面。
+    /// 名字不匹配的再按路径匹配，排在后面。远端的目录中，以 `/` 或 `~/` 开头的输入就是主机上的
+    /// 解释器的路径。
     pub(in crate::app) fn python_picker_refresh(&mut self) {
         let query = self.overlays.picker.input.text().to_owned();
-        let typed = typed_path(&query, home_dir().as_deref());
         let Some(list) = self.overlays.picker.python.as_mut() else {
             return;
         };
-        list.typed = typed.map(|path| found::describe(&path, cfg!(windows)));
+        list.typed = match list.remote {
+            true => {
+                let path = query.trim();
+                let absolute = path.starts_with('/') || path.starts_with("~/");
+                absolute.then(|| on_host(PathBuf::from(path)))
+            }
+            false => typed_path(&query, home_dir().as_deref())
+                .map(|path| found::describe(&path, cfg!(windows))),
+        };
         let count = list.found.len() + 1;
         let hits = if list.typed.is_some() {
             vec![count]

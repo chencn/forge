@@ -223,3 +223,74 @@ fn code_block_wrap_toggle_persists_state_and_enables_horizontal_scroller() {
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn source_list_tab_rechecks_fences_after_an_earlier_edit() {
+    use winit::keyboard::{ModifiersState, NamedKey};
+
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("list.md");
+    std::fs::write(&path, "1. first\n2. ").unwrap();
+    let mut app = app_with(&path, false);
+    app.focus = Focus::Editor;
+    app.run(Command::DocEnd { extend: false });
+    app.press_editor_key(NamedKey::Tab);
+    assert_eq!(doc_text(&app), "1. first\n   1. ");
+    app.pointer.modifiers = ModifiersState::SHIFT;
+    app.press_editor_key(NamedKey::Tab);
+    assert_eq!(doc_text(&app), "1. first\n2. ");
+
+    app.pointer.modifiers = ModifiersState::empty();
+    app.run(Command::DocStart { extend: false });
+    app.run(Command::Insert("```\n".into()));
+    app.run(Command::DocEnd { extend: false });
+    app.press_editor_key(NamedKey::Tab);
+    assert_eq!(doc_text(&app), "```\n1. first\n2.  ");
+}
+
+#[test]
+fn shifting_a_list_preserves_blank_lines_and_selection_history() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("list.md");
+    let original = "1. A\r\n2. 中文\r\n \t\r\n   - child";
+    std::fs::write(&path, original).unwrap();
+    let mut app = app_with(&path, false);
+    app.focus = Focus::Editor;
+    let selection = Selection::new(11, 9);
+    app.editor.active_mut().unwrap().selection = selection;
+    app.press_editor_key(winit::keyboard::NamedKey::Tab);
+    let shifted = "1. A\r\n   1. 中文\r\n \t\r\n      - child";
+    assert_eq!(doc_text(&app), shifted);
+    app.run(Command::Undo);
+    assert_eq!(doc_text(&app), original);
+    assert_eq!(app.editor.active().unwrap().selection, selection);
+    app.run(Command::Redo);
+    assert_eq!(doc_text(&app), shifted);
+    assert_eq!(
+        app.editor.active().unwrap().selection,
+        Selection::new(14, 12)
+    );
+}
+
+#[test]
+fn pinned_toc_prevents_wide_table_left_bleed() {
+    let md = "# Heading 1\n\n## Heading 2\n\n| A | B | C | D | E | F |\n| --- | --- | --- | --- | --- | --- |\n| 1111111111 | 2222222222 | 3333333333 | 4444444444 | 5555555555 | 6666666666 |\n";
+    let (mut app, dir) = live_doc("md-pinned-toc-bleed", md);
+    app.panels.sidebar.visible = false;
+    app.config.markdown_line_numbers = Some(false);
+
+    // 未钉住目录时，宽表格可向两侧留白延伸。
+    app.state.markdown_toc_pinned = false;
+    paint(&mut app);
+    let bleed = app.preview.markdown.layout.as_ref().unwrap().key.bleed;
+    assert!(bleed.0 > 0.0 && bleed.1 > 0.0);
+
+    // 钉住目录后，目录紧贴正文左侧，宽表格不再向左延伸以免与目录重叠，右侧仍可延伸。
+    app.state.markdown_toc_pinned = true;
+    paint(&mut app);
+    let bleed = app.preview.markdown.layout.as_ref().unwrap().key.bleed;
+    assert_eq!(bleed.0, 0.0);
+    assert!(bleed.1 > 0.0);
+
+    let _ = std::fs::remove_dir_all(&dir);
+}

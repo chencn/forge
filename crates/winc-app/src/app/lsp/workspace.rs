@@ -175,13 +175,12 @@ impl App {
                     return None;
                 }
                 let sent = session.and_then(|session| session.documents.get(&doc.id));
-                if item.version.is_some()
-                    && sent.is_none_or(|sent| sent.version_stale(item.version))
-                {
-                    return None;
-                }
-                // 服务器跟踪的文档还有未发送的修改时，编辑依据的是旧文本；不带版本的编辑同样拒绝。
-                if sent.is_some_and(|sent| sent.has_unsent_edits(doc)) {
+                // 服务器没有收到文档的当前内容时，编辑依据的是旧文本，不带版本的编辑同样拒绝。
+                let stale = match sent {
+                    Some(sent) => sent.version_stale(item.version) || sent.has_unsent_edits(doc),
+                    None => item.version.is_some() || doc.is_dirty(),
+                };
+                if stale {
                     return None;
                 }
                 open.push(OpenEdit {
@@ -229,7 +228,7 @@ impl App {
         }
     }
 
-    /// 所有已打开文档仍保持当前内容时，每个文档只提交一个撤销单元。
+    /// 所有已打开文档仍保持原版本时，每个文档只提交一个撤销单元。
     fn commit_workspace(&mut self, edit: Prepared) -> bool {
         if self.editor.all_locked()
             || !edit.open.iter().all(|job| {

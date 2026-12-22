@@ -64,7 +64,7 @@ impl App {
         if self.focus != Focus::Editor || !state.is_some_and(|state| state.side.is_some()) {
             return false;
         }
-        let keys = self.vim_equivalent(crate::keymap::Action::Copy);
+        let keys = self.vim_equivalent(winc_keymap::Action::Copy);
         keys.is_some_and(|keys| {
             self.vim_feed(keys);
             true

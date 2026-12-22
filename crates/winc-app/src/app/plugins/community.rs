@@ -7,8 +7,8 @@ use winc_i18n::t;
 use super::*;
 use crate::app::input::context_menu::{MenuCommand, MenuEntry};
 use crate::app::lifecycle::alert::AlertButton;
-use crate::layout::{CommunityAction, CommunityPluginRow, CommunityView};
 use crate::web::Failure;
+use winc_layout::{CommunityAction, CommunityPluginRow, CommunityView};
 
 pub(super) mod github;
 pub(super) mod readme;
@@ -149,7 +149,7 @@ impl App {
             CommunityView::NotLoaded => Setting::CommunityLoad,
             _ => Setting::CommunityRefresh,
         };
-        self.show_plugin_tab(crate::layout::PluginTab::Marketplace);
+        self.show_plugin_tab(winc_layout::PluginTab::Marketplace);
     }
 
     pub(in crate::app) fn allow_community_plugins(&mut self) {
@@ -204,8 +204,8 @@ impl App {
             plugins.community.status = status;
         }
         self.refresh_community_view();
-        self.settings.listed.market_detail_tab = crate::layout::MarketDetailTab::Readme;
-        if self.settings.listed.plugin_tab == crate::layout::PluginTab::Marketplace {
+        self.settings.listed.market_detail_tab = winc_layout::MarketDetailTab::Readme;
+        if self.settings.listed.plugin_tab == winc_layout::PluginTab::Marketplace {
             self.reset_plugin_detail();
             self.ensure_market_detail();
         }
@@ -215,7 +215,7 @@ impl App {
     pub(in crate::app) fn ensure_market_detail(&mut self) {
         if !self.settings.open
             || self.settings.selected.page() != SettingsPage::Plugins
-            || self.settings.listed.plugin_tab != crate::layout::PluginTab::Marketplace
+            || self.settings.listed.plugin_tab != winc_layout::PluginTab::Marketplace
         {
             return;
         }
@@ -389,11 +389,11 @@ impl App {
             .is_some_and(|v| !v.is_empty())
             || self.settings.listed.plugin_has_inputs(plugin)
         {
-            crate::layout::InstalledDetailTab::Settings
+            winc_layout::InstalledDetailTab::Settings
         } else {
-            crate::layout::InstalledDetailTab::Overview
+            winc_layout::InstalledDetailTab::Overview
         };
-        self.show_plugin_tab(crate::layout::PluginTab::Installed);
+        self.show_plugin_tab(winc_layout::PluginTab::Installed);
     }
 
     /// 返回第 `index` 个社区插件行的菜单项。

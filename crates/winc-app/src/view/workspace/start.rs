@@ -154,7 +154,7 @@ fn draw_start(app: &mut App, frame: &mut Frame<'_>, rise: f32) {
         app,
         app.fonts.ui + 13.0,
         (title.x, title),
-        crate::layout::PRODUCT_NAME,
+        winc_layout::PRODUCT_NAME,
         p.text,
         editor,
     );
@@ -170,7 +170,7 @@ fn draw_start(app: &mut App, frame: &mut Frame<'_>, rise: f32) {
         draw_row_bg(app, frame, row, action);
         action_icon(app, frame, action, row);
         ui_text(frame, app, row.x + 36.0, row, label, p.text, editor);
-        if let Some(key) = keymap::shortcut(key) {
+        if let Some(key) = winc_keymap::shortcut(key) {
             draw_keycap(app, frame, row.inset(6.0, 0.0), &key, editor);
         }
         app.hits.start.push((row, action));
@@ -296,7 +296,7 @@ fn draw_start(app: &mut App, frame: &mut Frame<'_>, rise: f32) {
         icons::search(frame, (row.x + 18.0, cy), 1.0, p.text_muted, editor);
         let label = t!("workspace-recent-more");
         ui_text(frame, app, row.x + 36.0, row, label, p.text_muted, editor);
-        if let Some(key) = keymap::shortcut(Action::OpenRecent) {
+        if let Some(key) = winc_keymap::shortcut(Action::OpenRecent) {
             draw_keycap(app, frame, row.inset(6.0, 0.0), &key, editor);
         }
         app.hits.start.push((row, action));
@@ -360,7 +360,7 @@ pub(super) fn recent_tooltip(app: &App) -> Option<(Rect, String)> {
             };
             let parts = crate::app::workspace::picker::picker_parts(app, app.layout.picker);
             let rect = parts
-                .row(row, crate::layout::drawn_scroll(app.overlays.picker.scroll))
+                .row(row, winc_layout::drawn_scroll(app.overlays.picker.scroll))
                 .intersect(parts.list);
             Some((rect, winc_editor::display_path(path, None)))
         }
@@ -391,8 +391,8 @@ fn draw_setup_page(app: &mut App, frame: &mut Frame<'_>, keys: bool, rise: f32) 
 /// 主题和语言是点击后弹出菜单的值，四个模块各是一个开关。启动动画期间先是应用图标在编辑区中央逐层出
 /// 现、停留、淡出，各项随后逐个淡入；内容开始淡入之前各控件不响应点击。
 fn draw_setup(app: &mut App, frame: &mut Frame<'_>, rise: f32) {
-    use crate::keymap::Module;
     use winc_config::ThemeChoice;
+    use winc_keymap::Module;
 
     let palette = std::sync::Arc::clone(&app.palette);
 
@@ -431,7 +431,7 @@ fn draw_setup(app: &mut App, frame: &mut Frame<'_>, rise: f32) {
     let title = Rect::new(x + 10.0, y + rise, w, 34.0);
     frame.with_opacity(alpha, |frame| {
         let size = app.fonts.ui + 13.0;
-        let name = crate::layout::PRODUCT_NAME;
+        let name = winc_layout::PRODUCT_NAME;
         crate::view::label(frame, app, size, (title.x, title), name, p.text, clip);
     });
     let (alpha, rise) = staging(intro, 1);
@@ -469,7 +469,7 @@ fn draw_setup(app: &mut App, frame: &mut Frame<'_>, rise: f32) {
         });
         let options = choices.map(|(label, choice)| {
             let action = StartAction::Appearance(choice);
-            (label, choice == app.theme_choice, action)
+            (label, choice == app.appearance.theme_choice, action)
         });
         draw_segments(app, frame, row, &options, slide);
     });
@@ -478,7 +478,7 @@ fn draw_setup(app: &mut App, frame: &mut Frame<'_>, rise: f32) {
     frame.with_opacity(alpha, |frame| {
         let label_end = named(app, frame, row, t!("workspace-start-theme"));
         icons::sidebar(frame, icon, true, p.text_muted, clip);
-        let themes = Arc::clone(&app.themes);
+        let themes = Arc::clone(&app.appearance.themes);
         let theme = themes.list(p.dark)[app.theme_slot(p.dark)].name();
         draw_dropdown(app, frame, row, label_end, theme, StartAction::Theme);
     });
@@ -555,7 +555,7 @@ fn draw_setup(app: &mut App, frame: &mut Frame<'_>, rise: f32) {
 /// 右对齐的「返回」「完成」按钮，整体下移 `rise`。选中的一项右端有对勾，默认方案的名称后注明
 /// 「默认」。
 fn draw_setup_keys(app: &mut App, frame: &mut Frame<'_>, rise: f32) {
-    use crate::keymap::Preset;
+    use winc_keymap::Preset;
 
     let p = &*app.palette;
     let clip = app.layout.editor;
@@ -649,7 +649,7 @@ fn draw_dropdown(
     text: &str,
     action: StartAction,
 ) {
-    use crate::theme::SETTINGS_GLYPH_PAD;
+    use winc_theme::SETTINGS_GLYPH_PAD;
     let clip = app.layout.editor;
     let right = row.right() - 6.0 + SETTINGS_GLYPH_PAD - 1.0;
     // 文字左边留 10，文字之后的 16 是箭头和间隔，再加右边的边距。
@@ -732,11 +732,11 @@ fn draw_switch(
     frame: &mut Frame<'_>,
     row: Rect,
     on: bool,
-    module: crate::keymap::Module,
+    module: winc_keymap::Module,
 ) {
-    use crate::keymap::Module;
-    use crate::layout::Setting;
-    use crate::theme::{SETTINGS_SWITCH_H, SETTINGS_SWITCH_W};
+    use winc_keymap::Module;
+    use winc_layout::Setting;
+    use winc_theme::{SETTINGS_SWITCH_H, SETTINGS_SWITCH_W};
     let clip = app.layout.editor;
     let track = Rect::new(
         row.right() - 6.0 - SETTINGS_SWITCH_W,

@@ -156,34 +156,73 @@ pub struct Wheel {
     pub(in crate::app) carry_x: f64,
 }
 
+const FRACTIONAL_LINE_IS_TOUCHPAD: bool = !cfg!(target_os = "macos");
+
+impl Wheel {
+    /// 判断 `delta` 在时刻 `now` 是否来自连续高精度滚动（触控板或无级滚轮）。
+    ///
+    /// `PixelDelta` 始终是连续滚动；Windows / Linux 上精密触控板经 `LineDelta` 上报小数增量，
+    /// 同一手势（[`WHEEL_GESTURE_GAP`] 内）偶发的整格增量也归入该手势。macOS 上传统鼠标滚轮
+    /// 也会因系统加速上报小数 `LineDelta`，触控板始终使用 `PixelDelta`，因此不按触控板处理。
+    fn is_continuous(&self, delta: MouseScrollDelta, now: Instant, fractional_line: bool) -> bool {
+        match delta {
+            MouseScrollDelta::PixelDelta(_) => true,
+            MouseScrollDelta::LineDelta(x, y) if fractional_line => {
+                x.fract() != 0.0
+                    || y.fract() != 0.0
+                    || self
+                        .pixel_at
+                        .is_some_and(|at| now.saturating_duration_since(at) <= WHEEL_GESTURE_GAP)
+            }
+            MouseScrollDelta::LineDelta(..) => false,
+        }
+    }
+
+    /// 记录一次滚轮事件的手势状态，返回 `(是否连续触控板滚动, 是否开始了新手势)`。
+    fn note_gesture(
+        &mut self,
+        delta: MouseScrollDelta,
+        phase: TouchPhase,
+        now: Instant,
+        fractional_line: bool,
+    ) -> (bool, bool) {
+        if !self.is_continuous(delta, now, fractional_line) {
+            return (false, false);
+        }
+        let last = self.pixel_at.replace(now);
+        let fresh = phase == TouchPhase::Started
+            || last.is_none_or(|at| now.saturating_duration_since(at) > WHEEL_GESTURE_GAP);
+        if fresh {
+            self.axis = None;
+        }
+        (true, fresh)
+    }
+}
+
 impl App {
-    /// 记录一次滚轮事件 `delta` 的手势阶段 `phase`，返回是否开始了新的触控板手势。
+    /// 记录一次滚轮事件 `delta` 的手势阶段 `phase`，返回 `(是否连续触控板滚动, 是否开始了新手势)`。
     ///
     /// 触控板的事件带 `TouchPhase::Started`，或与上一事件的间隔超过 [`WHEEL_GESTURE_GAP`] 时为新
-    /// 手势，此时解除方向的锁定。鼠标滚轮的事件返回 `false`。
+    /// 手势，此时解除方向的锁定。传统整格鼠标滚轮的事件返回 `(false, false)`。
     pub(in crate::app) fn note_wheel_gesture(
         &mut self,
         delta: MouseScrollDelta,
         phase: TouchPhase,
-    ) -> bool {
-        let MouseScrollDelta::PixelDelta(_) = delta else {
-            return false;
-        };
-        let now = Instant::now();
-        let last = self.scroll.wheel.pixel_at.replace(now);
-        let fresh = phase == TouchPhase::Started
-            || last.is_none_or(|at| now.duration_since(at) > WHEEL_GESTURE_GAP);
-        if fresh {
-            self.scroll.wheel.axis = None;
-        }
-        fresh
+    ) -> (bool, bool) {
+        self.scroll
+            .wheel
+            .note_gesture(delta, phase, Instant::now(), FRACTIONAL_LINE_IS_TOUCHPAD)
     }
 
     /// 处理滚轮事件 `delta`：滚动鼠标所在区域对应的内容，每个事件只按位移较大的方向滚动。
     ///
     /// 用于没有手势信息的来源（触摸滚动）；窗口的滚轮事件经 [`Self::scroll_by_wheel`] 处理。
     pub(in crate::app) fn on_wheel(&mut self, delta: MouseScrollDelta) {
-        if self.lsp_tip_wheel(delta) {
+        let (x, y) = self.pointer.mouse;
+        if let Some(i) = self.lsp_tip_at(x, y)
+            && self.hits.lsp_tips[i].max_scroll() > 0.0
+        {
+            self.lsp_tip_wheel(i, delta);
             return;
         }
         self.dismiss_hover_card();
@@ -203,10 +242,15 @@ impl App {
             .renderer
             .as_ref()
             .map_or(1.0, |renderer| renderer.scale());
+        let now = Instant::now();
+        let continuous = self
+            .scroll
+            .wheel
+            .is_continuous(delta, now, FRACTIONAL_LINE_IS_TOUCHPAD);
         let (dx, dy) = match delta {
             MouseScrollDelta::LineDelta(x, y) => {
                 let (step_x, step_y) = self.wheel_step();
-                let speed = self.wheel_speed();
+                let speed = if continuous { 1.0 } else { self.wheel_speed() };
                 (x * step_x * speed, y * step_y * speed)
             }
             MouseScrollDelta::PixelDelta(p) => (p.x as f32 / scale, p.y as f32 / scale),
@@ -216,17 +260,16 @@ impl App {
             self.pace_wheel_frame();
             return;
         }
-        let line = matches!(delta, MouseScrollDelta::LineDelta(..));
-        if !line {
-            self.scroll.wheel.input_at = Some(Instant::now());
+        if continuous {
+            self.scroll.wheel.input_at = Some(now);
         }
         // 触控板竖直滚动时常伴有少量横向位移；只按位移较大的方向滚动，避免长行在竖直滚动时
         // 左右抖动。同一手势中的方向保持不变，斜向滑动不在两个方向之间交替。
         let axis = match self.scroll.wheel.axis {
-            Some(axis) if gesture && !line => axis,
+            Some(axis) if gesture && continuous => axis,
             _ => Axis::of(dx, dy),
         };
-        if gesture && !line && (dx, dy) != (0.0, 0.0) {
+        if gesture && continuous && (dx, dy) != (0.0, 0.0) {
             self.scroll.wheel.axis = Some(axis);
         }
         let (dx, dy) = axis.keep(dx, dy);
@@ -236,10 +279,11 @@ impl App {
         // 滚轮和触控板由用户直接控制：该区域的跳转过渡停在屏幕上显示的位置，从该位置继续。
         self.settle_glide_of(target);
         self.scroll.fling = None;
-        if self.wheel_glides(delta) && self.next_wheel_glide() {
+        if !continuous && self.wheel_glides(delta) && self.next_wheel_glide() {
             self.start_wheel_glide((dx, dy));
         } else {
-            let shift = self.wheel_shift(dx, line);
+            self.scroll.wheel.glide = None;
+            let shift = self.wheel_shift(dx, !continuous);
             self.scroll_target_by(target, origin, shift, (dx, dy));
         }
         self.pace_wheel_frame();
@@ -280,7 +324,7 @@ impl App {
 
     /// 鼠标滚轮滚动一格的距离（逻辑像素），依次为横向和竖直。
     ///
-    /// - 终端中为 3 行：每行作为一次滚轮事件发给终端中的程序。
+    /// - 终端中为 3 行；程序开启鼠标上报时为 1 行，每格发送一次滚轮上报，由程序决定滚动距离。
     /// - macOS 上为 3 行（`WHEEL_LINES`）：系统按滚动的速度增加每格的行数。
     /// - Windows 上为系统设置的行数；设置为一次滚动一屏时为编辑区的一屏。
     /// - 以上两者每行一个编辑区的行高；横向按同样的字符数，每个字符一个字符宽度。
@@ -288,9 +332,16 @@ impl App {
     pub(in crate::app) fn wheel_step(&self) -> (f32, f32) {
         let (x, y) = self.pointer.mouse;
         if self.terminal_contains(x, y) {
+            let lines = if self.scroll_target_at(x, y) == ScrollTarget::Terminal
+                && self.terminal_reports_mouse_at(x, y)
+            {
+                1.0
+            } else {
+                3.0
+            };
             return (
-                self.metrics.terminal_cell * 3.0,
-                self.fonts.terminal_line_height * 3.0,
+                self.metrics.terminal_cell * lines,
+                self.fonts.terminal_line_height * lines,
             );
         }
         #[cfg(any(windows, target_os = "macos"))]
@@ -421,5 +472,57 @@ impl App {
             self.frame.dirty = false;
             self.retry_frame(Instant::now());
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn fractional_line_deltas_are_tracked_as_continuous_touchpad_gestures() {
+        let mut wheel = Wheel::default();
+        let t0 = Instant::now();
+        assert_eq!(
+            wheel.note_gesture(
+                MouseScrollDelta::LineDelta(0.0, -0.25),
+                TouchPhase::Moved,
+                t0,
+                true,
+            ),
+            (true, true)
+        );
+        wheel.axis = Some(Axis::Vertical);
+        // 手势内偶发的整格增量仍归入当前触控板手势，保留方向锁定。
+        assert_eq!(
+            wheel.note_gesture(
+                MouseScrollDelta::LineDelta(0.0, -1.0),
+                TouchPhase::Moved,
+                t0 + Duration::from_millis(12),
+                true,
+            ),
+            (true, false)
+        );
+        assert_eq!(wheel.axis, Some(Axis::Vertical));
+        // 超过手势间隔后的整格增量按传统鼠标滚轮处理；macOS 小数 LineDelta 也不按触控板处理。
+        let later = t0 + Duration::from_millis(12) + WHEEL_GESTURE_GAP + Duration::from_millis(1);
+        assert_eq!(
+            wheel.note_gesture(
+                MouseScrollDelta::LineDelta(0.0, -1.0),
+                TouchPhase::Moved,
+                later,
+                true,
+            ),
+            (false, false)
+        );
+        assert_eq!(
+            wheel.note_gesture(
+                MouseScrollDelta::LineDelta(0.0, -0.25),
+                TouchPhase::Moved,
+                later,
+                false,
+            ),
+            (false, false)
+        );
     }
 }

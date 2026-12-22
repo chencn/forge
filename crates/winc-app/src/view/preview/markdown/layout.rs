@@ -7,7 +7,7 @@ use cpui_render::{Frame, Rect};
 use crate::app::App;
 use crate::app::preview::markdown::LiveLeaf;
 use crate::app::preview::markdown::laid::*;
-use crate::layout::drawn_scroll;
+use winc_layout::drawn_scroll;
 
 use super::room_below;
 

@@ -25,10 +25,14 @@ const AUTO_SAVE_DELAY: Duration = Duration::from_secs(1);
 pub(crate) struct AutoSaveWatch {
     /// 上次检查时的焦点。
     focus: Option<Focus>,
-    /// 等待保存的文档（标识和版本号）和到期时刻；文档再被修改时重新计时。
-    due: Option<(Vec<(DocumentId, u64)>, Instant)>,
-    /// 上次保存时的文档和版本号。
+    /// 等待保存的文档（标识和版本号）；`due` 为 `None` 时仅保留已分配的容量供下次复用。
+    pending: Vec<(DocumentId, u64)>,
+    /// `pending` 到期保存的时刻；未排定时为 `None`。
+    due: Option<Instant>,
+    /// 上次尝试保存时的文档和版本号。
     tried: Vec<(DocumentId, u64)>,
+    /// 调用 [`App::auto_save`] 时复用的文档标识缓冲。
+    ids: Vec<DocumentId>,
 }
 
 /// 无法打开的文件在编辑区中给出的操作。
@@ -192,7 +196,7 @@ impl App {
 
     /// 从窗口外（命令行、文件管理器、程序坞、拖入、「打开」面板）或最近列表打开了文件
     /// `path`：立即记入最近打开的文件。目录不记，设置中停用了记录最近打开的文件时也不记。
-    pub(in crate::app) fn note_opened_file(&mut self, path: &Path) {
+    pub(crate) fn note_opened_file(&mut self, path: &Path) {
         if !self.records_recent_files() {
             return;
         }
@@ -297,22 +301,6 @@ impl App {
     /// `path` 是否存在；远端的路径查不到时按存在处理，规则同 [`Self::may_be_file`]。
     pub(in crate::app) fn may_exist(&self, path: &Path) -> bool {
         winc_backend::is_remote(path) || winc_backend::fs::exists(path)
-    }
-
-    /// 终端输出中的路径 `path` 是否可以作为跳转的目标；`numbered` 表示它带有行号。
-    ///
-    /// 远端的路径查不到时不能把每个像路径的词都当作文件：只认打开的目录之内、带行号的位置
-    /// （编译器的报错）。
-    pub(in crate::app) fn terminal_target(&self, path: &Path, numbered: bool) -> bool {
-        if !winc_backend::is_remote(path) {
-            return winc_backend::fs::exists(path);
-        }
-        let inside = || {
-            self.editor
-                .root()
-                .is_some_and(|root| path.starts_with(root))
-        };
-        self.known_folder(path).is_some() || numbered && inside()
     }
 
     /// 打开文件或目录 `path`；`preview` 为真时在预览标签中打开文件（见 [`Self::preview_path`]），
@@ -489,7 +477,12 @@ impl App {
         let Some(doc) = self.editor.document_mut(id) else {
             return;
         };
-        doc.set_locked(on);
+        // 只看 Markdown 预览时锁的是预览里的编辑，换到源代码自动解除。
+        if doc.preview_lockable() {
+            doc.set_preview_locked(on);
+        } else {
+            doc.set_locked(on);
+        }
         self.remember_session();
         self.request_redraw();
     }
@@ -987,32 +980,75 @@ impl App {
         let watch = &mut self.auto_save_watch;
         if self.config.auto_save != Some(AutoSave::AfterDelay) {
             watch.due = None;
+            watch.pending.clear();
             return None;
         }
-        let dirty: Vec<(DocumentId, u64)> = (self.editor.documents.iter())
+        let mut dirty = self
+            .editor
+            .documents
+            .iter()
             .filter(|doc| doc.is_dirty() && !doc.in_conflict())
             .map(|doc| (doc.id, doc.revision))
-            .collect();
-        // 保存过而没有保存成功的（只读、已删除、没有路径）不每隔一段时间重试，再修改后再保存。
-        if dirty.is_empty() || dirty == watch.tried {
+            .peekable();
+        if dirty.peek().is_none() {
             watch.due = None;
+            watch.pending.clear();
             return None;
         }
-        match &watch.due {
-            Some((seen, at)) if *seen == dirty && now < *at => Some(*at),
-            Some((seen, _)) if *seen == dirty => {
-                let ids: Vec<DocumentId> = dirty.iter().map(|&(id, _)| id).collect();
-                watch.due = None;
-                watch.tried = dirty;
-                self.auto_save(&ids);
-                None
+        // 等待期间与上次检查比较；保存尝试后与已尝试的版本比较，未变化时无需重写列表。
+        let previous = if watch.due.is_some() {
+            &watch.pending
+        } else {
+            &watch.tried
+        };
+        if dirty.clone().eq(previous.iter().copied()) {
+            let at = watch.due?;
+            if now < at {
+                return Some(at);
             }
-            _ => {
-                let at = now + AUTO_SAVE_DELAY;
-                watch.due = Some((dirty, at));
-                Some(at)
-            }
+            watch.due = None;
+            std::mem::swap(&mut watch.tried, &mut watch.pending);
+            watch.pending.clear();
+            let mut ids = std::mem::take(&mut watch.ids);
+            ids.clear();
+            ids.extend(watch.tried.iter().map(|&(id, _)| id));
+            self.auto_save(&ids);
+            ids.clear();
+            self.auto_save_watch.ids = ids;
+            return None;
         }
+        watch.pending.clear();
+        watch.pending.extend(dirty);
+        // 文档集合可能变回上次保存失败时的样子，不重复尝试。
+        if watch.pending == watch.tried {
+            watch.due = None;
+            watch.pending.clear();
+            return None;
+        }
+        let at = now + AUTO_SAVE_DELAY;
+        watch.due = Some(at);
+        Some(at)
+    }
+
+    /// 开启「自动保存」时，在窗口失去焦点后保存所有有修改的文档。
+    pub(in crate::app) fn auto_save_all(&mut self) {
+        if self.config.auto_save.unwrap_or_default() == AutoSave::Off {
+            return;
+        }
+        let mut ids = std::mem::take(&mut self.auto_save_watch.ids);
+        ids.clear();
+        ids.extend(
+            self.editor
+                .documents
+                .iter()
+                .filter(|doc| doc.is_dirty())
+                .map(|doc| doc.id),
+        );
+        if !ids.is_empty() {
+            self.auto_save(&ids);
+        }
+        ids.clear();
+        self.auto_save_watch.ids = ids;
     }
 
     /// 开启「自动保存」时，在切换离开之前保存当前文档。
@@ -1063,7 +1099,7 @@ impl App {
             if candidate && doc.deleted_on_disk() {
                 if self.deleted_told.insert(id) {
                     let name = doc.name().into_owned();
-                    let message = match crate::keymap::shortcut(crate::keymap::Action::Save) {
+                    let message = match winc_keymap::shortcut(winc_keymap::Action::Save) {
                         Some(key) => t!("workspace-deleted-on-disk-key", name = name, key = key),
                         None => t!("workspace-deleted-on-disk", name = name),
                     };
@@ -1245,7 +1281,7 @@ impl App {
                 }
             }
         }
-        let old_path = doc.path.clone();
+        let old_path = saved_as.then(|| doc.path.clone()).flatten();
         let result = if user_config {
             doc.save_private(to)
         } else {
@@ -1262,6 +1298,7 @@ impl App {
                     self.flash(t!("workspace-saved", name = name));
                 }
                 self.blame_saved(id);
+                self.git_document_saved(id);
                 self.latex_saved(id);
                 let lost_origin = saved_as && self.forget_saved_lsp_origin(id);
                 self.lsp_saved(id);
@@ -1352,6 +1389,7 @@ impl App {
         // `.git` 在监视范围内时分支、储藏的变化已由监视报告，只补查一次工作区状态；否则（打开的
         // 是仓库中的子目录、工作树或子模块，或没有监视）连同分支、储藏一起重读。
         if self.git_watched() {
+            self.git.others_wanted = true;
             self.git_refresh_status();
         } else {
             self.git_refresh();

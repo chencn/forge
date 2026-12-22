@@ -15,3 +15,9 @@ pub(super) mod format;
 pub(super) mod navigation;
 pub(super) mod paste;
 mod vim;
+
+/// 当前编辑文档的全文。
+fn text(app: &App) -> String {
+    let doc = app.editor.active().unwrap();
+    doc.text_range(0, doc.text().end_pos()).unwrap()
+}

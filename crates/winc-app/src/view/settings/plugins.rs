@@ -13,13 +13,13 @@ use winc_i18n::t;
 use super::{center, draw_button, draw_search_box, draw_switch, label, outline, two_lines};
 use crate::app::{App, Focus, MenuButton};
 use crate::icons;
-use crate::layout::{
+use crate::view::{ButtonRole, draw_action_button, ellipsize, ui_text, ui_text_small};
+use winc_layout::{
     Setting, SettingRow, SettingsLayout, SettingsPart, description_room, plugin_check_rect,
     plugin_detail_lines, plugin_doc_buttons, plugin_header_menu_rect, plugin_row_menu_rect,
     plugin_search_rect,
 };
-use crate::theme::*;
-use crate::view::{ButtonRole, draw_action_button, ellipsize, ui_text, ui_text_small};
+use winc_theme::*;
 
 pub(crate) use markdown::CachedMdLayout;
 pub(super) use marketplace::{draw_split_body, draw_tab_bar};
@@ -238,7 +238,7 @@ fn draw_plugin(app: &App, frame: &mut Frame<'_>, row: &SettingRow, index: usize,
     let name = ellipsize(frame, name, app.fonts.ui, room);
     ui_text(frame, app, x, top, &name, p.text, clip);
     let color = if warning { p.warning } else { p.text_muted };
-    let lines = crate::layout::wrap_text(detail, room, |s| {
+    let lines = winc_layout::wrap_text(detail, room, |s| {
         frame.measure(Font::ui(app.fonts.ui_small), s)
     });
     for (i, line) in lines.into_iter().enumerate() {

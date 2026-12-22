@@ -8,7 +8,7 @@ use winit::keyboard::{Key, NamedKey};
 
 use super::*;
 use crate::app::plugins::{CommunityError, PluginCatalog, PluginGitOutcome};
-use crate::layout::{CommunityAction, CommunityView, PluginTab, Setting};
+use winc_layout::{CommunityAction, CommunityView, PluginTab, Setting};
 
 pub(super) use crate::app::plugins::COMMUNITY_SAMPLE;
 

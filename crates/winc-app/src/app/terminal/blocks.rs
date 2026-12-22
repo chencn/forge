@@ -12,7 +12,7 @@ use winc_i18n::t;
 use winc_pty::input::{self, Key as TermKey, Mods};
 use winc_pty::protocol::{Block, Line, Modes, ProgramStatus, StatusState};
 
-use super::locate::locations;
+use super::locate::{block_cwd, locations};
 use super::tab::{Point, Selection, Unit};
 use super::{App, Focus, Request};
 use crate::app::NoticeKind;
@@ -479,7 +479,7 @@ impl App {
 
     /// F8 要的输出取回来了（`lines` 是回滚缓冲里的那部分，从 `start` 起）：认出文件位置。
     pub(in crate::app) fn terminal_errors_loaded(&mut self, id: u16, start: u64, lines: Vec<Line>) {
-        let root = self.editor.root().map(PathBuf::from);
+        let root = self.terminal_root(id);
         let t = &mut self.terminal;
         let Some(block_id) = t
             .errors
@@ -496,13 +496,7 @@ impl App {
             t.errors = None;
             return;
         };
-        // 打开的目录在远端主机上或位于 WSL 发行版中时，命令报告的绝对路径属于那里。
-        let local = |path| super::helper::reported_path(root.as_deref(), path);
-        let cwd = if block.cwd.is_empty() {
-            root.clone()
-        } else {
-            local(path_from_bytes(&block.cwd))
-        };
+        let cwd = block_cwd(root.as_deref(), &block.cwd);
         let (output, end) = (
             block.output.unwrap_or_default(),
             block.end.unwrap_or_default(),
@@ -525,12 +519,8 @@ impl App {
             }
             for found in locations(line, false) {
                 let Some(line_no) = found.line else { continue };
-                let Some(path) = local(PathBuf::from(&found.path)) else {
+                let Some(path) = found.resolve(root.as_deref(), cwd.as_deref()) else {
                     continue;
-                };
-                let path = match (&cwd, path.is_absolute()) {
-                    (Some(cwd), false) => cwd.join(path),
-                    _ => path,
                 };
                 // 同一个位置报多次（rustc 的 `-->` 加上下面的注释）只算一处。
                 if !seen.insert((path.clone(), line_no)) {
@@ -550,7 +540,10 @@ impl App {
         // 同一个文件通常报很多处：每个文件只查一次磁盘。
         let mut files: HashMap<PathBuf, bool> = HashMap::new();
         spots.retain(|spot| {
-            let is_file = || self.terminal_target(&spot.path, true) && !self.is_folder(&spot.path);
+            let is_file = || {
+                self.terminal_target(root.as_deref(), &spot.path, true)
+                    && self.may_be_file(&spot.path)
+            };
             *files.entry(spot.path.clone()).or_insert_with(is_file)
         });
         let t = &mut self.terminal;
@@ -621,17 +614,4 @@ impl App {
         }
         true
     }
-}
-
-/// 把辅助进程报的字节串换成路径（路径不一定是 UTF-8）。
-#[cfg(unix)]
-pub(super) fn path_from_bytes(bytes: &[u8]) -> PathBuf {
-    use std::os::unix::ffi::OsStrExt;
-    PathBuf::from(std::ffi::OsStr::from_bytes(bytes))
-}
-
-/// 把辅助进程报的字节串换成路径；非 Unix 平台只能按 UTF-8 有损转换。
-#[cfg(not(unix))]
-pub(super) fn path_from_bytes(bytes: &[u8]) -> PathBuf {
-    PathBuf::from(String::from_utf8_lossy(bytes).into_owned())
 }

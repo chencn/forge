@@ -23,6 +23,28 @@ pub(super) fn attach(mut app: App, key: ServerKey) -> App {
 pub(super) fn count(trace: &Path, method: &str) -> usize {
     methods(trace).iter().filter(|m| *m == method).count()
 }
+
+/// 保持快速打开和输入不变，重启时清掉旧符号，新进程就绪后自动补查。
+#[test]
+fn workspace_symbols_follow_a_restarted_server() {
+    let (app, dir, key, trace) = server_app("lsp-symbols-restart", false);
+    let mut app = attach(app, key.clone());
+    app.open_picker();
+    app.overlays.picker.input.set_text("#main");
+    app.picker_refresh();
+    app.lsp_feature_tick(Instant::now());
+    wait_for(&mut app, |app| app.workspace_symbol_row(0).is_some());
+    app.stop_lsp(&key, true);
+    assert!(app.overlays.picker.hits.is_empty());
+    wait_for(&mut app, |app| {
+        starts(&trace) == 2 && app.editor.active().unwrap().lsp_attached()
+    });
+    app.lsp_feature_tick(Instant::now());
+    wait_for(&mut app, |app| app.workspace_symbol_row(0).is_some());
+    assert_eq!(count(&trace, "workspace/symbol"), 2);
+    finish_server_fixture(app, dir);
+}
+
 /// 确认不带版本的工作区编辑在文档有尚未发送的修改时被拒绝，并向服务器报告失败。
 #[test]
 fn lsp_unversioned_workspace_edit_requires_synced_document() {

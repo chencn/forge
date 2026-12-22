@@ -20,7 +20,7 @@ use winc_syntax::{Language, Token};
 
 use super::*;
 use crate::app::lsp::LspSource;
-use crate::layout::SidebarView;
+use winc_layout::SidebarView;
 
 /// 协议位置及其来源，打开目标文档后按约定的编码换算为字符偏移。
 #[derive(Debug, Clone)]
@@ -123,6 +123,8 @@ pub struct Places {
     /// 浮窗挂在当前文档的哪个位置（字符偏移）：光标所在名字的开头，浮窗出现在这一行的下方
     /// （放不下时在上方），与它左对齐。
     pub anchor: usize,
+    /// 选中条目后是否在旁边窗格打开。
+    pub beside: bool,
     /// 全部条目中最宽的「文件名 + 行号」：（界面字号、小字号、宽度），见 [`Places::widest_label`]。
     widest_label: std::cell::Cell<Option<(f32, f32, f32)>>,
 }
@@ -136,6 +138,7 @@ impl Places {
             items,
             origin: String::new(),
             anchor: 0,
+            beside: false,
             widest_label: Default::default(),
         }
     }
@@ -203,6 +206,8 @@ pub struct DefinitionSearch {
     /// 搜索的根目录和条件（由 `start_place_search` 填入）；在项目里找不到定义时用它们再到依赖
     /// 目录里找一遍。
     scope: Option<(PathBuf, Query)>,
+    /// 找到定义后是否在旁边窗格打开。
+    beside: bool,
     /// 是否已经在依赖目录里找过（见 [`App::search_dependencies`]）。
     in_dependencies: bool,
     /// 在依赖目录里找到这一刻还没找完时，提示正在查找；提示过以后为 `None`。
@@ -318,8 +323,27 @@ impl App {
         }
     }
 
+    /// 在旁边窗格转到光标所在名字的定义（`⌘⌥` / `Ctrl+Alt` 单击，或绑定快捷键）。
+    ///
+    /// 原窗格的光标、滚动与标签保持不变；已分栏时在下一个窗格打开，未分栏时向右拆分。
+    pub(in crate::app) fn go_to_definition_beside(&mut self) {
+        if !self.lsp_navigate_beside() {
+            self.text_definition_beside();
+        }
+    }
+
     /// 按语言的声明写法查找定义。
     pub(in crate::app) fn text_definition(&mut self) {
+        self.text_definition_in(false);
+    }
+
+    /// 按语言的声明写法查找定义并在旁边窗格打开。
+    pub(in crate::app) fn text_definition_beside(&mut self) {
+        self.text_definition_in(true);
+    }
+
+    /// 按语言的声明写法查找定义；`beside` 为真时在旁边窗格打开结果。
+    fn text_definition_in(&mut self, beside: bool) {
         let Some(name) = self.name_at_caret() else {
             return;
         };
@@ -335,6 +359,7 @@ impl App {
             return;
         };
         let filter = filter.with_file_types(self.editor.file_associations());
+        let doc_id = doc.id;
         let caret = doc.selection.head;
         let (caret_line, caret_col) = doc.text().pos_to_line_col(caret);
         let path = doc.path.clone();
@@ -396,13 +421,23 @@ impl App {
         if let Some((line, col)) = nearest
             && receiver.is_none()
         {
-            self.jump_to(line, col, len);
+            if beside {
+                let from_pane = self.editor.panes.focused;
+                self.in_side_pane(|app| {
+                    if let Some(index) = app.editor.adopt_tab(doc_id, from_pane) {
+                        app.activate_tab(index);
+                    }
+                    app.jump_to(line, col, len);
+                });
+            } else {
+                self.jump_to(line, col, len);
+            }
             return;
         }
 
         let at_caret = !here.is_empty();
         let from = path.unwrap_or_default();
-        self.search_definition((name, filter), from, at_caret, receiver);
+        self.search_definition((name, filter), from, at_caret, receiver, beside);
     }
 
     /// 在项目中查找名字 `name` 的定义，不看当前文件（差异中只读的一侧没有对应的文档）；
@@ -412,7 +447,7 @@ impl App {
         let Some(filter) = Filter::new(&name, language).map(|f| f.with_file_types(types)) else {
             return;
         };
-        self.search_definition((name, filter), PathBuf::new(), false, None);
+        self.search_definition((name, filter), PathBuf::new(), false, None, false);
     }
 
     /// 在项目中后台查找名字 `name`（判断器 `filter`）的定义：`from` 是发起查找的
@@ -424,6 +459,7 @@ impl App {
         from: PathBuf,
         at_caret: bool,
         receiver: Option<(String, Option<Place>)>,
+        beside: bool,
     ) {
         let Some(root) = self.editor.root().map(Path::to_path_buf) else {
             return self.no_definition(&name, at_caret);
@@ -440,6 +476,7 @@ impl App {
             receiver,
             origin: None,
             scope: None,
+            beside,
             in_dependencies: false,
             hint_due: None,
             hinted: false,
@@ -529,6 +566,7 @@ impl App {
             receiver: None,
             origin: None,
             scope: None,
+            beside: false,
             in_dependencies: false,
             hint_due: None,
             hinted: false,
@@ -703,9 +741,10 @@ impl App {
                 return self.search_dependencies(search);
             }
             (0, None) => self.no_definition(&name, search.at_caret),
+            (1, _) if search.beside => self.open_place_beside(&items[0], &name),
             (1, _) => self.open_place(&items[0], &name),
             (_, Some(_)) => self.show_places(PlacesKind::Usages, name, items),
-            (_, None) => self.show_places(PlacesKind::Definitions, name, items),
+            (_, None) => self.show_places_in(PlacesKind::Definitions, name, items, search.beside),
         }
         self.request_redraw();
     }
@@ -748,6 +787,11 @@ impl App {
         } else {
             t!("editor-definition-not-found", name = name)
         });
+    }
+
+    /// 在旁边窗格打开 `place` 所在的文件并选中其中的名字 `name`。
+    pub(in crate::app) fn open_place_beside(&mut self, place: &Place, name: &str) {
+        self.in_side_pane(|app| app.open_place(place, name));
     }
 
     /// 打开 `place` 所在的文件，并选中其中的名字 `name`；服务器给出的范围跨行时只放光标。
@@ -833,6 +877,17 @@ impl App {
         name: String,
         items: Vec<Place>,
     ) {
+        self.show_places_in(kind, name, items, false);
+    }
+
+    /// 同 [`Self::show_places`]，`beside` 为真时选中条目在旁边窗格打开。
+    pub(in crate::app) fn show_places_in(
+        &mut self,
+        kind: PlacesKind,
+        name: String,
+        items: Vec<Place>,
+        beside: bool,
+    ) {
         let Some(doc) = self.editor.active() else {
             return;
         };
@@ -846,12 +901,14 @@ impl App {
         self.jumps.name_hint = None;
         self.overlays.picker.places_wheel = 0.0;
         self.overlays.picker.places_in = self.clock(POPUP_IN);
+        self.overlays.picker.log_choices = None;
         self.overlays.picker.branch_rows = None;
         self.overlays.picker.location_rows = None;
         self.overlays.picker.folders = false;
         self.overlays.picker.recent_files = false;
         self.overlays.picker.languages = false;
         self.overlays.picker.wsl_distros = false;
+        self.overlays.picker.tab_windows = None;
         self.overlays.picker.snippets = false;
         self.overlays.picker.python = None;
         self.overlays.picker.notices = false;
@@ -863,6 +920,7 @@ impl App {
             items,
             origin,
             anchor,
+            beside,
             widest_label: Default::default(),
         });
         self.overlays.picker.open = true;
@@ -912,6 +970,8 @@ impl App {
             || (places.kind == PlacesKind::JumpHistory && place.path.as_os_str().is_empty())
         {
             self.open_bookmark(first, &place.path, place.line);
+        } else if places.beside {
+            self.open_place_beside(&place, &places.name);
         } else {
             self.open_place(&place, &places.name);
         }
