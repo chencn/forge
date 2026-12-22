@@ -27,6 +27,6 @@ package() {
   install -Dm644 "$startdir"/winc-open-*.nemo_action -t "$pkgdir/usr/share/nemo/actions"
   # Forge 不带 LICENSE/NOTICE（既定决定）；存在才装，缺失不报错。
   for doc in LICENSE NOTICE; do
-    [ -f "$startdir/$doc" ] && install -Dm644 "$startdir/$doc" -t "$pkgdir/usr/share/licenses/winc"
+    if [ -f "$startdir/$doc" ]; then install -Dm644 "$startdir/$doc" -t "$pkgdir/usr/share/licenses/winc"; fi
   done
 }

@@ -21,7 +21,7 @@ install -m644 release/linux/winc.desktop release/linux/winc-url-handler.desktop 
   -t "$files"
 # Forge 不带 LICENSE/NOTICE（既定决定）；存在才带上，缺失不报错。
 for doc in LICENSE NOTICE; do
-  [ -f "$doc" ] && install -m644 "$doc" -t "$files"
+  if [ -f "$doc" ]; then install -m644 "$doc" -t "$files"; fi
 done
 install -m644 release/linux/file-manager/* -t "$files"
 install -m644 release/linux/rpm/winc.spec -t "$workdir"

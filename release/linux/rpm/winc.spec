@@ -50,7 +50,7 @@ install -Dm644 "$src/winc-open-file.desktop" "$src/winc-open-folder.desktop" \
 install -Dm644 "$src"/winc-open-*.nemo_action -t %{buildroot}%{_datadir}/nemo/actions
 # Forge 不带 LICENSE/NOTICE（既定决定）；存在才装，缺失不报错。
 for doc in LICENSE NOTICE; do
-  [ -f "$src/$doc" ] && install -Dm644 "$src/$doc" -t %{buildroot}%{_datadir}/licenses/winc
+  if [ -f "$src/$doc" ]; then install -Dm644 "$src/$doc" -t %{buildroot}%{_datadir}/licenses/winc; fi
 done
 
 %files

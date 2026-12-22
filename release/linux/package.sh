@@ -39,7 +39,7 @@ install -Dm644 release/linux/file-manager/winc-open-file.desktop release/linux/f
 install -Dm644 release/linux/file-manager/*.nemo_action -t "$deb/usr/share/nemo/actions"
 # Forge 不带 LICENSE/NOTICE（既定决定）；存在才装进 deb，缺失不报错。
 for doc in LICENSE NOTICE; do
-  [ -f "$doc" ] && install -m644 "$doc" "$deb/usr/share/doc/winc/"
+  if [ -f "$doc" ]; then install -m644 "$doc" "$deb/usr/share/doc/winc/"; fi
 done
 cat > "$deb/DEBIAN/control" <<EOF
 Package: winc

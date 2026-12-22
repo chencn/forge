@@ -21,7 +21,7 @@ install -m644 release/linux/arch/PKGBUILD release/linux/winc.desktop release/lin
   "$release_dir/bundle/icons/winc.png" -t "$workdir"
 # Forge 不带 LICENSE/NOTICE（既定决定）；存在才带上，缺失不报错。
 for doc in LICENSE NOTICE; do
-  [ -f "$doc" ] && install -m644 "$doc" -t "$workdir"
+  if [ -f "$doc" ]; then install -m644 "$doc" -t "$workdir"; fi
 done
 install -m644 release/linux/file-manager/* -t "$workdir"
 
