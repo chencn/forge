@@ -2,6 +2,29 @@
 
 use super::*;
 
+/// 「调试」一节的设置。
+pub(super) const DEBUG: &[Field] = &[
+    bool_field!("enabled", debug_enabled),
+    Field {
+        key: "adapters",
+        hint: Hint::Object,
+        read: |config, value, name, problems| {
+            let Some(adapters) = value.as_object() else {
+                problems.push(t!("config-not-object", name = name));
+                return;
+            };
+            for (adapter, command) in adapters {
+                let name = format!("{name}.{adapter}");
+                if let Some(command) = read_string(command, &name, &mut problems.key(adapter)) {
+                    config.debug_adapters.insert(adapter.clone(), command);
+                }
+            }
+        },
+        write: |config| commands_json(&config.debug_adapters),
+    },
+];
+
+
 /// 把「语言 → 命令」的对象（`format.commands`、`format.fixCommands`）读入 `out`，无法理解的地方
 /// 记入 `problems`，文案中用 `name` 指代这一项。
 ///

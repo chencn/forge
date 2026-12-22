@@ -168,6 +168,10 @@ pub enum Command {
         /// 是否按降序排列。
         descending: bool,
     },
+    /// 删除重复行，每组相同的行保留第一行。选区在一行之内时处理整个文件。
+    RemoveDuplicateLines,
+    /// 删除空行和只含空白的行。选区在一行之内时处理整个文件。
+    RemoveBlankLines,
     /// 合并行（`⌃J`）。
     JoinLines,
     /// 删除整个文件中每行行尾的空白。
@@ -612,6 +616,8 @@ impl Document {
             &Command::OpenLine { below } => Some(edit::open_line(text, sel, below, &options)),
             &Command::SortLines { descending } => transform::sort_lines(text, sel, descending),
             Command::JoinLines => transform::join_lines(text, sel),
+            Command::RemoveDuplicateLines => transform::remove_duplicate_lines(text, sel),
+            Command::RemoveBlankLines => transform::remove_blank_lines(text, sel),
             Command::TrimTrailingWhitespace => transform::trim_trailing_whitespace(text, sel),
             // 只转换选区时，空的选区不转换（否则会转换整个文件）。
             &Command::UnescapeUnicode { whole } if whole || !sel.is_empty() => {

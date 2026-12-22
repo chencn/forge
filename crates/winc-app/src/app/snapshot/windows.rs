@@ -328,7 +328,11 @@ fn restart_restores_only_the_last_active_project() {
     winc.record_exit_for_test();
 
     let state = State::load_from(&state_path);
-    assert_eq!(state.last.as_deref(), Some(folders[1].as_path()), "{state:?}");
+    assert_eq!(
+        state.last.as_deref(),
+        Some(folders[1].as_path()),
+        "{state:?}"
+    );
     assert_eq!(state.others.len(), 2, "{state:?}");
     assert!(
         state.others.contains(&folders[0]) && state.others.contains(&folders[2]),
@@ -390,7 +394,11 @@ fn opening_another_project_keeps_existing_parked_projects() {
     assert_eq!(live.len(), 4, "{live:?}");
     winc.record_exit_for_test();
     let state = State::load_from(&state_path);
-    assert_eq!(state.last.as_deref(), Some(folders[3].as_path()), "{state:?}");
+    assert_eq!(
+        state.last.as_deref(),
+        Some(folders[3].as_path()),
+        "{state:?}"
+    );
     assert_eq!(state.others.len(), 3, "{state:?}");
     let _ = std::fs::remove_dir_all(&dir);
 }
@@ -431,7 +439,11 @@ fn switching_folder_and_closing_projects_keep_other_sessions() {
         .into_iter()
         .map(|(_, root)| root)
         .collect();
-    assert_eq!(live.len(), 4, "open folder replaced a project session: {live:?}");
+    assert_eq!(
+        live.len(),
+        4,
+        "open folder replaced a project session: {live:?}"
+    );
     assert!(
         folders.iter().all(|folder| live.contains(folder)),
         "open folder lost sessions: {live:?}"
@@ -446,17 +458,32 @@ fn switching_folder_and_closing_projects_keep_other_sessions() {
         .map(|(_, root)| root)
         .collect();
     assert_eq!(live.len(), 3, "close active lost sessions: {live:?}");
-    assert!(folders[..3].iter().all(|folder| live.contains(folder)), "{live:?}");
+    assert!(
+        folders[..3].iter().all(|folder| live.contains(folder)),
+        "{live:?}"
+    );
     let next = winc.active_key_for_test().unwrap();
     assert_ne!(next, active);
-    let next_root = winc.app(next).editor.root().map(|p| p.to_path_buf()).unwrap();
+    let next_root = winc
+        .app(next)
+        .editor
+        .root()
+        .map(|p| p.to_path_buf())
+        .unwrap();
     assert!(folders[..3].contains(&next_root), "{next_root:?}");
     winc.record_exit_for_test();
     let state = State::load_from(&state_path);
-    assert_eq!(state.last.as_deref(), Some(next_root.as_path()), "{state:?}");
+    assert_eq!(
+        state.last.as_deref(),
+        Some(next_root.as_path()),
+        "{state:?}"
+    );
     assert_eq!(state.others.len(), 2, "{state:?}");
     assert!(
-        state.others.iter().all(|other| folders[..3].contains(other)),
+        state
+            .others
+            .iter()
+            .all(|other| folders[..3].contains(other)),
         "{state:?}"
     );
     let _ = std::fs::remove_dir_all(&dir);
@@ -497,8 +524,15 @@ fn open_folder_in_this_window_keeps_other_project_sessions() {
         .into_iter()
         .map(|(_, root)| root)
         .collect();
-    assert_eq!(live.len(), 3, "open in this window replaced a project: {live:?}");
-    assert!(folders.iter().all(|folder| live.contains(folder)), "{live:?}");
+    assert_eq!(
+        live.len(),
+        3,
+        "open in this window replaced a project: {live:?}"
+    );
+    assert!(
+        folders.iter().all(|folder| live.contains(folder)),
+        "{live:?}"
+    );
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -530,12 +564,20 @@ fn closing_all_projects_leaves_clean_start_state() {
     winc.open_project_for_test(&folders[1]).unwrap();
     winc.open_project_for_test(&folders[2]).unwrap();
     for _ in 0..4 {
-        let keys: Vec<crate::winc::WindowKey> = winc.session_roots_for_test().into_iter().map(|(k, _)| k).collect();
+        let keys: Vec<crate::winc::WindowKey> = winc
+            .session_roots_for_test()
+            .into_iter()
+            .map(|(k, _)| k)
+            .collect();
         let Some(&key) = keys.first() else { break };
         winc.request_close_project_for_test(key);
         winc.process_requests_for_test();
     }
-    assert!(winc.session_roots_for_test().is_empty(), "{:?}", winc.session_roots_for_test());
+    assert!(
+        winc.session_roots_for_test().is_empty(),
+        "{:?}",
+        winc.session_roots_for_test()
+    );
     winc.record_exit_for_test();
     let state = State::load_from(&state_path);
     assert!(state.last.is_none(), "{state:?}");

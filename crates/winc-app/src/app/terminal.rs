@@ -1041,7 +1041,9 @@ impl App {
             .enumerate()
             .any(|(i, _)| t.want_groups.get(i).copied().unwrap_or(t.group_at) == t.group_at);
         // 运行工具窗口页签在最后一个运行会话结束后仍留在编辑区显示空状态（与底部运行窗口一致）。
-        let run_pane_tab = editor.and_then(|id| self.editor.document(id)).is_some_and(|doc| doc.run_pane);
+        let run_pane_tab = editor
+            .and_then(|id| self.editor.document(id))
+            .is_some_and(|doc| doc.run_pane);
         if gone
             && !waiting_here
             && !run_pane_tab

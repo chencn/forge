@@ -2,9 +2,7 @@
 //!
 //! 描边和填充的颜色跟随调用方传入的 `color`。
 
-use cpui_render::{
-    Color, FillRule, Frame, LineCap, LineJoin, Path, Rect, StrokeStyle,
-};
+use cpui_render::{Color, FillRule, Frame, LineCap, LineJoin, Path, Rect, StrokeStyle};
 
 /// 用 SVG 路径数据构建 `cpui_render::Path`，同时把 viewBox 坐标缩放到屏幕坐标。
 struct Builder {
@@ -68,7 +66,8 @@ impl Builder {
         // 圆从当前子路径另起一段，否则 `Path::arc` 会把上一条路径的终点连到圆周上。
         self.path.move_to(x + r, y);
         self.path.arc((x, y), r, 0.0, std::f32::consts::PI);
-        self.path.arc((x, y), r, std::f32::consts::PI, 2.0 * std::f32::consts::PI);
+        self.path
+            .arc((x, y), r, std::f32::consts::PI, 2.0 * std::f32::consts::PI);
     }
 
     /// 解析 SVG 路径数据（支持 M/L/H/V/C/S/Q/T/A/Z 及小写相对命令）。
@@ -97,8 +96,12 @@ impl Builder {
 
             match upper {
                 'M' => {
-                    let Some(x) = number(bytes, &mut i) else { break };
-                    let Some(y) = number(bytes, &mut i) else { break };
+                    let Some(x) = number(bytes, &mut i) else {
+                        break;
+                    };
+                    let Some(y) = number(bytes, &mut i) else {
+                        break;
+                    };
                     cx = ox + x;
                     cy = oy + y;
                     sx = cx;
@@ -110,8 +113,12 @@ impl Builder {
                     cmd = if relative { 'l' } else { 'L' };
                 }
                 'L' => {
-                    let Some(x) = number(bytes, &mut i) else { break };
-                    let Some(y) = number(bytes, &mut i) else { break };
+                    let Some(x) = number(bytes, &mut i) else {
+                        break;
+                    };
+                    let Some(y) = number(bytes, &mut i) else {
+                        break;
+                    };
                     cx = ox + x;
                     cy = oy + y;
                     self.line_to(cx, cy);
@@ -119,26 +126,42 @@ impl Builder {
                     last_cmd = 'L';
                 }
                 'H' => {
-                    let Some(x) = number(bytes, &mut i) else { break };
+                    let Some(x) = number(bytes, &mut i) else {
+                        break;
+                    };
                     cx = ox + x;
                     self.line_to(cx, cy);
                     last_ctrl = None;
                     last_cmd = 'L';
                 }
                 'V' => {
-                    let Some(y) = number(bytes, &mut i) else { break };
+                    let Some(y) = number(bytes, &mut i) else {
+                        break;
+                    };
                     cy = oy + y;
                     self.line_to(cx, cy);
                     last_ctrl = None;
                     last_cmd = 'L';
                 }
                 'C' => {
-                    let Some(x1) = number(bytes, &mut i) else { break };
-                    let Some(y1) = number(bytes, &mut i) else { break };
-                    let Some(x2) = number(bytes, &mut i) else { break };
-                    let Some(y2) = number(bytes, &mut i) else { break };
-                    let Some(x) = number(bytes, &mut i) else { break };
-                    let Some(y) = number(bytes, &mut i) else { break };
+                    let Some(x1) = number(bytes, &mut i) else {
+                        break;
+                    };
+                    let Some(y1) = number(bytes, &mut i) else {
+                        break;
+                    };
+                    let Some(x2) = number(bytes, &mut i) else {
+                        break;
+                    };
+                    let Some(y2) = number(bytes, &mut i) else {
+                        break;
+                    };
+                    let Some(x) = number(bytes, &mut i) else {
+                        break;
+                    };
+                    let Some(y) = number(bytes, &mut i) else {
+                        break;
+                    };
                     let (c1x, c1y) = (ox + x1, oy + y1);
                     let (c2x, c2y) = (ox + x2, oy + y2);
                     cx = ox + x;
@@ -148,10 +171,18 @@ impl Builder {
                     last_cmd = 'C';
                 }
                 'S' => {
-                    let Some(x2) = number(bytes, &mut i) else { break };
-                    let Some(y2) = number(bytes, &mut i) else { break };
-                    let Some(x) = number(bytes, &mut i) else { break };
-                    let Some(y) = number(bytes, &mut i) else { break };
+                    let Some(x2) = number(bytes, &mut i) else {
+                        break;
+                    };
+                    let Some(y2) = number(bytes, &mut i) else {
+                        break;
+                    };
+                    let Some(x) = number(bytes, &mut i) else {
+                        break;
+                    };
+                    let Some(y) = number(bytes, &mut i) else {
+                        break;
+                    };
                     let (c1x, c1y) = match (last_cmd, last_ctrl) {
                         ('C' | 'S', Some((px, py))) => (2.0 * cx - px, 2.0 * cy - py),
                         _ => (cx, cy),
@@ -164,10 +195,18 @@ impl Builder {
                     last_cmd = 'S';
                 }
                 'Q' => {
-                    let Some(qx) = number(bytes, &mut i) else { break };
-                    let Some(qy) = number(bytes, &mut i) else { break };
-                    let Some(x) = number(bytes, &mut i) else { break };
-                    let Some(y) = number(bytes, &mut i) else { break };
+                    let Some(qx) = number(bytes, &mut i) else {
+                        break;
+                    };
+                    let Some(qy) = number(bytes, &mut i) else {
+                        break;
+                    };
+                    let Some(x) = number(bytes, &mut i) else {
+                        break;
+                    };
+                    let Some(y) = number(bytes, &mut i) else {
+                        break;
+                    };
                     let (ccx, ccy) = (ox + qx, oy + qy);
                     cx = ox + x;
                     cy = oy + y;
@@ -176,8 +215,12 @@ impl Builder {
                     last_cmd = 'Q';
                 }
                 'T' => {
-                    let Some(x) = number(bytes, &mut i) else { break };
-                    let Some(y) = number(bytes, &mut i) else { break };
+                    let Some(x) = number(bytes, &mut i) else {
+                        break;
+                    };
+                    let Some(y) = number(bytes, &mut i) else {
+                        break;
+                    };
                     let (ccx, ccy) = match (last_cmd, last_ctrl) {
                         ('Q' | 'T', Some((px, py))) => (2.0 * cx - px, 2.0 * cy - py),
                         _ => (cx, cy),
@@ -189,13 +232,27 @@ impl Builder {
                     last_cmd = 'T';
                 }
                 'A' => {
-                    let Some(rx) = number(bytes, &mut i) else { break };
-                    let Some(ry) = number(bytes, &mut i) else { break };
-                    let Some(rot) = number(bytes, &mut i) else { break };
-                    let Some(large) = number(bytes, &mut i) else { break };
-                    let Some(sweep) = number(bytes, &mut i) else { break };
-                    let Some(x) = number(bytes, &mut i) else { break };
-                    let Some(y) = number(bytes, &mut i) else { break };
+                    let Some(rx) = number(bytes, &mut i) else {
+                        break;
+                    };
+                    let Some(ry) = number(bytes, &mut i) else {
+                        break;
+                    };
+                    let Some(rot) = number(bytes, &mut i) else {
+                        break;
+                    };
+                    let Some(large) = number(bytes, &mut i) else {
+                        break;
+                    };
+                    let Some(sweep) = number(bytes, &mut i) else {
+                        break;
+                    };
+                    let Some(x) = number(bytes, &mut i) else {
+                        break;
+                    };
+                    let Some(y) = number(bytes, &mut i) else {
+                        break;
+                    };
                     let nx = ox + x;
                     let ny = oy + y;
                     self.arc_to(cx, cy, rx, ry, rot, large != 0.0, sweep != 0.0, nx, ny);
@@ -387,7 +444,11 @@ fn fill(
 ) {
     let mut b = Builder::new(viewbox, center, size);
     b.parse(data);
-    let rule = if even_odd { FillRule::EvenOdd } else { FillRule::NonZero };
+    let rule = if even_odd {
+        FillRule::EvenOdd
+    } else {
+        FillRule::NonZero
+    };
     frame.fill_path(&b.path, rule, color, clip);
 }
 
@@ -467,7 +528,13 @@ pub fn panel_left(frame: &mut Frame<'_>, center: (f32, f32), size: f32, color: C
 }
 
 /// 活动栏终端（lucide `SquareTerminal`）。
-pub fn square_terminal(frame: &mut Frame<'_>, center: (f32, f32), size: f32, color: Color, clip: Rect) {
+pub fn square_terminal(
+    frame: &mut Frame<'_>,
+    center: (f32, f32),
+    size: f32,
+    color: Color,
+    clip: Rect,
+) {
     let mut b = Builder::new(24.0, center, size);
     b.rounded_rect(3.0, 3.0, 18.0, 18.0, 2.0);
     b.parse("M7 11l2-2-2-2M11 13h4");
@@ -492,7 +559,13 @@ pub fn terminal(frame: &mut Frame<'_>, center: (f32, f32), size: f32, color: Col
 }
 
 /// 活动栏运行（lucide `Play`，空心圆角三角；路径取 lucide-react 1.52.0 原文）。
-pub fn play_outline(frame: &mut Frame<'_>, center: (f32, f32), size: f32, color: Color, clip: Rect) {
+pub fn play_outline(
+    frame: &mut Frame<'_>,
+    center: (f32, f32),
+    size: f32,
+    color: Color,
+    clip: Rect,
+) {
     stroke(
         frame,
         "M5 5a2 2 0 0 1 3.008-1.728l11.997 6.998a2 2 0 0 1 .003 3.458l-12 7A2 2 0 0 1 5 19z",
@@ -533,23 +606,53 @@ pub fn cog(frame: &mut Frame<'_>, center: (f32, f32), size: f32, color: Color, c
 }
 
 /// 下拉箭头（lucide `ChevronDown`）。
-pub fn chevron_down(frame: &mut Frame<'_>, center: (f32, f32), size: f32, color: Color, clip: Rect) {
+pub fn chevron_down(
+    frame: &mut Frame<'_>,
+    center: (f32, f32),
+    size: f32,
+    color: Color,
+    clip: Rect,
+) {
     stroke(frame, "M6 9l6 6 6-6", 24.0, center, size, 2.0, color, clip);
 }
 
 /// 右向箭头（lucide `ChevronRight`）。
-pub fn chevron_right(frame: &mut Frame<'_>, center: (f32, f32), size: f32, color: Color, clip: Rect) {
+pub fn chevron_right(
+    frame: &mut Frame<'_>,
+    center: (f32, f32),
+    size: f32,
+    color: Color,
+    clip: Rect,
+) {
     stroke(frame, "m9 18 6-6-6-6", 24.0, center, size, 2.0, color, clip);
 }
 
 /// 向上箭头（lucide `ArrowUp`，lucide-react 1.52.0；终端/运行查找条）。
 pub fn arrow_up(frame: &mut Frame<'_>, center: (f32, f32), size: f32, color: Color, clip: Rect) {
-    stroke(frame, "m5 12 7-7 7 7M12 19V5", 24.0, center, size, 2.0, color, clip);
+    stroke(
+        frame,
+        "m5 12 7-7 7 7M12 19V5",
+        24.0,
+        center,
+        size,
+        2.0,
+        color,
+        clip,
+    );
 }
 
 /// 向下箭头（lucide `ArrowDown`，lucide-react 1.52.0；终端/运行查找条）。
 pub fn arrow_down(frame: &mut Frame<'_>, center: (f32, f32), size: f32, color: Color, clip: Rect) {
-    stroke(frame, "M12 5v14M19 12l-7 7-7-7", 24.0, center, size, 2.0, color, clip);
+    stroke(
+        frame,
+        "M12 5v14M19 12l-7 7-7-7",
+        24.0,
+        center,
+        size,
+        2.0,
+        color,
+        clip,
+    );
 }
 
 /// 分支（lucide `GitBranch`，lucide-react 1.52.0）。
@@ -623,7 +726,13 @@ pub fn wrench(frame: &mut Frame<'_>, center: (f32, f32), size: f32, color: Color
 /// 更多（lucide `MoreVertical`，三个圆点）。
 ///
 /// lucide 里是 `r=1` 的圆加 `stroke-width:2` 的描边，涂满后外沿是半径 2 的圆点。
-pub fn more_vertical(frame: &mut Frame<'_>, center: (f32, f32), size: f32, color: Color, clip: Rect) {
+pub fn more_vertical(
+    frame: &mut Frame<'_>,
+    center: (f32, f32),
+    size: f32,
+    color: Color,
+    clip: Rect,
+) {
     let mut b = Builder::new(24.0, center, size);
     b.circle(12.0, 5.0, 2.0);
     b.circle(12.0, 12.0, 2.0);
@@ -700,7 +809,13 @@ pub fn rerun_two(
 }
 
 /// 滚动到末尾，viewBox 16：左侧三横线 + 向下箭头。
-pub fn scroll_to_end(frame: &mut Frame<'_>, center: (f32, f32), size: f32, color: Color, clip: Rect) {
+pub fn scroll_to_end(
+    frame: &mut Frame<'_>,
+    center: (f32, f32),
+    size: f32,
+    color: Color,
+    clip: Rect,
+) {
     stroke(
         frame,
         "M1.5 3.5H5.5M1.5 8H5.5M1.5 12.5H14.5",
@@ -731,7 +846,13 @@ pub fn stop_solid(frame: &mut Frame<'_>, center: (f32, f32), size: f32, color: C
 }
 
 /// 停止按钮的空心方块（lucide `Square`，lucide-react 1.52.0）。
-pub fn stop_outline(frame: &mut Frame<'_>, center: (f32, f32), size: f32, color: Color, clip: Rect) {
+pub fn stop_outline(
+    frame: &mut Frame<'_>,
+    center: (f32, f32),
+    size: f32,
+    color: Color,
+    clip: Rect,
+) {
     stroke(
         frame,
         "M5 3h14a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2Z",
@@ -752,7 +873,13 @@ pub fn stop_filled(frame: &mut Frame<'_>, center: (f32, f32), size: f32, color: 
 }
 
 /// 运行面板工具栏的查找图标（lucide `Search`）。
-pub fn search_lucide(frame: &mut Frame<'_>, center: (f32, f32), size: f32, color: Color, clip: Rect) {
+pub fn search_lucide(
+    frame: &mut Frame<'_>,
+    center: (f32, f32),
+    size: f32,
+    color: Color,
+    clip: Rect,
+) {
     let mut b = Builder::new(24.0, center, size);
     b.parse("m21 21-4.34-4.34");
     b.circle(11.0, 11.0, 8.0);
@@ -764,7 +891,16 @@ pub fn search_lucide(frame: &mut Frame<'_>, center: (f32, f32), size: f32, color
 
 /// 加号（lucide `Plus`）。
 pub fn plus(frame: &mut Frame<'_>, center: (f32, f32), size: f32, color: Color, clip: Rect) {
-    stroke(frame, "M5 12h14M12 5v14", 24.0, center, size, 2.0, color, clip);
+    stroke(
+        frame,
+        "M5 12h14M12 5v14",
+        24.0,
+        center,
+        size,
+        2.0,
+        color,
+        clip,
+    );
 }
 
 /// 减号（lucide `Minus`）。
@@ -774,7 +910,16 @@ pub fn minus(frame: &mut Frame<'_>, center: (f32, f32), size: f32, color: Color,
 
 /// 关闭（lucide `X`）。
 pub fn x(frame: &mut Frame<'_>, center: (f32, f32), size: f32, color: Color, clip: Rect) {
-    stroke(frame, "M18 6 6 18M6 6l12 12", 24.0, center, size, 2.0, color, clip);
+    stroke(
+        frame,
+        "M18 6 6 18M6 6l12 12",
+        24.0,
+        center,
+        size,
+        2.0,
+        color,
+        clip,
+    );
 }
 
 /// 作为页签显示 / 最大化（lucide `Maximize2`）。
@@ -806,7 +951,13 @@ pub fn minimize_2(frame: &mut Frame<'_>, center: (f32, f32), size: f32, color: C
 }
 
 /// 移回底部面板（lucide `PanelBottom`）。
-pub fn panel_bottom(frame: &mut Frame<'_>, center: (f32, f32), size: f32, color: Color, clip: Rect) {
+pub fn panel_bottom(
+    frame: &mut Frame<'_>,
+    center: (f32, f32),
+    size: f32,
+    color: Color,
+    clip: Rect,
+) {
     let mut b = Builder::new(24.0, center, size);
     b.rounded_rect(3.0, 3.0, 18.0, 18.0, 2.0);
     b.parse("M3 15h18");
@@ -871,7 +1022,13 @@ pub fn locate(frame: &mut Frame<'_>, center: (f32, f32), size: f32, color: Color
 }
 
 /// 全部折叠。
-pub fn collapse_all(frame: &mut Frame<'_>, center: (f32, f32), size: f32, color: Color, clip: Rect) {
+pub fn collapse_all(
+    frame: &mut Frame<'_>,
+    center: (f32, f32),
+    size: f32,
+    color: Color,
+    clip: Rect,
+) {
     stroke(
         frame,
         "M4.5 2.5L8 6L11.5 2.5M4.5 13.5L8 10L11.5 13.5",
@@ -942,15 +1099,18 @@ const SPRING: &str = "M0 0M11 20a10 10 0 0 0 10-10 25.9 25.9 0 0 0-1.04-7.281 1 
 const NPM: &str = "M0 0M11 21.73a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16V8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73zM0 0M12 22V12M0 0M3.29 7L12 12L20.71 7M0 0m7.5 4.27 9 5.15";
 const JAVA: &str = "M0 0M10 2v2M0 0M14 2v2M0 0M16 8a1 1 0 0 1 1 1v8a4 4 0 0 1-4 4H7a4 4 0 0 1-4-4V9a1 1 0 0 1 1-1h14a4 4 0 1 1 0 8h-1M0 0M6 2v2";
 const GRADLE: &str = "M0 0M12 3q1 4 4 6.5t3 5.5a1 1 0 0 1-14 0 5 5 0 0 1 1-3 1 1 0 0 0 5 0c0-2-1.5-3-1.5-5q0-2 2.5-4";
-const GO: &str = "M0 0M13 12A1 1 0 1 1 11 12A1 1 0 1 1 13 12M0 0M22 12A10 10 0 1 1 2 12A10 10 0 1 1 22 12";
+const GO: &str =
+    "M0 0M13 12A1 1 0 1 1 11 12A1 1 0 1 1 13 12M0 0M22 12A10 10 0 1 1 2 12A10 10 0 1 1 22 12";
 const WAILS: &str = "M0 0M4 3H20A2 2 0 0 1 22 5V15A2 2 0 0 1 20 17H4A2 2 0 0 1 2 15V5A2 2 0 0 1 4 3ZM0 0M8 21L16 21M0 0M12 17L12 21";
 const RUST: &str = "M0 0M11 10.27 7 3.34M0 0m11 13.73-4 6.93M0 0M12 22v-2M0 0M12 2v2M0 0M14 12h8M0 0m17 20.66-1-1.73M0 0m17 3.34-1 1.73M0 0M2 12h2M0 0m20.66 17-1.73-1M0 0m20.66 7-1.73 1M0 0m3.34 17 1.73-1M0 0m3.34 7 1.73 1M0 0M14 12A2 2 0 1 1 10 12A2 2 0 1 1 14 12M0 0M20 12A8 8 0 1 1 4 12A8 8 0 1 1 20 12";
 const PYTHON: &str = "M0 0M6 22a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h8a2.4 2.4 0 0 1 1.704.706l3.588 3.588A2.4 2.4 0 0 1 20 8v12a2 2 0 0 1-2 2zM0 0M14 2v5a1 1 0 0 0 1 1h5M0 0M10 12.5 8 15l2 2.5M0 0m14 12.5 2 2.5-2 2.5";
 const DOTNET: &str = "M0 0M21 16V8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16";
 const CLOJURE: &str = "M0 0M8 3H7a2 2 0 0 0-2 2v5a2 2 0 0 1-2 2 2 2 0 0 1 2 2v5c0 1.1.9 2 2 2h1M0 0M16 21h1a2 2 0 0 0 2-2v-5c0-1.1.9-2 2-2a2 2 0 0 1-2-2V5a2 2 0 0 0-2-2h-1";
 const CPP: &str = "M0 0M12 20v2M0 0M12 2v2M0 0M17 20v2M0 0M17 2v2M0 0M2 12h2M0 0M2 17h2M0 0M2 7h2M0 0M20 12h2M0 0M20 17h2M0 0M20 7h2M0 0M7 20v2M0 0M7 2v2M0 0M6 4H18A2 2 0 0 1 20 6V18A2 2 0 0 1 18 20H6A2 2 0 0 1 4 18V6A2 2 0 0 1 6 4ZM0 0M9 8H15A1 1 0 0 1 16 9V15A1 1 0 0 1 15 16H9A1 1 0 0 1 8 15V9A1 1 0 0 1 9 8Z";
-const DART: &str = "M0 0M7 2H17A2 2 0 0 1 19 4V20A2 2 0 0 1 17 22H7A2 2 0 0 1 5 20V4A2 2 0 0 1 7 2ZM0 0M12 18h.01";
-const DENO: &str = "M0 0M2 12q2.5 2 5 0t5 0 5 0 5 0M0 0M2 19q2.5 2 5 0t5 0 5 0 5 0M0 0M2 5q2.5 2 5 0t5 0 5 0 5 0";
+const DART: &str =
+    "M0 0M7 2H17A2 2 0 0 1 19 4V20A2 2 0 0 1 17 22H7A2 2 0 0 1 5 20V4A2 2 0 0 1 7 2ZM0 0M12 18h.01";
+const DENO: &str =
+    "M0 0M2 12q2.5 2 5 0t5 0 5 0 5 0M0 0M2 19q2.5 2 5 0t5 0 5 0 5 0M0 0M2 5q2.5 2 5 0t5 0 5 0 5 0";
 const ELIXIR: &str = "M0 0M7 16.3c2.2 0 4-1.83 4-4.05 0-1.16-.57-2.26-1.71-3.19S7.29 6.75 7 5.3c-.29 1.45-1.14 2.84-2.29 3.76S3 11.1 3 12.25c0 2.22 1.8 4.05 4 4.05M0 0M12.56 6.6A11 11 0 0 0 14 3.02c.5 2.5 2 4.9 4 6.5s3 3.5 3 5.5a6.98 6.98 0 0 1-11.91 4.97";
 const HASKELL: &str = "M0 0M19 17V5a2 2 0 0 0-2-2H4M0 0M8 21h12a2 2 0 0 0 2-2v-1a1 1 0 0 0-1-1H11a1 1 0 0 0-1 1v1a2 2 0 1 1-4 0V5a2 2 0 1 0-4 0v2a1 1 0 0 0 1 1h3";
 const JULIA: &str = "M0 0M3 3v16a2 2 0 0 0 2 2h16M0 0m19 9-5 5-4-4-3 3";
@@ -1037,4 +1197,3 @@ pub fn list_tree(frame: &mut Frame<'_>, center: (f32, f32), size: f32, color: Co
         clip,
     );
 }
-

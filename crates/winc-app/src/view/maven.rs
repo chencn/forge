@@ -57,7 +57,12 @@ pub(super) fn draw_maven(app: &mut App, frame: &mut Frame<'_>) {
     );
 
     let title_x = area.x + 12.0;
-    let title_clip = Rect::new(title_x, header.y, (refresh.x - 4.0 - title_x).max(0.0), header.h);
+    let title_clip = Rect::new(
+        title_x,
+        header.y,
+        (refresh.x - 4.0 - title_x).max(0.0),
+        header.h,
+    );
     let mut shown_title = "Maven".to_string();
     if let Some(project) = &project {
         shown_title = format!("Maven · {}", project.artifact_id);
@@ -292,7 +297,11 @@ fn draw_toolbar(
     }
     // 图标按钮常态使用弱色，悬停时改用前景色；表单展开不是选中状态；
     // 禁用时整枚图标降到 50% 不透明度。
-    let goal_base = if goal_hover { maven_fg(app) } else { maven_subtle(app) };
+    let goal_base = if goal_hover {
+        maven_fg(app)
+    } else {
+        maven_subtle(app)
+    };
     let goal_color = if goal_enabled {
         goal_base
     } else {
@@ -308,7 +317,11 @@ fn draw_toolbar(
     if collapse_hover {
         frame.rect_clipped(collapse, 6.0, maven_accent(app), area);
     }
-    let collapse_color = if collapse_hover { maven_fg(app) } else { maven_subtle(app) };
+    let collapse_color = if collapse_hover {
+        maven_fg(app)
+    } else {
+        maven_subtle(app)
+    };
     icons::forge::list_tree(frame, center(collapse), 14.0, collapse_color, area);
     app.hits.maven.push((collapse, MavenTarget::CollapseAll));
     x += 28.0;
@@ -330,7 +343,12 @@ fn draw_toolbar(
 
     // order-bottom: 1px solid color-mix(in srgb, var(--maven-border) 70%, transparent)。
     let sep = Rect::new(area.x, row.bottom() - 1.0, area.w, 1.0);
-    frame.rect_clipped(sep, 0.0, super::blend_color(maven_border(app), app.palette.sidebar_bg, 0.7), area);
+    frame.rect_clipped(
+        sep,
+        0.0,
+        super::blend_color(maven_border(app), app.palette.sidebar_bg, 0.7),
+        area,
+    );
     *y += 32.0;
 }
 
@@ -341,16 +359,37 @@ fn draw_goal_form(app: &mut App, frame: &mut Frame<'_>, area: Rect, y: &mut f32)
     let run_font = Font::ui(app.fonts.ui);
     let run_w = (frame.measure(run_font, run_text) + 12.0).max(34.0);
     let run_btn = Rect::new(area.right() - 8.0 - run_w, row.y + 8.0, run_w, 24.0);
-    let field = Rect::new(area.x + 8.0, row.y + 6.0, (run_btn.x - 6.0 - area.x - 8.0).max(0.0), 28.0);
+    let field = Rect::new(
+        area.x + 8.0,
+        row.y + 6.0,
+        (run_btn.x - 6.0 - area.x - 8.0).max(0.0),
+        28.0,
+    );
 
     let focused = app.focus == Focus::MavenGoal;
     draw_input_box(app, frame, field, area, focused);
     let text = app.maven.goal_field.text().to_string();
     let text_area = field.inset(8.0, 0.0);
     if text.is_empty() {
-        label(frame, app, app.fonts.ui, (text_area.x, text_area), t!("maven-goal-placeholder"), maven_subtle(app), text_area);
+        label(
+            frame,
+            app,
+            app.fonts.ui,
+            (text_area.x, text_area),
+            t!("maven-goal-placeholder"),
+            maven_subtle(app),
+            text_area,
+        );
     } else {
-        label(frame, app, app.fonts.ui, (text_area.x, text_area), &text, maven_fg(app), text_area);
+        label(
+            frame,
+            app,
+            app.fonts.ui,
+            (text_area.x, text_area),
+            &text,
+            maven_fg(app),
+            text_area,
+        );
     }
     app.hits.maven.push((field, MavenTarget::GoalInput));
 
@@ -364,7 +403,11 @@ fn draw_goal_form(app: &mut App, frame: &mut Frame<'_>, area: Rect, y: &mut f32)
         maven_accent(app)
     };
     frame.rect_clipped(run_btn, 4.0, bg, area);
-    let fg = if enabled { maven_fg(app) } else { maven_subtle(app) };
+    let fg = if enabled {
+        maven_fg(app)
+    } else {
+        maven_subtle(app)
+    };
     let tw = frame.measure(run_font, run_text);
     label(
         frame,
@@ -379,15 +422,31 @@ fn draw_goal_form(app: &mut App, frame: &mut Frame<'_>, area: Rect, y: &mut f32)
 
     // order-bottom: 1px solid color-mix(in srgb, var(--maven-border) 70%, transparent)。
     let sep = Rect::new(area.x, row.bottom() - 1.0, area.w, 1.0);
-    frame.rect_clipped(sep, 0.0, super::blend_color(maven_border(app), app.palette.sidebar_bg, 0.7), area);
+    frame.rect_clipped(
+        sep,
+        0.0,
+        super::blend_color(maven_border(app), app.palette.sidebar_bg, 0.7),
+        area,
+    );
     *y += 40.0;
 }
 
-fn draw_banner(app: &mut App, frame: &mut Frame<'_>, area: Rect, y: f32, text: &str, error: bool) -> f32 {
+fn draw_banner(
+    app: &mut App,
+    frame: &mut Frame<'_>,
+    area: Rect,
+    y: f32,
+    text: &str,
+    error: bool,
+) -> f32 {
     // 提示条：最小高度 36，内边距上下 6、左右 12，底部分隔线。
     let row = Rect::new(area.x, y, area.w, 36.0);
     let bg = if app.palette.dark {
-        if error { Color::hex(0x2E2022) } else { Color::hex(0x322B1D) }
+        if error {
+            Color::hex(0x2E2022)
+        } else {
+            Color::hex(0x322B1D)
+        }
     } else if error {
         Color::hex(0xFCF3F4)
     } else {
@@ -395,10 +454,23 @@ fn draw_banner(app: &mut App, frame: &mut Frame<'_>, area: Rect, y: f32, text: &
     };
     frame.rect_clipped(row, 0.0, bg, area);
     let clip = row.inset(12.0, 6.0);
-    label(frame, app, app.fonts.ui, (clip.x, clip), text, maven_fg(app), clip);
+    label(
+        frame,
+        app,
+        app.fonts.ui,
+        (clip.x, clip),
+        text,
+        maven_fg(app),
+        clip,
+    );
     // order-bottom: 1px solid color-mix(in srgb, var(--maven-border) 70%, transparent)。
     let sep = Rect::new(area.x, row.bottom() - 1.0, area.w, 1.0);
-    frame.rect_clipped(sep, 0.0, super::blend_color(maven_border(app), bg, 0.7), area);
+    frame.rect_clipped(
+        sep,
+        0.0,
+        super::blend_color(maven_border(app), bg, 0.7),
+        area,
+    );
     y + 36.0
 }
 
@@ -450,9 +522,10 @@ fn draw_tree(
                 BranchIcon::Folder,
                 t!("maven-profiles"),
             );
-            app.hits
-                .maven
-                .push((profiles_row, MavenTarget::ToggleBranch("profiles".to_string())));
+            app.hits.maven.push((
+                profiles_row,
+                MavenTarget::ToggleBranch("profiles".to_string()),
+            ));
         }
         *cursor += ROW_H;
         if expanded_profiles {
@@ -464,15 +537,36 @@ fn draw_tree(
             let add_row = Rect::new(child_x, *cursor, child_w, ROW_H);
             if visible(add_row, clip) {
                 let plus = Rect::new(add_row.right() - 4.0 - 24.0, add_row.y + 2.0, 24.0, 24.0);
-                let field = Rect::new(child_x + 4.0, add_row.y, (plus.x - 4.0 - child_x - 4.0).max(0.0), 28.0);
+                let field = Rect::new(
+                    child_x + 4.0,
+                    add_row.y,
+                    (plus.x - 4.0 - child_x - 4.0).max(0.0),
+                    28.0,
+                );
                 let focused = app.focus == Focus::MavenProfile;
                 draw_input_box(app, frame, field, clip, focused);
                 let text = app.maven.profile_field.text().to_string();
                 let inner = field.inset(8.0, 0.0);
                 if text.is_empty() {
-                    label(frame, app, app.fonts.ui, (inner.x, inner), t!("maven-profile-placeholder"), maven_subtle(app), inner);
+                    label(
+                        frame,
+                        app,
+                        app.fonts.ui,
+                        (inner.x, inner),
+                        t!("maven-profile-placeholder"),
+                        maven_subtle(app),
+                        inner,
+                    );
                 } else {
-                    label(frame, app, app.fonts.ui, (inner.x, inner), &text, maven_fg(app), inner);
+                    label(
+                        frame,
+                        app,
+                        app.fonts.ui,
+                        (inner.x, inner),
+                        &text,
+                        maven_fg(app),
+                        inner,
+                    );
                 }
                 app.hits.maven.push((field, MavenTarget::ProfileInput));
                 if hovered(app, plus) {
@@ -502,9 +596,24 @@ fn draw_tree(
                         Color::hex(0xFFFFFF),
                         clip,
                     );
-                    let label_clip = Rect::new(box_rect.right() + 8.0, row.y, (row.right() - box_rect.right() - 16.0).max(0.0), row.h);
-                    label(frame, app, app.fonts.ui, (label_clip.x, row), id, maven_fg(app), label_clip);
-                    app.hits.maven.push((row, MavenTarget::ToggleProfile(id.clone())));
+                    let label_clip = Rect::new(
+                        box_rect.right() + 8.0,
+                        row.y,
+                        (row.right() - box_rect.right() - 16.0).max(0.0),
+                        row.h,
+                    );
+                    label(
+                        frame,
+                        app,
+                        app.fonts.ui,
+                        (label_clip.x, row),
+                        id,
+                        maven_fg(app),
+                        label_clip,
+                    );
+                    app.hits
+                        .maven
+                        .push((row, MavenTarget::ToggleProfile(id.clone())));
                 }
                 *cursor += ROW_H;
             }
@@ -515,7 +624,9 @@ fn draw_tree(
     }
 
     // 反应堆根本身就是根模块行，不再额外画一行标题。
-    draw_module(app, frame, area, clip, cursor, root, row_x, row_w, 0.0, None, true);
+    draw_module(
+        app, frame, area, clip, cursor, root, row_x, row_w, 0.0, None, true,
+    );
 }
 
 fn draw_guide(frame: &mut Frame<'_>, clip: Rect, x: f32, top: f32, bottom: f32, app: &App) {
@@ -523,7 +634,12 @@ fn draw_guide(frame: &mut Frame<'_>, clip: Rect, x: f32, top: f32, bottom: f32, 
     let top = top.max(clip.y);
     let bottom = bottom.min(clip.bottom());
     if bottom > top {
-        frame.rect_clipped(Rect::new(x, top, 1.0, bottom - top), 0.0, super::blend_color(maven_border(app), app.palette.sidebar_bg, 0.6), clip);
+        frame.rect_clipped(
+            Rect::new(x, top, 1.0, bottom - top),
+            0.0,
+            super::blend_color(maven_border(app), app.palette.sidebar_bg, 0.6),
+            clip,
+        );
     }
 }
 
@@ -566,7 +682,15 @@ fn draw_branch_row(
     let text_x = icon_rect.right() + 0.0;
     let _ = (area, row);
     let text_clip = Rect::new(text_x, row.y, (row.right() - text_x - 8.0).max(0.0), row.h);
-    label(frame, app, app.fonts.ui, (text_x, row), title, maven_fg(app), text_clip);
+    label(
+        frame,
+        app,
+        app.fonts.ui,
+        (text_x, row),
+        title,
+        maven_fg(app),
+        text_clip,
+    );
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -595,7 +719,9 @@ fn draw_module(
     let row = Rect::new(row_x + indent, *cursor, (row_w - indent).max(0.0), ROW_H);
     let selected = is_root
         .then(|| app.maven.selected_module.is_none())
-        .unwrap_or_else(|| app.maven.selected_module.as_deref() == Some(module.relative_path.as_str()));
+        .unwrap_or_else(|| {
+            app.maven.selected_module.as_deref() == Some(module.relative_path.as_str())
+        });
     if visible(row, clip) {
         if selected {
             frame.rect_clipped(row, 4.0, maven_selected(app), clip);
@@ -626,13 +752,29 @@ fn draw_module(
         };
         let avail = (row.right() - 8.0 - title_x).max(0.0);
         let title_clip = Rect::new(title_x, row.y, avail, row.h);
-        let end_x = label(frame, app, app.fonts.ui, (title_x, row), &module.artifact_id, maven_fg(app), title_clip);
+        let end_x = label(
+            frame,
+            app,
+            app.fonts.ui,
+            (title_x, row),
+            &module.artifact_id,
+            maven_fg(app),
+            title_clip,
+        );
         if !sub.is_empty() && end_x + 6.0 < row.right() - 8.0 {
             let sub_x = end_x + 6.0;
             let room = (row.right() - 8.0 - sub_x).max(0.0);
             let sub = ellipsize_mono(frame, &sub, app.fonts.ui_small, room);
             let sub_clip = Rect::new(sub_x, row.y, room, row.h);
-            mono_label(frame, app, app.fonts.ui_small, (sub_x, row), &sub, maven_subtle(app), sub_clip);
+            mono_label(
+                frame,
+                app,
+                app.fonts.ui_small,
+                (sub_x, row),
+                &sub,
+                maven_subtle(app),
+                sub_clip,
+            );
         }
         app.hits
             .maven
@@ -665,7 +807,12 @@ fn draw_module(
         );
         if app.maven.is_expanded(&sources_id) {
             for root in &module.source_roots {
-                let row = Rect::new(row_x + sub_indent, *cursor, (row_w - sub_indent).max(0.0), ROW_H);
+                let row = Rect::new(
+                    row_x + sub_indent,
+                    *cursor,
+                    (row_w - sub_indent).max(0.0),
+                    ROW_H,
+                );
                 if visible(row, clip) {
                     let icon_rect = Rect::new(row.x + 8.0, row.y, 24.0, ROW_H);
                     let tone = if root.kind.starts_with("test") {
@@ -678,10 +825,32 @@ fn draw_module(
                     let kind_text = source_kind_label(&root.kind);
                     let kind_w = frame.measure(Font::mono(app.fonts.ui_small), kind_text);
                     let sub_x = (row.right() - 8.0 - kind_w).max(text_x);
-                    let text_clip = Rect::new(text_x, row.y, (sub_x - 6.0 - text_x).max(0.0), row.h);
-                    label(frame, app, app.fonts.ui, (text_x, row), &root.path, maven_fg(app), text_clip);
-                    let sub_rect = Rect::new(sub_x, row.y, kind_w.min((row.right() - 8.0 - sub_x).max(0.0)), row.h);
-                    mono_label(frame, app, app.fonts.ui_small, (sub_x, row), kind_text, maven_subtle(app), sub_rect);
+                    let text_clip =
+                        Rect::new(text_x, row.y, (sub_x - 6.0 - text_x).max(0.0), row.h);
+                    label(
+                        frame,
+                        app,
+                        app.fonts.ui,
+                        (text_x, row),
+                        &root.path,
+                        maven_fg(app),
+                        text_clip,
+                    );
+                    let sub_rect = Rect::new(
+                        sub_x,
+                        row.y,
+                        kind_w.min((row.right() - 8.0 - sub_x).max(0.0)),
+                        row.h,
+                    );
+                    mono_label(
+                        frame,
+                        app,
+                        app.fonts.ui_small,
+                        (sub_x, row),
+                        kind_text,
+                        maven_subtle(app),
+                        sub_rect,
+                    );
                 }
                 *cursor += ROW_H;
             }
@@ -705,7 +874,12 @@ fn draw_module(
     );
     if app.maven.is_expanded(&lifecycle_id) {
         for phase in PHASES {
-            let row = Rect::new(row_x + sub_indent, *cursor, (row_w - sub_indent).max(0.0), ROW_H);
+            let row = Rect::new(
+                row_x + sub_indent,
+                *cursor,
+                (row_w - sub_indent).max(0.0),
+                ROW_H,
+            );
             if visible(row, clip) {
                 let phase_selected = selected && app.maven.selected_phase == phase;
                 if phase_selected {
@@ -721,12 +895,26 @@ fn draw_module(
                 };
                 icons::forge::play_outline(frame, center(icon_rect), 12.0, tone, clip);
                 let text_x = icon_rect.right();
-                let color = if phase_selected { maven_fg(app) } else { maven_subtle(app) };
-                let text_clip = Rect::new(text_x, row.y, (row.right() - text_x - 8.0).max(0.0), row.h);
-                label(frame, app, app.fonts.ui, (text_x, row), phase, color, text_clip);
-                app.hits
-                    .maven
-                    .push((row, MavenTarget::PhaseRow(module_key.clone(), phase.to_string())));
+                let color = if phase_selected {
+                    maven_fg(app)
+                } else {
+                    maven_subtle(app)
+                };
+                let text_clip =
+                    Rect::new(text_x, row.y, (row.right() - text_x - 8.0).max(0.0), row.h);
+                label(
+                    frame,
+                    app,
+                    app.fonts.ui,
+                    (text_x, row),
+                    phase,
+                    color,
+                    text_clip,
+                );
+                app.hits.maven.push((
+                    row,
+                    MavenTarget::PhaseRow(module_key.clone(), phase.to_string()),
+                ));
             }
             *cursor += ROW_H;
         }
@@ -749,22 +937,48 @@ fn draw_module(
     );
     if app.maven.is_expanded(&deps_id) {
         if module.dependencies.is_empty() {
-            let row = Rect::new(row_x + sub_indent, *cursor, (row_w - sub_indent).max(0.0), ROW_H);
+            let row = Rect::new(
+                row_x + sub_indent,
+                *cursor,
+                (row_w - sub_indent).max(0.0),
+                ROW_H,
+            );
             if visible(row, clip) {
                 let text_clip = Rect::new(row.x + 8.0, row.y, (row.w - 16.0).max(0.0), row.h);
-                label(frame, app, app.fonts.ui, (text_clip.x, row), t!("maven-no-dependencies"), maven_subtle(app), text_clip);
+                label(
+                    frame,
+                    app,
+                    app.fonts.ui,
+                    (text_clip.x, row),
+                    t!("maven-no-dependencies"),
+                    maven_subtle(app),
+                    text_clip,
+                );
             }
             *cursor += ROW_H;
         } else {
             for dep in &module.dependencies {
-                let row = Rect::new(row_x + sub_indent, *cursor, (row_w - sub_indent).max(0.0), ROW_H);
+                let row = Rect::new(
+                    row_x + sub_indent,
+                    *cursor,
+                    (row_w - sub_indent).max(0.0),
+                    ROW_H,
+                );
                 if visible(row, clip) {
                     let icon_rect = Rect::new(row.x + 24.0, row.y, 24.0, ROW_H);
                     icons::forge::package(frame, center(icon_rect), 14.0, maven_primary(app), clip);
                     let text_x = icon_rect.right();
                     let avail = (row.right() - 8.0 - text_x).max(0.0);
                     let title_clip = Rect::new(text_x, row.y, avail, row.h);
-                    let end_x = label(frame, app, app.fonts.ui, (text_x, row), &dep.artifact_id, maven_fg(app), title_clip);
+                    let end_x = label(
+                        frame,
+                        app,
+                        app.fonts.ui,
+                        (text_x, row),
+                        &dep.artifact_id,
+                        maven_fg(app),
+                        title_clip,
+                    );
                     let mut parts = vec![dep.group_id.clone()];
                     if !dep.version.is_empty() {
                         parts.push(dep.version.clone());
@@ -772,13 +986,25 @@ fn draw_module(
                     if !dep.scope.is_empty() {
                         parts.push(dep.scope.clone());
                     }
-                    let sub = parts.into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join(" · ");
+                    let sub = parts
+                        .into_iter()
+                        .filter(|s| !s.is_empty())
+                        .collect::<Vec<_>>()
+                        .join(" · ");
                     if !sub.is_empty() && end_x + 6.0 < row.right() - 8.0 {
                         let sub_x = end_x + 6.0;
                         let room = (row.right() - 8.0 - sub_x).max(0.0);
                         let sub = ellipsize_mono(frame, &sub, app.fonts.ui_small, room);
                         let sub_clip = Rect::new(sub_x, row.y, room, row.h);
-                        mono_label(frame, app, app.fonts.ui_small, (sub_x, row), &sub, maven_subtle(app), sub_clip);
+                        mono_label(
+                            frame,
+                            app,
+                            app.fonts.ui_small,
+                            (sub_x, row),
+                            &sub,
+                            maven_subtle(app),
+                            sub_clip,
+                        );
                     }
                 }
                 *cursor += ROW_H;
@@ -803,7 +1029,14 @@ fn draw_module(
         );
     }
     let children_bottom = *cursor;
-    draw_guide(frame, clip, row_x + indent + 16.0, children_top, children_bottom, app);
+    draw_guide(
+        frame,
+        clip,
+        row_x + indent + 16.0,
+        children_top,
+        children_bottom,
+        app,
+    );
 }
 
 #[allow(clippy::too_many_arguments)]

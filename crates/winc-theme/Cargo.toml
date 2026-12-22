@@ -1,0 +1,21 @@
+[package]
+name = "winc-theme"
+description = "界面配色、文件类型图标记号、尺寸常量与 VS Code 主题导入。"
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+
+[dependencies]
+cpui-render.workspace = true
+roxmltree.workspace = true
+winc-backend.workspace = true
+winc-config.workspace = true
+winc-core.workspace = true
+winc-i18n.workspace = true
+winc-syntax.workspace = true
+
+[lints]
+workspace = true

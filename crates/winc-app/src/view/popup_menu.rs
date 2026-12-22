@@ -165,7 +165,9 @@ pub(super) fn draw(app: &mut App, frame: &mut Frame<'_>) {
         // 宽高不超过窗口减去两侧的边距；窗口比两侧边距还小时为 0。
         let w = w.min(window.w - 2.0 * MARGIN).max(0.0);
         let mut h = h_all.min(window.h - 2.0 * MARGIN).max(0.0);
-        if l == 0 && let Some(max) = popup.max_height {
+        if l == 0
+            && let Some(max) = popup.max_height
+        {
             // 运行配置下拉把列表限在 `min(320px, 45vh)` 里滚动，整个气泡因此不会顶到
             // 窗口上下边；底部动作条算在限高之外，永远看得见。
             h = h.min(max).max(foot.min(window.h - 2.0 * MARGIN));
@@ -443,13 +445,7 @@ fn measure(
             // 底部操作行：14 号图标 + 文字。
             PopupRow::ProjectAction(action) => {
                 let text = frame.measure(Font::ui(size), &action.label);
-                w = w.max(
-                    2.0 * RUN_PAD
-                        + PROJECT_PAD_X * 2.0
-                        + PROJECT_ICON
-                        + PROJECT_GAP
-                        + text,
-                );
+                w = w.max(2.0 * RUN_PAD + PROJECT_PAD_X * 2.0 + PROJECT_ICON + PROJECT_GAP + text);
                 continue;
             }
             PopupRow::ProjectNote(note) => {
@@ -511,9 +507,9 @@ fn row_height(row: &PopupRow) -> f32 {
         PopupRow::Grid(cells) => grid_height(cells),
         PopupRow::Section(_) => SECTION_ROW,
         PopupRow::Run(_) => RUN_ROW,
-        PopupRow::Project(_)
-        | PopupRow::RecentProject(_)
-        | PopupRow::ProjectAction(_) => PROJECT_ROW,
+        PopupRow::Project(_) | PopupRow::RecentProject(_) | PopupRow::ProjectAction(_) => {
+            PROJECT_ROW
+        }
         PopupRow::ProjectNote(_) => 26.0,
         PopupRow::Item { label, .. } if label.subtitle.is_some() => ROW_TALL,
         _ => ROW,
@@ -534,9 +530,7 @@ fn text_line(app: &App, row: Option<(&PopupRow, &Rect)>, last: bool) -> Option<(
             let line = Rect::new(rect.x, rect.y + ROW - 6.0, rect.w, ROW - 4.0);
             Some((line, Font::ui(app.fonts.ui_small)))
         }
-        PopupRow::Project(_)
-        | PopupRow::RecentProject(_)
-        | PopupRow::ProjectAction(_) => Some((
+        PopupRow::Project(_) | PopupRow::RecentProject(_) | PopupRow::ProjectAction(_) => Some((
             Rect::new(rect.x, rect.y, rect.w, PROJECT_ROW),
             Font::ui(app.fonts.ui),
         )),
@@ -611,7 +605,15 @@ fn draw_level(
             );
         } else {
             let shown = ellipsize(frame, query, app.fonts.ui, text_rect.w);
-            ui_text(frame, app, text_rect.x, text_rect, &shown, p.text, card_clip);
+            ui_text(
+                frame,
+                app,
+                text_rect.x,
+                text_rect,
+                &shown,
+                p.text,
+                card_clip,
+            );
         }
     }
     // 列表可见区由布局阶段算好：运行配置下拉止于底栏上沿，普通菜单四周留 pad。
@@ -664,11 +666,11 @@ fn draw_level(
                         row.h,
                     );
                     // 主区域悬停时铺主色 16% 底，选中时铺活动项底色（浅色 #DDDFE4 / 深色 #40434A，
-                // 不是编辑器选区那种蓝）。
+                    // 不是编辑器选区那种蓝）。
                     let fill = if hovered {
                         p.accent.alpha(p.accent.a * 0.16)
                     } else {
-                        p.bg_active
+                        crate::theme::bg_active(p)
                     };
                     frame.rect_clipped(band, RADIUS_ROW, fill, clip);
                 }
@@ -703,16 +705,16 @@ fn draw_level(
                     RUN_ACTION,
                     RUN_ACTION,
                 );
-                let more_rect = Rect::new(
-                    row.right() - RUN_ACTION,
-                    run_rect.y,
-                    RUN_ACTION,
-                    RUN_ACTION,
-                );
+                let more_rect =
+                    Rect::new(row.right() - RUN_ACTION, run_rect.y, RUN_ACTION, RUN_ACTION);
                 let mouse = app.mouse();
                 // 行尾按钮（▶ / ■）与 `⋯` 使用次文字色，悬停时铺底色并改用主文字色。
                 // 图标是 lucide 的 Play（11，空心圆角三角）与 Square（10，空心方块），不是实心图形。
-                let action_ink = if run.enabled { forge_secondary(p) } else { forge_secondary(p).alpha(forge_secondary(p).a * 0.25) };
+                let action_ink = if run.enabled {
+                    forge_secondary(p)
+                } else {
+                    forge_secondary(p).alpha(forge_secondary(p).a * 0.25)
+                };
                 if shown {
                     let hovered_run = run_rect.contains(mouse.0, mouse.1);
                     if hovered_run {
@@ -778,7 +780,12 @@ fn draw_level(
                 let dots_w = dots * (PROJECT_GAP + PROJECT_DOT);
                 let text_x = avatar.right() + PROJECT_GAP;
                 let room = (close_rect.x - PROJECT_GAP - dots_w - text_x).max(0.0);
-                let name = ellipsize(frame, &project.name, app.fonts.ui, room.min(PROJECT_NAME_MAX));
+                let name = ellipsize(
+                    frame,
+                    &project.name,
+                    app.fonts.ui,
+                    room.min(PROJECT_NAME_MAX),
+                );
                 let ink = if hovered { p.accent } else { p.text };
                 let tx = label(frame, app, app.fonts.ui, (text_x, *rect), &name, ink, clip);
                 let mut dx = tx;
@@ -806,7 +813,12 @@ fn draw_level(
                 if hovered {
                     let close_hover = close_rect.contains(mouse.0, mouse.1);
                     if close_hover {
-                        frame.rect_clipped(close_rect, RADIUS_ROW, p.bg_active, clip);
+                        frame.rect_clipped(
+                            close_rect,
+                            RADIUS_ROW,
+                            crate::theme::bg_active(p),
+                            clip,
+                        );
                     }
                     let close_ink = if close_hover {
                         p.text
@@ -848,13 +860,23 @@ fn draw_level(
                 );
                 let text_x = avatar.right() + PROJECT_GAP;
                 let room = (close_rect.x - PROJECT_GAP - text_x).max(0.0);
-                let name = ellipsize(frame, &recent.name, app.fonts.ui, room.min(PROJECT_NAME_MAX));
+                let name = ellipsize(
+                    frame,
+                    &recent.name,
+                    app.fonts.ui,
+                    room.min(PROJECT_NAME_MAX),
+                );
                 let ink = if hovered { p.accent } else { p.text };
                 label(frame, app, app.fonts.ui, (text_x, *rect), &name, ink, clip);
                 if hovered {
                     let close_hover = close_rect.contains(mouse.0, mouse.1);
                     if close_hover {
-                        frame.rect_clipped(close_rect, RADIUS_ROW, p.bg_active, clip);
+                        frame.rect_clipped(
+                            close_rect,
+                            RADIUS_ROW,
+                            crate::theme::bg_active(p),
+                            clip,
+                        );
                     }
                     let close_ink = if close_hover {
                         p.text
@@ -894,7 +916,15 @@ fn draw_level(
                     }
                 }
                 let text_x = rect.x + PROJECT_PAD_X + PROJECT_ICON + PROJECT_GAP;
-                label(frame, app, app.fonts.ui, (text_x, *rect), &action.label, ink, clip);
+                label(
+                    frame,
+                    app,
+                    app.fonts.ui,
+                    (text_x, *rect),
+                    &action.label,
+                    ink,
+                    clip,
+                );
                 continue;
             }
             // 说明文字：上下 6、左右 9，12 号弱色字。

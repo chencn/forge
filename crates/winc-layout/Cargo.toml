@@ -1,0 +1,24 @@
+[package]
+name = "winc-layout"
+description = "窗口各区域几何布局、设置页分区与控件排版、对话框与浮层排版计算。"
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+
+[dependencies]
+cpui-render.workspace = true
+winc-config.workspace = true
+winc-core.workspace = true
+winc-i18n.workspace = true
+winc-keymap.workspace = true
+winc-lsp.workspace = true
+winc-syntax.workspace = true
+winc-theme.workspace = true
+winc-version.workspace = true
+winit.workspace = true
+
+[lints]
+workspace = true

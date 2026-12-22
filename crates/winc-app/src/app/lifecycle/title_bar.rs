@@ -140,8 +140,8 @@ impl App {
             group(&buttons.right, x)
         });
         // 左端的按钮贴着窗口左上角，与右端到窗口右边缘的距离相同。
-        let left = (shown && !buttons.left.is_empty())
-            .then(|| group(&buttons.left, window.x + edge));
+        let left =
+            (shown && !buttons.left.is_empty()).then(|| group(&buttons.left, window.x + edge));
 
         let l = &mut self.layout;
         l.controls = right.unwrap_or_default();

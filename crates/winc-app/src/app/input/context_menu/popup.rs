@@ -187,7 +187,10 @@ impl PopupRow {
     /// 是否可以悬停和选中；分隔线、分组标题和不可用的命令返回 `false`。
     pub(crate) fn selectable(&self) -> bool {
         match self {
-            PopupRow::Separator | PopupRow::Query(_) | PopupRow::Section(_) | PopupRow::ProjectNote(_) => false,
+            PopupRow::Separator
+            | PopupRow::Query(_)
+            | PopupRow::Section(_)
+            | PopupRow::ProjectNote(_) => false,
             PopupRow::Item { enabled, .. } | PopupRow::Run(RunRow { enabled, .. }) => *enabled,
             PopupRow::Grid(cells) => !cells.is_empty(),
             PopupRow::Submenu { .. }
@@ -473,7 +476,9 @@ impl PopupMenu {
     pub(crate) fn hit_action(&self, x: f32, y: f32) -> Option<(usize, bool)> {
         self.levels.iter().rev().find_map(|level| {
             level.action_rects.iter().find_map(|(row, stop, rect)| {
-                (rect.contains(x, y) && rect.y >= level.rect.y && rect.bottom() <= level.rect.bottom() + 0.5)
+                (rect.contains(x, y)
+                    && rect.y >= level.rect.y
+                    && rect.bottom() <= level.rect.bottom() + 0.5)
                     .then(|| match level.rows.get(*row) {
                         Some(PopupRow::Run(run)) => Some((run.index, *stop)),
                         _ => None,
@@ -489,7 +494,9 @@ impl PopupMenu {
     pub(crate) fn hit_more(&self, x: f32, y: f32) -> Option<usize> {
         self.levels.iter().rev().find_map(|level| {
             level.menu_rects.iter().find_map(|(row, rect)| {
-                (rect.contains(x, y) && rect.y >= level.rect.y && rect.bottom() <= level.rect.bottom() + 0.5)
+                (rect.contains(x, y)
+                    && rect.y >= level.rect.y
+                    && rect.bottom() <= level.rect.bottom() + 0.5)
                     .then_some(*row)
             })
         })
@@ -897,9 +904,12 @@ impl App {
             return true;
         }
         // 运行配置行行尾那颗 `⋯`：Forge 在这里展开该行的动作菜单，Winc 只有「编辑程序配置」，
-// 点它直接打开配置编辑器。
+        // 点它直接打开配置编辑器。
         if button == MouseButton::Left
-            && self.popup().and_then(|popup| popup.hit_more(x, y)).is_some()
+            && self
+                .popup()
+                .and_then(|popup| popup.hit_more(x, y))
+                .is_some()
         {
             self.run_menu_command(MenuCommand::RunEdit);
             return true;

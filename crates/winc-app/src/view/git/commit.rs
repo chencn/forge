@@ -19,8 +19,8 @@ use crate::app::animation::stage;
 use crate::app::git::log::display_local;
 use crate::app::{
     ActionStrip, COMMIT_ROW, CommitGroup, CommitLabels, CommitName, CommitOverflow, CommitParts,
-    CommitRow, CommitRows, CommitScope, CommitTab, CommitTarget, Focus, LabelCause, LabelView, MESSAGE_LINE,
-    MESSAGE_PAD, PeekView, StashLine, SyncState, WorktreeLine,
+    CommitRow, CommitRows, CommitScope, CommitTab, CommitTarget, Focus, LabelCause, LabelView,
+    MESSAGE_LINE, MESSAGE_PAD, PeekView, StashLine, SyncState, WorktreeLine,
 };
 use crate::icons::Direction;
 use crate::view::workspace::diagnostics::draw_diag_wave;

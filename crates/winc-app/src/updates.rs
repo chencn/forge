@@ -61,8 +61,7 @@ const FORGE_LATEST_URL: &str =
 /// 更新验签公钥（minisign 公钥文件文本的 base64）。验签只认这一把。
 #[cfg(windows)]
 const FORGE_PUBLIC_KEY: &str = "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IEE0MDhGMzE3NThBMjAwQTAKUldTZ0FLSllGL01JcFBJclhCWHVkODVXWVpRa05MSjY2bm1RZEhyelppUkVuaU5nVTh2TUVWdlkK";
-/// 更新公钥的 minisign key id（`A408F31758A200A0`）。
-#[cfg(windows)]
+/// 更新公钥的 minisign key id（`A408F31758A200A0`）。验签函数不分平台，这里也不能只在 Windows 定义。
 const FORGE_KEY_ID: [u8; 8] = [0xA0, 0x00, 0xA2, 0x58, 0x17, 0xF3, 0x08, 0xA4];
 /// GitHub 直连失败或超时后使用的镜像前缀。签名在本地校验，镜像只负责搬运字节。
 #[cfg(windows)]

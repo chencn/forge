@@ -16,6 +16,9 @@ winc-config = { path = "crates/winc-config" }
 winc-core = { path = "crates/winc-core" }
 winc-emoji = { path = "crates/winc-emoji" }
 winc-syntax = { path = "crates/winc-syntax" }
+winc-theme = { path = "crates/winc-theme" }
+winc-keymap = { path = "crates/winc-keymap" }
+winc-layout = { path = "crates/winc-layout" }
 winc-search = { path = "crates/winc-search" }
 winc-lsp = { path = "crates/winc-lsp" }
 winc-editor = { path = "crates/winc-editor" }

@@ -398,7 +398,13 @@ fn source_roots(
     test_source_directory: Option<String>,
 ) -> Vec<MavenSourceRoot> {
     let mut out = Vec::new();
-    push_root(&mut out, dir, source_directory.as_deref(), "src/main/java", "mainJava");
+    push_root(
+        &mut out,
+        dir,
+        source_directory.as_deref(),
+        "src/main/java",
+        "mainJava",
+    );
     push_root(&mut out, dir, None, "src/main/resources", "mainResources");
     push_root(
         &mut out,

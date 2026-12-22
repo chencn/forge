@@ -124,7 +124,7 @@ pub enum Request {
     OpenOutside(PathBuf),
     /// 新建一个窗口，把窗口 `.0` 交出的文档 `.1` 放进去；不能新建窗口时交还窗口 `.0`。
     MoveToNewWindow(WindowKey, Handoff),
-        /// 把窗口 `.0` 切到前台（它开着要打开的目录）；有激活令牌 `.1` 时凭它切换（Wayland）。
+    /// 把窗口 `.0` 切到前台（它开着要打开的目录）；有激活令牌 `.1` 时凭它切换（Wayland）。
     Focus(WindowKey, Option<String>),
     /// 在当前系统窗口里打开一个项目会话并切到它；已经开着时只切到它。
     OpenProject(PathBuf),
@@ -719,11 +719,10 @@ impl Winc {
         let recent = self
             .windows
             .iter()
-            .flat_map(|slot| std::iter::once((slot.key, &slot.app, slot.active_at)).chain(
-                slot.parked
-                    .iter()
-                    .map(|p| (p.key, &p.app, p.active_at)),
-            ))
+            .flat_map(|slot| {
+                std::iter::once((slot.key, &slot.app, slot.active_at))
+                    .chain(slot.parked.iter().map(|p| (p.key, &p.app, p.active_at)))
+            })
             .filter(|(_, app, _)| {
                 !app.is_settings_window() && (!visible_only || !app.window.hidden)
             })
@@ -840,11 +839,7 @@ impl Winc {
     /// 一个窗口的处理可能产生交给其他窗口的事件（例如释放一个 URI），重复到没有新事件为止，
     /// 次数不超过窗口数加 1。
     fn deliver_lsp(&mut self) {
-        let sessions: usize = self
-            .windows
-            .iter()
-            .map(|slot| 1 + slot.parked.len())
-            .sum();
+        let sessions: usize = self.windows.iter().map(|slot| 1 + slot.parked.len()).sum();
         for _ in 0..=sessions {
             let mut delivered = false;
             for slot in &mut self.windows {
@@ -964,11 +959,8 @@ impl Winc {
         }
         let sessions = || {
             self.windows.iter().flat_map(|slot| {
-                std::iter::once((slot.key, &slot.app)).chain(
-                    slot.parked
-                        .iter()
-                        .map(|p| (p.key, &p.app)),
-                )
+                std::iter::once((slot.key, &slot.app))
+                    .chain(slot.parked.iter().map(|p| (p.key, &p.app)))
             })
         };
         let roots: Vec<(WindowKey, PathBuf)> = sessions()
@@ -1051,7 +1043,8 @@ impl Winc {
                         self.new_window(event_loop, folder, None, true);
                     }
                     Request::OpenProject(folder) => {
-                        if let Some(key) = self.new_project_session(Some(event_loop), &folder, None) {
+                        if let Some(key) = self.new_project_session(Some(event_loop), &folder, None)
+                        {
                             self.activate(key);
                             if let Some(app) = self.by_key(key) {
                                 app.raise();
@@ -1094,7 +1087,7 @@ impl Winc {
                             app.adopt_documents(documents.take());
                         }
                     }
-                                        Request::Focus(key, token) => {
+                    Request::Focus(key, token) => {
                         // 先切到目标会话：它在后台时把同一个系统窗口交给它，再设置令牌、提到前台。
                         self.activate(key);
                         if let Some(app) = self.by_key(key) {
@@ -1125,7 +1118,9 @@ impl Winc {
                                 }
                             }
                             Some((i, false)) => {
-                                if let Some(pos) = self.windows[i].parked.iter().position(|p| p.key == key) {
+                                if let Some(pos) =
+                                    self.windows[i].parked.iter().position(|p| p.key == key)
+                                {
                                     let mut parked = self.windows[i].parked.remove(pos);
                                     parked.app.close_project_session();
                                 }
@@ -1293,7 +1288,9 @@ impl Winc {
         let chosen: Vec<Target> = targets.iter().cloned().chain(rights).collect();
         let key = match self.window_for(&chosen) {
             Ok(key) => key,
-            Err(Some(folder)) => self.new_project_session(Some(event_loop), &folder, token.take())?,
+            Err(Some(folder)) => {
+                self.new_project_session(Some(event_loop), &folder, token.take())?
+            }
             Err(None) => {
                 self.new_window(event_loop, None, token.take(), true);
                 self.active_key()?
@@ -1760,9 +1757,7 @@ impl ApplicationHandler<Envelope> for Winc {
                 for slot in &mut self.windows {
                     slot.app.user_event(event_loop, UserEvent::RemoteShells);
                     for parked in &mut slot.parked {
-                        parked
-                            .app
-                            .user_event(event_loop, UserEvent::RemoteShells);
+                        parked.app.user_event(event_loop, UserEvent::RemoteShells);
                     }
                 }
             }
@@ -1827,8 +1822,7 @@ impl ApplicationHandler<Envelope> for Winc {
     fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
         let wake = self.next_wake();
         let ask = self.windows.iter().any(|slot| {
-            slot.app.asks_before_quit()
-                || slot.parked.iter().any(|p| p.app.asks_before_quit())
+            slot.app.asks_before_quit() || slot.parked.iter().any(|p| p.app.asks_before_quit())
         });
         self.shared.ask_on_quit.store(ask, Ordering::Relaxed);
         event_loop.set_control_flow(wake.map_or(ControlFlow::Wait, ControlFlow::WaitUntil));

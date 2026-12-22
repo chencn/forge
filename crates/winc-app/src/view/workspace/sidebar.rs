@@ -14,8 +14,7 @@ use super::*;
 use crate::app::animation::stage;
 use crate::app::{DropZone, Focus, LabelCause, LabelView, NameInput, TreeMotion};
 use crate::layout::{
-    SidebarView, TreeTool, folding_tools, hscrollbar_thumb, tree_row_slot,
-    tree_tools,
+    SidebarView, TreeTool, folding_tools, hscrollbar_thumb, tree_row_slot, tree_tools,
 };
 use crate::theme::SCROLLBAR_HIT;
 
@@ -89,7 +88,13 @@ fn draw_project_header(app: &mut App, frame: &mut Frame<'_>) {
         frame.rect_clipped(title_rect, 4.0, p.hover, clip);
     }
     let baseline = ui_baseline(app, title_rect, title_size);
-    let tx = frame.text(title_font, (title_rect.x + 4.0, baseline), &title, p.text, clip);
+    let tx = frame.text(
+        title_font,
+        (title_rect.x + 4.0, baseline),
+        &title,
+        p.text,
+        clip,
+    );
     icons::forge::chevron_down(
         frame,
         (tx + 4.0 + 6.0, title_rect.y + title_rect.h / 2.0),
@@ -241,7 +246,13 @@ pub(super) fn draw_context_bar(app: &mut App, frame: &mut Frame<'_>, bar: &Conte
 ///
 /// 打开的是附属工作树时，徽章用主工作树的路径/颜色（同一个仓库的工作树颜色相同），右下角加一个工作树
 /// 记号。
-pub(in crate::view) fn draw_badge(app: &App, frame: &mut Frame<'_>, rect: Rect, project: &str, header: Rect) {
+pub(in crate::view) fn draw_badge(
+    app: &App,
+    frame: &mut Frame<'_>,
+    rect: Rect,
+    project: &str,
+    header: Rect,
+) {
     let main = app.git.main_worktree();
     let path = main
         .as_ref()

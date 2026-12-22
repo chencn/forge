@@ -762,9 +762,9 @@ impl App {
     }
 
     /// 「显示日志」的开关版：日志正显示着时再点一次收起它，否则照常打开/切到日志。
-///
-/// - 底部面板模式：面板已打开且其中有日志时收起面板；
-/// - 编辑区标签模式：当前标签正是日志时关闭它（回到之前的标签）。
+    ///
+    /// - 底部面板模式：面板已打开且其中有日志时收起面板；
+    /// - 编辑区标签模式：当前标签正是日志时关闭它（回到之前的标签）。
     pub(in crate::app) fn git_toggle_log(&mut self) {
         if self.git.panel.docked {
             if self.git.panel.open && !self.git.panel.docs.is_empty() {

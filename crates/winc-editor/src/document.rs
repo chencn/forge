@@ -1063,7 +1063,9 @@ impl Document {
         let whole_file = match command {
             Command::TrimTrailingWhitespace => true,
             &Command::UnescapeUnicode { whole } | &Command::EscapeUnicode { whole } => whole,
-            Command::SortLines { .. } => {
+            Command::SortLines { .. }
+            | Command::RemoveDuplicateLines
+            | Command::RemoveBlankLines => {
                 winc_core::transform::sorts_whole_file(&self.text, self.selection)
             }
             _ => false,

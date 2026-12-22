@@ -1,0 +1,21 @@
+[package]
+name = "winc-keymap"
+description = "快捷键动作表、按键解析、预设与自定义绑定、VS Code 与 JetBrains 键位导入。"
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+
+[dependencies]
+winc-config.workspace = true
+winc-i18n.workspace = true
+winc-preview.workspace = true
+winit.workspace = true
+
+[dev-dependencies]
+tempfile = "3"
+
+[lints]
+workspace = true

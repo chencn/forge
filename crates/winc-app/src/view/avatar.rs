@@ -35,10 +35,7 @@ pub(in crate::view) fn draw_avatar(
 ) {
     let (end, start) = gradient_colors(path);
     // 45° 从左上角量向右上：左下（t=0）是 end，右上（t=1）是 start。
-    let stops = [
-        ColorStop::new(end, 0.0),
-        ColorStop::new(start, 1.0),
-    ];
+    let stops = [ColorStop::new(end, 0.0), ColorStop::new(start, 1.0)];
     frame.fill_gradient(
         rect,
         (rect.w * 0.2).round(),

@@ -231,6 +231,7 @@ pub(super) const EDITOR: &[Field] = &[
     bool_field!("renderControlCharacters", render_control_characters),
     bool_field!("inlineDiagnostics", inline_diagnostics),
     bool_field!("hoverAbove", hover_above),
+    bool_field!("previewImagesOnHover", preview_images_on_hover),
     bool_field!("colorDecorators", color_decorators),
     bool_field!("bracketPairColorization", bracket_pair_colorization),
     string_field!("wordSeparators", word_separators),
@@ -323,6 +324,7 @@ pub(super) const EDITOR: &[Field] = &[
     bool_field!("statusBar", status_bar),
     bool_field!("fullTabNames", full_tab_names),
     bool_field!("closeTabOnDoubleClick", close_tab_on_double_click),
+    bool_field!("renameOnTabClick", rename_on_tab_click),
     bool_field!("newFileOnDoubleClick", new_file_on_double_click),
     bool_field!("restoreWindow", restore_window),
 ];

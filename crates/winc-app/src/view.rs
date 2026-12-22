@@ -184,18 +184,9 @@ fn draw_project_gradient(app: &App, frame: &mut Frame<'_>, bases: &[(Rect, Color
         ColorStop::new(peak, left_at),
         ColorStop::new(right, end_at.max(left_at)),
     ];
-    frame.fill_gradient(
-        area,
-        0.0,
-        GradientShape::Linear(90.0),
-        &horizontal,
-        area,
-    );
+    frame.fill_gradient(area, 0.0, GradientShape::Linear(90.0), &horizontal, area);
     // 上层：纵向透明 -> 窗口底色，300px 处完全盖回底色。
-    let vertical = [
-        ColorStop::new(bg.alpha(0.0), 0.0),
-        ColorStop::new(bg, 1.0),
-    ];
+    let vertical = [ColorStop::new(bg.alpha(0.0), 0.0), ColorStop::new(bg, 1.0)];
     frame.fill_gradient(area, 0.0, GradientShape::Linear(180.0), &vertical, area);
     // 再画回基础卡片，避免晕染盖到白卡片上（基础底色可能因渲染器缓存而不再重绘）。
     for &(rect, color) in bases {
@@ -210,7 +201,10 @@ fn draw_project_gradient(app: &App, frame: &mut Frame<'_>, bases: &[(Rect, Color
 /// 黄（Rust / Swift / Zig）、绿（Spring / Julia）、蓝（Gradle /
 /// Python / Lua）、青（Go / Wails / Dart / Deno）、紫（.NET / Clojure / PHP）、
 /// 灰（Java / Haskell）、次灰（C++）、弱灰（命令行），Maven 单独用品牌蓝。
-pub(crate) fn run_icon_color(app: &App, kind: crate::app::terminal::run::RunIconKind) -> cpui_render::Color {
+pub(crate) fn run_icon_color(
+    app: &App,
+    kind: crate::app::terminal::run::RunIconKind,
+) -> cpui_render::Color {
     use crate::app::terminal::run::RunIconKind;
     use cpui_render::Color;
     let p = &app.palette;
@@ -223,7 +217,9 @@ pub(crate) fn run_icon_color(app: &App, kind: crate::app::terminal::run::RunIcon
             Color::hex(if p.dark { 0xD59637 } else { 0xA56906 })
         }
         // --success
-        RunIconKind::Spring | RunIconKind::Julia => Color::hex(if p.dark { 0x6DB083 } else { 0x338555 }),
+        RunIconKind::Spring | RunIconKind::Julia => {
+            Color::hex(if p.dark { 0x6DB083 } else { 0x338555 })
+        }
         // --link
         RunIconKind::Gradle | RunIconKind::Python | RunIconKind::Lua => {
             Color::hex(if p.dark { 0x71A1FE } else { 0x2F5EB9 })
@@ -328,7 +324,11 @@ fn frame_bg_at(app: &App, x: f32, y: f32) -> Color {
             peak
         }
     } else {
-        blend_color(bg, peak, ((x - gx) / PROJECT_GRADIENT_REACH_X).clamp(0.0, 1.0))
+        blend_color(
+            bg,
+            peak,
+            ((x - gx) / PROJECT_GRADIENT_REACH_X).clamp(0.0, 1.0),
+        )
     };
     let fade = (1.0 - (y.max(0.0) / PROJECT_GRADIENT_REACH_Y)).clamp(0.0, 1.0);
     blend_color(horizontal, bg, fade)
@@ -665,7 +665,12 @@ fn round_island(app: &App, frame: &mut Frame<'_>, rect: Rect) {
     let corners = [
         (radii[0], RectCorner::TopLeft, rect.x, rect.y),
         (radii[1], RectCorner::TopRight, rect.right(), rect.y),
-        (radii[2], RectCorner::BottomRight, rect.right(), rect.bottom()),
+        (
+            radii[2],
+            RectCorner::BottomRight,
+            rect.right(),
+            rect.bottom(),
+        ),
         (radii[3], RectCorner::BottomLeft, rect.x, rect.bottom()),
     ];
     for (radius, corner, x, y) in corners {
@@ -762,7 +767,13 @@ fn draw_tab_drag(app: &App, frame: &mut Frame<'_>) {
         draw_drag_card(app, frame, name)
     };
     if doc.run_pane {
-        icons::forge::play_outline(frame, (icon_x + 6.0, cy), 13.0, forge_tertiary(&app.palette), card);
+        icons::forge::play_outline(
+            frame,
+            (icon_x + 6.0, cy),
+            13.0,
+            forge_tertiary(&app.palette),
+            card,
+        );
     } else if doc.terminal {
         icons::terminal(frame, (icon_x + 6.0, cy), app.palette.text_muted, card);
     } else {

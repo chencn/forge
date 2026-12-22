@@ -111,9 +111,7 @@ impl App {
             .cloned()
             .collect();
         if recent.is_empty() {
-            rows.push(PopupRow::ProjectNote(
-                t!("project-picker-none").to_string(),
-            ));
+            rows.push(PopupRow::ProjectNote(t!("project-picker-none").to_string()));
         } else {
             for path in recent {
                 let name = self.recent_title(&path);

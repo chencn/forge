@@ -94,7 +94,15 @@ pub(crate) fn draw_branch(
         clip,
     );
     let (name, counts, rest) = parts(text);
-    let mut x = ui_text_small(frame, app, x + BRANCH_ICON, row, name, fade(p.text_muted), clip);
+    let mut x = ui_text_small(
+        frame,
+        app,
+        x + BRANCH_ICON,
+        row,
+        name,
+        fade(p.text_muted),
+        clip,
+    );
     if !counts.is_empty() {
         x += frame.measure(Font::ui(app.fonts.ui_small), " ");
     }

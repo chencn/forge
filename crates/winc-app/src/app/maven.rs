@@ -11,8 +11,8 @@ use std::path::{Path, PathBuf};
 
 use winc_config::RunConfig;
 
-use crate::app::terminal::run::RunEntry;
 use crate::app::terminal::TermTab;
+use crate::app::terminal::run::RunEntry;
 use cpui_render::Rect;
 
 use crate::app::input::context_menu::MenuTarget;
@@ -151,8 +151,7 @@ impl MavenState {
         }
         ids
     }
-
-    }
+}
 
 /// 在模块树里按相对工作区路径找模块。
 pub fn find_module<'a>(modules: &'a [MavenModule], path: &str) -> Option<&'a MavenModule> {
@@ -237,9 +236,7 @@ impl App {
         let l = &self.layout;
         let base = l.editor.w + l.maven.w + gap;
         let least = MAVEN_MIN_WIDTH;
-        let most = (l.window.w - 560.0)
-            .min(base - gap - 280.0)
-            .max(least);
+        let most = (l.window.w - 560.0).min(base - gap - 280.0).max(least);
         (least, most)
     }
 
@@ -374,7 +371,10 @@ impl App {
                 if self.maven_running() {
                     self.stop_maven_runs();
                 } else {
-                    self.run_maven_phase(self.maven.selected_phase.clone(), self.maven.selected_module.clone());
+                    self.run_maven_phase(
+                        self.maven.selected_phase.clone(),
+                        self.maven.selected_module.clone(),
+                    );
                 }
             }
             MavenTarget::GoalToggle => {
@@ -543,7 +543,12 @@ impl App {
         if !self.maven.profiles.is_empty() {
             args.push(format!(
                 "-P{}",
-                self.maven.profiles.iter().cloned().collect::<Vec<_>>().join(",")
+                self.maven
+                    .profiles
+                    .iter()
+                    .cloned()
+                    .collect::<Vec<_>>()
+                    .join(",")
             ));
         }
         if self.maven.skip_tests {
@@ -650,7 +655,13 @@ impl App {
     }
 
     /// Maven 输入框的按键：回车提交、Esc 收起，其余交给通用输入框按键。
-    pub(in crate::app) fn on_key_maven_field(&mut self, event: &winit::event::KeyEvent, profile: bool, base: &str, cmd: bool) {
+    pub(in crate::app) fn on_key_maven_field(
+        &mut self,
+        event: &winit::event::KeyEvent,
+        profile: bool,
+        base: &str,
+        cmd: bool,
+    ) {
         use winit::keyboard::{Key, NamedKey};
         if matches!(event.logical_key, Key::Named(NamedKey::Enter)) {
             if profile {
