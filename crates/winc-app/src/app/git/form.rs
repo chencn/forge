@@ -1171,7 +1171,8 @@ impl App {
                 Some(target) => git.outgoing(&root, target, &head, PUSH_PREVIEW),
                 None => git.incoming(&root, remote, branch, PUSH_PREVIEW),
             });
-            let (subjects, total) = read.and_then(Result::ok).unwrap_or_default();
+            let preview = read.and_then(Result::ok).unwrap_or_default();
+            let (subjects, total) = (preview.subjects, preview.total);
             let read = Some((wanted.clone(), subjects, total));
             *slot.lock().unwrap_or_else(PoisonError::into_inner) = read;
         });

@@ -17,7 +17,7 @@ use ropey::Rope;
 use cpui_render::Rect;
 use winc_core::Lines;
 use winc_editor::DocumentId;
-use winc_editor::diff_view::{BlameSource, LEFT, RIGHT};
+use winc_editor::diff_view::{BlameSource, BlameVersion, LEFT, RIGHT};
 use winc_editor::format::Cancel;
 use winc_editor::git::{Blame, BlameCommit};
 use winc_i18n::t;
@@ -449,17 +449,25 @@ impl App {
             return;
         }
         self.git.blame.due.remove(&key);
+        // 按 Unicode 转义读入的文档，追溯时要还原各行原来的写法。
+        let origin = if matches!(
+            source.version,
+            BlameVersion::Worktree(winc_editor::Encoding::UnicodeEscapes { .. })
+        ) && let BlameKey::Doc(id) = key
+        {
+            self.editor
+                .document(id)
+                .and_then(winc_editor::Document::escape_origin)
+        } else {
+            None
+        };
         self.git.blame.computing.insert(key, revision);
         let sender = self.git.blame.results.0.clone();
         self.spawn_git(UserEvent::GitBlame, move |tool| {
             let cancel = Cancel::default();
-            let (root, path) = (source.root.clone(), source.path.clone());
-            let (root, path) = (&root, &path);
-            let result = match (tool, &source.rev) {
-                (Ok(git), Some(rev)) => git.blame_revision(root, path, rev, &cancel),
-                (Ok(git), None) => git.blame(root, path, rope.to_string().into_bytes(), &cancel),
-                (Err(e), _) => Err(unusable(&e)),
-            };
+            let result = tool
+                .map_err(|e| unusable(&e))
+                .and_then(|git| source.blame(&git, &rope, origin.as_deref(), &cancel));
             let _ = sender.send(Computed {
                 key,
                 revision,
@@ -490,18 +498,11 @@ impl App {
             BlameKey::Doc(id) => {
                 // 审阅的结果一栏按合并提交追溯，不按工作区里的文件。
                 if let Some(source) = self.review_panes(id).and_then(|p| p.review.as_ref()) {
-                    return Some(BlameSource {
-                        root: source.root.clone(),
-                        path: source.path.clone(),
-                        rev: Some(source.rev.clone()),
-                    });
+                    return Some(BlameSource::commit(&source.root, &source.path, &source.rev));
                 }
                 let (root, path) = self.blame_path(id)?;
-                Some(BlameSource {
-                    root,
-                    path,
-                    rev: None,
-                })
+                let encoding = self.editor.document(id)?.encoding;
+                Some(BlameSource::worktree(&root, &path, encoding))
             }
             BlameKey::Side(..) | BlameKey::Section(..) => Some(self.blame_side(key)?.2.clone()),
         }

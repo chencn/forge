@@ -332,7 +332,8 @@ impl App {
                 true => keep_changes(git, root, t!("git-op-pull"), |git| git.pull(root, rebase))?.1,
                 false => Then::Nothing,
             };
-            let summary = git.push_to(root, (&source.rev(), &remote, &target), tags, track)?;
+            let summary =
+                git.push_to(root, (&source.rev(), &remote, &target), tags, track, None)?;
             Ok((summary, then))
         });
     }

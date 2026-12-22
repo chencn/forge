@@ -3,6 +3,42 @@
 use super::*;
 
 #[test]
+fn head_filter_follows_checkout_and_handles_unborn_head() {
+    let Some(git) = real_git() else { return };
+    let root = crate::test_util::scratch("git-log-head");
+    init_repo(&root);
+    set_identity(&root, "t", "t@t");
+    let query = LogQuery {
+        branches: vec!["HEAD".into()],
+        ..LogQuery::default()
+    };
+    let read = || git.log_stream(&root, &query).unwrap().next(3).unwrap();
+    assert!(read().is_empty());
+    for subject in ["base", "tip"] {
+        assert!(
+            fixture_command(&root)
+                .args(["commit", "-q", "--allow-empty", "-m", subject])
+                .status()
+                .unwrap()
+                .success()
+        );
+    }
+    let commits = read();
+    assert_eq!(commits.len(), 2);
+    assert!(
+        fixture_command(&root)
+            .args(["checkout", "-q", "--detach", "HEAD^"])
+            .status()
+            .unwrap()
+            .success()
+    );
+    let detached = read();
+    assert_eq!(detached.len(), 1);
+    assert_eq!(detached[0].oid, commits[1].oid);
+    remove_repo(&root).unwrap();
+}
+
+#[test]
 fn log_subject_cannot_forge_a_record() {
     let (a, p) = ("a".repeat(40), "1".repeat(40));
     // 提交说明中含有 `0x1e`，之后是一条提交号为选项的伪造记录。
@@ -38,11 +74,8 @@ fn blame_tracks_paths_when_the_same_commit_appears_under_two_names() {
     );
 }
 
-#[cfg(unix)]
 #[test]
 fn partial_commits_keep_other_staged_files_and_the_execute_bit() {
-    use std::os::unix::fs::PermissionsExt;
-
     let Some(git) = real_git() else {
         return;
     };
@@ -62,8 +95,16 @@ fn partial_commits_keep_other_staged_files_and_the_execute_bit() {
     set_identity(&root, "t", "t@t");
     let script = root.join("run.sh");
     std::fs::write(&script, "1\n2\n").unwrap();
-    std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
-    sh(&["add", "run.sh"]);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+        sh(&["add", "run.sh"]);
+    }
+    #[cfg(windows)]
+    {
+        sh(&["add", "--chmod=+x", "run.sh"]);
+    }
     sh(&["commit", "-q", "-m", "first"]);
 
     // `staged.txt` 已暂存；再把 `run.sh` 的一部分登记到暂存区，其他文件的暂存状态不变。
@@ -202,4 +243,51 @@ fn batch_output_splits_into_contents() {
         ])
     );
     assert!(parse_batch(b"aaaa blob 9\nshort\n", 1).is_err());
+}
+
+#[test]
+fn merged_logs_keep_repository_identity_and_each_repository_topology() {
+    let Some(git) = real_git() else { return };
+    let base = crate::test_util::scratch("git-log-repositories");
+    let roots = [base.join("a"), base.join("b")];
+    let write_commit = |root: &Path, time: i64, subject: &str| {
+        assert!(
+            fixture_command(root)
+                .env("GIT_AUTHOR_DATE", "1000000000 +0000")
+                .env("GIT_COMMITTER_DATE", format!("{time} +0000"))
+                .args(["commit", "-q", "--allow-empty", "-m", subject])
+                .status()
+                .unwrap()
+                .success()
+        );
+    };
+    // 两个仓库含有同一对象号，仍须分别显示，随后提交的作者时间相同。
+    for root in &roots {
+        std::fs::create_dir_all(root).unwrap();
+        init_repo(root);
+        set_identity(root, "t", "t@t");
+        write_commit(root, 1100000000, "shared");
+    }
+    write_commit(&roots[0], 1300000000, "a newer");
+    write_commit(&roots[1], 1200000000, "b newer");
+    let query = LogQuery::default();
+    let mut stream =
+        super::log::RepositoryLog::open(&git, &roots[0], &roots, &query, &Cancel::default())
+            .unwrap();
+    let mut commits = stream.next(1).unwrap();
+    assert_eq!(commits[0].subject, "a newer");
+    commits.extend(stream.next(8).unwrap());
+    assert_eq!(commits.len(), 4);
+    assert_eq!(commits[1].subject, "b newer");
+    assert_eq!(commits[2].oid, commits[3].oid);
+    assert_ne!(commits[2].repository, commits[3].repository);
+    let mut view = super::log::LogView::new();
+    view.repositories = roots.to_vec();
+    let request = view.begin().unwrap();
+    view.finish(request.generation, Ok(commits));
+    assert_ne!(view.graph[0].line, view.graph[1].line);
+    assert_eq!(view.graph[0].line, view.graph[2].line);
+    assert_eq!(view.graph[1].line, view.graph[3].line);
+    assert!(stream.next(8).unwrap().is_empty());
+    remove_repo(&base).unwrap();
 }

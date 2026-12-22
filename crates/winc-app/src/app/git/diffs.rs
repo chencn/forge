@@ -199,21 +199,16 @@ pub(super) fn prepare(
     // 右侧是工作区且文件存在时才可编辑。路径换成文档路径的写法，以便与已打开的标签匹配。
     let worktree = kind != DiffKind::Staged;
     let editable = (worktree && new.is_some()).then(|| links.document_path(path));
-    let blame = |rev: Option<&str>| BlameSource {
-        root: root.to_path_buf(),
-        path: path.to_path_buf(),
-        rev: rev.map(str::to_owned),
-    };
     // 暂存区中的内容没有对应的提交，这一侧不提供逐行追溯。
     let mut left = DiffSide::new(old_title, old.as_deref().unwrap_or(""), None, language)
         .with_missing(old.is_none());
     if kind != DiffKind::Unstaged {
-        left = left.with_blame(blame(Some(oid.unwrap_or("HEAD"))));
+        left = left.with_blame(BlameSource::commit(root, path, oid.unwrap_or("HEAD")));
     }
     let mut right = DiffSide::new(title, new.as_deref().unwrap_or(""), editable, language)
         .with_missing(new.is_none());
-    if worktree {
-        right = right.with_blame(blame(None));
+    if worktree && let Some(encoding) = encoding {
+        right = right.with_blame(BlameSource::worktree(root, path, encoding));
     }
     let mut view = DiffView::new_with(left, right, indent_heuristic);
     view.source = revision.filter(|_| worktree);

@@ -61,14 +61,19 @@ impl App {
             .filter_map(|&row| view.commits.get(row))
             .map(|c| (c.oid.clone(), c.parents.first().cloned()))
             .collect();
+        let keys: Vec<CommitKey> = rows
+            .iter()
+            .filter_map(|&row| view.commits.get(row))
+            .map(|c| c.key())
+            .collect();
         view.compare = Some(Compare::merging(
             commits.iter().map(|(oid, _)| oid.clone()).collect(),
         ));
         view.details_scroll = 0.0;
         let mut missing = Vec::new();
         let mut read = Vec::new();
-        for (oid, parent) in commits {
-            match view.cached(&oid).filter(|d| d.files.is_some()) {
+        for ((oid, parent), key) in commits.into_iter().zip(keys) {
+            match view.cached(&key).filter(|d| d.files.is_some()) {
                 Some(details) => read.push(details.clone()),
                 None => missing.push((oid, parent)),
             }

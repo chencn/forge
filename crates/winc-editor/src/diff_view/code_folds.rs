@@ -8,7 +8,7 @@ use std::sync::Arc;
 
 use super::{DiffSide, DiffView, LEFT, RIGHT, SideRow};
 use crate::FoldCommand;
-use crate::document::rope_starts_quoted;
+use crate::document::starts_quoted;
 use crate::editing::scopes::{self, FoldRange};
 
 /// 收起的一个代码块。
@@ -46,7 +46,7 @@ impl DiffSide {
             .prepare_exact_range(&self.text, 0..last + 1);
         let language = self.highlighter.language();
         let (text, highlighter) = (&self.text, &mut self.highlighter);
-        let mut quoted = |line| rope_starts_quoted(highlighter, text, line);
+        let mut quoted = |line| starts_quoted(highlighter, text, line);
         let ranges: Arc<[FoldRange]> =
             scopes::fold_ranges(text, language, tab_width, &mut quoted).into();
         self.fold_cache = Some((key.0, key.1, Arc::clone(&ranges)));
@@ -62,7 +62,7 @@ impl DiffSide {
         let count = self.text.len_lines();
         let language = self.highlighter.language();
         let (text, highlighter) = (&self.text, &mut self.highlighter);
-        let mut quoted = |line| rope_starts_quoted(highlighter, text, line);
+        let mut quoted = |line| starts_quoted(highlighter, text, line);
         let lines = lines.into_iter().take_while(|&line| line < count);
         scopes::block_starts(text, language, lines, tab_width, &mut quoted)
     }

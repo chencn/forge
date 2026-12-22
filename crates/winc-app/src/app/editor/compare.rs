@@ -512,16 +512,12 @@ fn build_revision_diff(
     language: &'static winc_syntax::Language,
     indent_heuristic: bool,
 ) -> DiffView {
-    let blame = |rev: Option<&str>| BlameSource {
-        root: root.to_path_buf(),
-        path: path.to_path_buf(),
-        rev: rev.map(str::to_owned),
-    };
-    let old_side =
-        DiffSide::new(label.to_owned(), old_text, None, language).with_blame(blame(Some(rev)));
+    let old_side = DiffSide::new(label.to_owned(), old_text, None, language)
+        .with_blame(BlameSource::commit(root, path, rev));
     let right_path = revision.map(|_| path.to_path_buf());
+    // 此处没有工作区一侧的编码，按 UTF-8 追溯，与此前直接传文本字节相同。
     let new_side = DiffSide::new(right_title.to_owned(), new_text, right_path, language)
-        .with_blame(blame(None));
+        .with_blame(BlameSource::worktree(root, path, Encoding::Utf8));
     let mut view = DiffView::new_with(old_side, new_side, indent_heuristic);
     view.source = revision;
     if revision.is_none() {

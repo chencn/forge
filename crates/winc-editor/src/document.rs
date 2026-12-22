@@ -1367,8 +1367,3 @@ pub(crate) fn starts_quoted(highlighter: &mut Highlighter, text: &impl Lines, li
     }
     highlighter.known_quoted(line).unwrap_or(false)
 }
-
-/// 同 [`starts_quoted`]，文本为整体载入内存的 `rope`。（diff_view 同步前保留）
-pub(crate) fn rope_starts_quoted(highlighter: &mut Highlighter, rope: &Rope, line: usize) -> bool {
-    starts_quoted(highlighter, rope, line)
-}

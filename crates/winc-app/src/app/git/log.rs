@@ -54,7 +54,7 @@ use cpui_render::Rect;
 use winc_editor::diff_view::{BlameSource, DiffSide, DiffView};
 use winc_editor::encoding::decode_unknown;
 use winc_editor::format::Cancel;
-use winc_editor::git::log::{Arrival, Compare, Details, Part, Recount, Span};
+use winc_editor::git::log::{Arrival, CommitKey, Compare, Details, Part, Recount, Span};
 use winc_editor::git::{BranchScope, Commit, CommitFile, Git, LogQuery, LogStream, Ref};
 use winc_editor::{DocumentId, LARGE_FILE, looks_binary};
 use winc_i18n::t;
@@ -1134,7 +1134,11 @@ impl App {
             .as_ref()
             .is_none_or(|d| d.oid != oid || d.files.is_none())
         {
-            match view.cached(&oid) {
+            let key = CommitKey {
+                repository: None,
+                oid: oid.clone(),
+            };
+            match view.cached(&key) {
                 Some(cached) => view.details = Some(cached.clone()),
                 None => {
                     if let Some(old) = view.details.take().filter(|d| d.files.is_some()) {
@@ -1175,7 +1179,7 @@ impl App {
             .into_iter()
             .flatten()
             .filter_map(|i| view.commits.get(i))
-            .filter(|c| view.cached(&c.oid).is_none() && !self.git.log.fetching.contains(&c.oid))
+            .filter(|c| view.cached(&c.key()).is_none() && !self.git.log.fetching.contains(&c.oid))
             .map(|c| (c.oid.clone(), c.parents.first().cloned()))
             .collect();
         for (oid, parent) in wanted {

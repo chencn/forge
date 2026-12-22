@@ -104,3 +104,28 @@ mod measure {
         }
     }
 }
+
+#[test]
+fn continuous_inline_changes_keep_full_lines_between_partial_endpoints() {
+    let marks = |old: &str, new: &str| {
+        let old = Rope::from_str(old);
+        let new = Rope::from_str(new);
+        inline_marks(
+            &old,
+            &new,
+            &LineHunk {
+                old: 0..line_total(&old),
+                new: 0..line_total(&new),
+            },
+        )
+        .unwrap()
+    };
+    let old = "prefix deleted\nwhole line\nanother line\ndeleted suffix\n";
+    let new = "prefix suffix\n";
+    let removed = marks(old, new);
+    assert_eq!(removed.continuous[LEFT], [false, true, true, false]);
+    let added = marks(new, old);
+    assert_eq!(added.continuous[RIGHT], [false, true, true, false]);
+    let replaced = marks("old\ntext\n", "new\ncode\n");
+    assert!(replaced.continuous.iter().flatten().all(|keep| !keep));
+}

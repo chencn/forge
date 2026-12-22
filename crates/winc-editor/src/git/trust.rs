@@ -3,6 +3,8 @@
 //! 信任按 [`Risks::fingerprint`] 判断：配置或 hooks 变化以后指纹随之改变，需要用户重新确认。
 
 use super::*;
+use std::time::Instant;
+use winc_backend::fs;
 
 /// 会让 `git` 运行命令的设置项，写成小写，`*` 代表任意一段名字。
 ///
@@ -52,6 +54,12 @@ fn risky_key(key: &str) -> bool {
         })
 }
 
+/// 按 Git 输出的顺序读取以 NUL 分隔的范围和配置项。
+fn scoped_entries(stdout: &[u8]) -> impl Iterator<Item = (&[u8], &[u8])> {
+    let mut fields = stdout.split(|&b| b == 0);
+    std::iter::from_fn(move || Some((fields.next()?, fields.next()?)))
+}
+
 /// 从 `git config --list --show-scope -z` 的输出和 git 实际使用的 hooks 目录里找出 [`Risks`]。
 ///
 /// 只看仓库自己的配置（`local`、`worktree` 范围，含 `include` 进来的文件），系统和用户范围的
@@ -69,8 +77,7 @@ pub(super) fn parse_risks(
     // 指纹依次写入每项设置（`键\n值`）和每个 hook（名字、内容），各段之后跟一个 0 字节。
     // 记录顺序和分隔符不能改：指纹记在状态文件里，变了就要用户重新确认所有信任过的仓库。
     let mut fingerprint = Fnv::new();
-    let mut entries = stdout.split(|&b| b == 0);
-    while let (Some(scope), Some(entry)) = (entries.next(), entries.next()) {
+    for (scope, entry) in scoped_entries(stdout) {
         if scope != b"local" && scope != b"worktree" {
             continue;
         }
@@ -159,27 +166,23 @@ pub(super) fn hooks_dir(
     default: Option<&Path>,
     home: Option<&Path>,
 ) -> Option<(PathBuf, String)> {
-    let mut configured = None;
-    let mut entries = stdout.split(|&b| b == 0);
-    while let (Some(scope), Some(entry)) = (entries.next(), entries.next()) {
-        let entry = String::from_utf8_lossy(entry);
-        if let Some(value) = entry.strip_prefix("core.hookspath\n") {
-            configured = Some((scope, value.to_owned()));
-        }
-    }
+    let configured = scoped_entries(stdout)
+        .filter_map(|(scope, entry)| Some((scope, entry.strip_prefix(b"core.hookspath\n")?)))
+        .last();
     let Some((scope, value)) = configured.filter(|(_, value)| !value.is_empty()) else {
         return default.map(|dir| (dir.to_path_buf(), "hooks".to_owned()));
     };
+    let value = String::from_utf8_lossy(value);
     let home = value
         .strip_prefix("~/")
         .and_then(|rest| Some(home?.join(rest)));
     let own = scope != b"local" && scope != b"worktree";
-    let absolute = value.starts_with('/') || Path::new(&value).is_absolute();
+    let absolute = value.starts_with('/') || Path::new(value.as_ref()).is_absolute();
     let dir = match home {
         Some(_) if own => return None,
         Some(dir) => dir,
         None if absolute && own => return None,
-        None => winc_backend::resolve(root, &value).unwrap_or_else(|| root.join(&value)),
+        None => winc_backend::resolve(root, &value).unwrap_or_else(|| root.join(value.as_ref())),
     };
     let label = value.trim_end_matches('/').to_owned();
     Some((dir, label))
@@ -252,9 +255,43 @@ impl Risks {
     }
 }
 
+/// 只有缺少 `commondir` 时才能确定工作树目录就是共用目录。
+pub(super) fn common_dir(dir: &Path) -> Option<PathBuf> {
+    match fs::read_to_string(dir.join("commondir")) {
+        Ok(common) => Some(dir.join(common.trim())),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Some(dir.to_owned()),
+        Err(_) => None,
+    }
+}
+
+type ConfigFiles = [Option<Vec<u8>>; 4];
+
+#[derive(Debug)]
+struct ConfigSnapshot {
+    read: Instant,
+    files: ConfigFiles,
+    stdout: Arc<Vec<u8>>,
+}
+
+/// 缺失和空文件分开记录。读取失败或文件过大时只使用本次命令的结果。
+fn config_file(path: PathBuf) -> Option<Option<Vec<u8>>> {
+    match fs::read_range(path, 0, fs::MAX_READ) {
+        Ok((data, true)) => Some(Some(data)),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Some(None),
+        _ => None,
+    }
+}
+
+/// 远端仓库配置与 hooks 检查结果的缓存有效期：避免每次 `git status` 都额外产生多轮 SSH 往返。
+const REMOTE_INSPECTION_TTL: Duration = Duration::from_secs(30);
+
 /// 各仓库的配置检查结果和信任状态，[`Git`] 的各个副本共用。
 #[derive(Debug, Default)]
 pub(super) struct Trust {
+    configs: HashMap<PathBuf, ConfigSnapshot>,
+    /// 远端仓库最近一次完整检查结果（时间、风险摘要、用户邮箱），由 [`Git::invalidate_inspection`]
+    /// 或超时失效。
+    remote_inspections: HashMap<PathBuf, (Instant, Arc<Risks>, String)>,
     /// 最近一次检查出的 [`Risks`]，按仓库根目录。
     risks: HashMap<PathBuf, Arc<Risks>>,
     /// 用户信任的仓库和当时记下的 [`Risks::fingerprint`]。
@@ -275,11 +312,48 @@ impl Git {
     ///
     /// `git config` 运行失败时返回原因。
     pub fn inspect(&self, root: &Path) -> Result<Arc<Risks>, String> {
-        // 配置和 hooks 目录的位置互不依赖：远端的仓库上同时读取。
-        let common = || git_common_dir(root);
-        let run = || self.scoped_config(root);
-        let (common, stdout) = crate::background::both(winc_backend::is_remote(root), common, run);
-        let stdout = stdout?;
+        self.inspect_with(root, &Cancel::default())
+            .map(|(risks, _)| risks)
+    }
+
+    /// 使仓库 `root` 缓存的配置与风险检查失效（例如 `.git/config` 变更或手动完整刷新时）。
+    pub fn invalidate_inspection(&self, root: &Path) {
+        let mut trust = self.lock();
+        trust.configs.remove(root);
+        trust.remote_inspections.remove(root);
+    }
+
+    /// 状态查询复用同一次配置读取中的用户邮箱，后面的范围覆盖前面的范围。
+    pub(super) fn inspect_with(
+        &self,
+        root: &Path,
+        cancel: &Cancel,
+    ) -> Result<(Arc<Risks>, String), String> {
+        let remote = winc_backend::is_remote(root);
+        if remote {
+            let mut trust = self.lock();
+            if let Some((read, risks, email)) = trust.remote_inspections.get(root)
+                && read.elapsed() < REMOTE_INSPECTION_TTL
+            {
+                return Ok((risks.clone(), email.clone()));
+            }
+            trust.remote_inspections.remove(root);
+        }
+        let (common, stdout) = if remote {
+            let (common, result) = crate::background::both(
+                true,
+                || git_common_dir(root),
+                || self.scoped_config(root, cancel),
+            );
+            (common, Arc::new(result?))
+        } else {
+            let dir = git_dir(root);
+            let common = dir.as_deref().and_then(common_dir);
+            let files = common
+                .as_deref()
+                .and_then(|common| self.config_files(root, common, dir.as_deref()?));
+            (common.or(dir), self.cached_config(root, cancel, files)?)
+        };
         let hooks = common.map(|d| d.join("hooks"));
         let home = crate::wsl::home_dir(root);
         let risks = Arc::new(parse_risks(
@@ -288,22 +362,109 @@ impl Git {
             hooks.as_deref(),
             home.as_deref(),
         ));
-        self.lock().risks.insert(root.to_path_buf(), risks.clone());
-        Ok(risks)
+        let email = scoped_entries(&stdout)
+            .filter_map(|(_, entry)| entry.strip_prefix(b"user.email\n"))
+            .last()
+            .unwrap_or_default();
+        let email = String::from_utf8_lossy(email).trim().to_lowercase();
+        {
+            let mut trust = self.lock();
+            trust.risks.insert(root.to_path_buf(), risks.clone());
+            if remote && !cancel.is_cancelled() {
+                trust.remote_inspections.insert(
+                    root.to_path_buf(),
+                    (Instant::now(), risks.clone(), email.clone()),
+                );
+            }
+        }
+        Ok((risks, email))
+    }
+
+    fn config_files(&self, root: &Path, common: &Path, dir: &Path) -> Option<ConfigFiles> {
+        let command = self.at(root);
+        let env = |name: &str| {
+            command.get_envs().find_map(|(k, v)| {
+                (k == name)
+                    .then_some(v?)
+                    .filter(|s| !s.is_empty())
+                    .map(PathBuf::from)
+            })
+        };
+        let (home, xdg) = if crate::wsl::locate_here(root).is_some() {
+            (crate::wsl::home_dir(root)?, None)
+        } else {
+            (
+                env("HOME").or_else(|| crate::wsl::home_dir(root))?,
+                env("XDG_CONFIG_HOME"),
+            )
+        };
+        let xdg = xdg.unwrap_or_else(|| home.join(".config"));
+        Some([
+            config_file(common.join("config"))?,
+            config_file(dir.join("config.worktree"))?,
+            config_file(home.join(".gitconfig"))?,
+            config_file(root.join(xdg).join("git/config"))?,
+        ])
+    }
+
+    fn cached_config(
+        &self,
+        root: &Path,
+        cancel: &Cancel,
+        files: Option<ConfigFiles>,
+    ) -> Result<Arc<Vec<u8>>, String> {
+        if cancel.is_cancelled() {
+            return Err(describe(&RunError::Cancelled));
+        }
+        let Some(files) = files else {
+            self.lock().configs.remove(root);
+            return self.scoped_config(root, cancel).map(Arc::new);
+        };
+        {
+            let mut trust = self.lock();
+            if let Some(saved) = trust.configs.get(root)
+                && saved.read.elapsed() < Duration::from_secs(60)
+                && saved.files == files
+            {
+                return Ok(saved.stdout.clone());
+            }
+            trust.configs.remove(root);
+        }
+        let read = Instant::now();
+        let stdout = Arc::new(self.scoped_config(root, cancel)?);
+        if !cancel.is_cancelled()
+            && !scoped_entries(&stdout).any(|(_, entry)| {
+                entry.starts_with(b"include.") || entry.starts_with(b"includeif.")
+            })
+        {
+            let mut trust = self.lock();
+            // 分范围读取时会忽略部分命令的错误，不能复用结果。
+            if !trust.unscoped.contains(root) {
+                trust.configs.insert(
+                    root.to_owned(),
+                    ConfigSnapshot {
+                        read,
+                        files,
+                        stdout: stdout.clone(),
+                    },
+                );
+            }
+        }
+        Ok(stdout)
     }
 
     /// 仓库 `root` 各范围的配置，格式同 `git config --list --show-scope -z`。
     ///
     /// `--show-scope` 是 2.26 加入的：更早的 `git` 按用法错误退出（退出码 129）时改为按范围
     /// 分别读取（[`Git::config_by_scope`]），之后这个仓库直接这样读。
-    fn scoped_config(&self, root: &Path) -> Result<Vec<u8>, String> {
+    fn scoped_config(&self, root: &Path, cancel: &Cancel) -> Result<Vec<u8>, String> {
         if !self.lock().unscoped.contains(root) {
             let mut command = self.at(root);
             command
                 .args(["-c", "core.fsmonitor=false"])
                 .args(["config", "--list", "--show-scope", "-z"])
                 .stderr(Stdio::piped());
-            let output = process::run(&mut command, Vec::new(), SHOW_TIMEOUT, &Cancel::default())
+            let output = process::run(&mut command, Vec::new(), SHOW_TIMEOUT, cancel)
                 .map_err(|e| describe(&e))?;
             match output.status.code() {
                 Some(0) => return Ok(output.stdout),
@@ -311,18 +472,18 @@ impl Git {
                 _ => return Err(failure(&output.stderr)),
             }
         }
-        self.config_by_scope(root)
+        self.config_by_scope(root, cancel)
     }
 
     /// 分别读仓库 `root` 系统、用户、仓库和工作树范围的配置（各自 `include` 进来的文件算在同
     /// 一范围），拼成 `--show-scope` 的格式（[`join_scopes`]），指纹与之相同。
     ///
     /// 系统、用户的配置文件不存在时 `git` 报错，按没有配置处理；仓库的配置读不出时返回原因。
-    pub(super) fn config_by_scope(&self, root: &Path) -> Result<Vec<u8>, String> {
+    pub(super) fn config_by_scope(&self, root: &Path, cancel: &Cancel) -> Result<Vec<u8>, String> {
         let list = |scope: &str| {
             let mut command = self.at(root);
             command.args(["config", scope, "--includes", "--list", "-z"]);
-            self.run(&mut command, SHOW_TIMEOUT, &Cancel::default())
+            self.run(&mut command, SHOW_TIMEOUT, cancel)
         };
         let remote = winc_backend::is_remote(root);
         let user = || crate::background::both(remote, || list("--system"), || list("--global"));

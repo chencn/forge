@@ -178,4 +178,18 @@ impl DiffView {
         }
         debug_assert_eq!(at, ranges.map(|r| r.end));
     }
+
+    /// 返回第 `hunk` 段改动中旧行和新行各自占用的滚动位置范围，下标为 [`LEFT`]、[`RIGHT`]。
+    ///
+    /// 并排时两侧都从改动开头排起，单栏时先排旧行再排新行。某一侧没有行时范围为空。
+    pub fn hunk_halves(&self, hunk: usize) -> [Range<f64>; 2] {
+        let start = self.hunk_pos(hunk);
+        let len = |side: usize| self.hunk_rows[side].get(hunk).map_or(0, |r| r.len()) as f64;
+        let (old, new) = (len(LEFT), len(RIGHT));
+        if self.unified {
+            [start..start + old, start + old..start + old + new]
+        } else {
+            [start..start + old, start..start + new]
+        }
+    }
 }

@@ -384,11 +384,7 @@ impl App {
         // 两侧的逐行追溯按各自父提交中的版本查，路径取父提交中的写法（改名前后可能不同）。
         let side = |rev: &str, text: &str| {
             let title = t!("git-merge-review-parent", commit = super::log::short(rev));
-            let blame = BlameSource {
-                root: review.root.clone(),
-                path: review.from.clone(),
-                rev: Some(rev.to_owned()),
-            };
+            let blame = BlameSource::commit(&review.root, &review.from, rev);
             let mut side = DiffSide::new(title, text, None, language).with_blame(blame);
             side.highlighter = self.editor.highlighter(language);
             side

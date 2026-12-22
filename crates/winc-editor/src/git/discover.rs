@@ -20,6 +20,14 @@ const SCAN_ENTRIES: usize = 4096;
 /// `.git` 是文件（工作树和子模块）即算；是目录时其中须有 `HEAD` 文件，只有 `info/exclude`
 /// 这类残缺的 `.git` 目录不算，`git` 同样跳过它们继续往上找。只查文件信息，远端的目录一次往返。
 pub fn are_repositories<P: AsRef<Path>>(candidates: &[P]) -> Vec<bool> {
+    repository_presence(candidates)
+        .into_iter()
+        .map(|present| present == Some(true))
+        .collect()
+}
+
+/// 按 [`are_repositories`] 的规则检查仓库。无法确定时返回 `None`，以便保留已知仓库。
+pub fn repository_presence<P: AsRef<Path>>(candidates: &[P]) -> Vec<Option<bool>> {
     // 每个目录查 `.git/HEAD` 与 `.git` 两项，任一项是文件即为仓库。
     let markers: Vec<PathBuf> = candidates
         .iter()
@@ -30,7 +38,18 @@ pub fn are_repositories<P: AsRef<Path>>(candidates: &[P]) -> Vec<bool> {
         .collect();
     let found = winc_backend::fs::metadata_many(&markers);
     (found.as_chunks::<2>().0.iter())
-        .map(|pair| pair.iter().any(|m| m.as_ref().is_ok_and(|m| m.is_file())))
+        .map(|pair| {
+            if pair.iter().any(|m| m.as_ref().is_ok_and(|m| m.is_file())) {
+                Some(true)
+            } else if pair
+                .iter()
+                .any(|m| m.as_ref().is_err_and(|e| !winc_backend::fs::is_absent(e)))
+            {
+                None
+            } else {
+                Some(false)
+            }
+        })
         .collect()
 }
 

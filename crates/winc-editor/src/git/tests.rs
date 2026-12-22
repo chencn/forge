@@ -98,7 +98,7 @@ pub(super) fn real_git() -> Option<Git> {
     Some(git)
 }
 
-/// 同 [`real_git`]，`program` 是代替 `git` 运行的程序（模拟较早 Git 的脚本）。
+/// 同 [`real_git`]，`program` 是代替 `git` 运行的程序（模拟旧版本的脚本）。
 pub(super) fn real_git_with(program: Option<&str>) -> Option<Git> {
     let mut vars: Vec<_> = std::env::vars_os().collect();
     for (k, v) in [
@@ -164,6 +164,33 @@ local\0filter.a.b.smudge\ncat\0worktree\0core.hookspath\n.husky\0local\0diff.x.t
     );
 }
 
+/// 包装程序可能不向发行版传递环境变量。后台查询仍应读到暂存状态，并保持索引不变。
+#[cfg(unix)]
+#[test]
+fn status_through_a_wrapper_leaves_the_index_untouched() {
+    let Some(mut git) = real_git() else { return };
+    let root = crate::test_util::scratch("status-index");
+    init_repo(&root);
+    let file = root.join("added");
+    std::fs::write(&file, "contents").unwrap();
+    git.stage(&root, std::slice::from_ref(&file)).unwrap();
+    let index = root.join(".git/index");
+    let before = std::fs::read(&index).unwrap();
+    std::fs::File::open(&file)
+        .unwrap()
+        .set_modified(std::time::UNIX_EPOCH)
+        .unwrap();
+    git.program = root.join(".git/wrapper");
+    winc_backend::testing::write_script(
+        &git.program,
+        "#!/bin/sh\nunset GIT_OPTIONAL_LOCKS\nexec git \"$@\"\n",
+    );
+    let status = git.status(&root, &Cancel::default()).unwrap();
+    assert_eq!(status.entries[0].staged, Some(Change::Added));
+    assert_eq!(std::fs::read(index).unwrap(), before);
+    let _ = remove_repo(&root);
+}
+
 /// 回归：2.26 以前的 `git` 没有 `--show-scope`，读不出仓库的配置，每个仓库都要求信任。改为
 /// 按范围分别读取，结果（含 `include` 进来的配置）和指纹与 `--show-scope` 相同。
 ///
@@ -198,7 +225,7 @@ fn reading_scopes_one_by_one_finds_the_same_risks() {
     let scoped = git
         .run(&mut command, SHOW_TIMEOUT, &Cancel::default())
         .unwrap();
-    let by_scope = git.config_by_scope(&root).unwrap();
+    let by_scope = git.config_by_scope(&root, &Cancel::default()).unwrap();
     let risks = |out: &[u8]| parse_risks(out, &root, None, None);
     let (expected, found) = (risks(&scoped), risks(&by_scope));
     assert!(
@@ -222,6 +249,35 @@ fn reading_scopes_one_by_one_finds_the_same_risks() {
     }
 
     let _ = remove_repo(&dir);
+}
+
+#[test]
+fn trust_expires_when_config_or_an_included_file_changes() {
+    let Some(git) = real_git() else {
+        return;
+    };
+    let root = crate::test_util::scratch("trust-refresh");
+    init_repo(&root);
+    let config = root.join(".git/config");
+    let extra = root.join(".git/extra");
+    let first = "[diff]\nexternal = first\n";
+    let other = "[diff]\nexternal = other\n";
+    let check = |path: &Path| {
+        winc_backend::fs::write(path, first).unwrap();
+        git.trust(&root, git.inspect(&root).unwrap().fingerprint);
+        winc_backend::fs::write(path, other).unwrap();
+        git.status(&root, &Cancel::default()).unwrap();
+        assert!(
+            git.untrusted(&root)
+                .unwrap()
+                .items
+                .contains(&"diff.external = other".to_owned())
+        );
+    };
+    check(&config);
+    winc_backend::fs::write(&config, "[include]\npath = extra\n").unwrap();
+    check(&extra);
+    let _ = remove_repo(&root);
 }
 
 /// 回归：设置 `core.hooksPath` 后仍按 `.git/hooks` 判断，配置目录里的钩子内容变化时不会

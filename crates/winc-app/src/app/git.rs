@@ -134,9 +134,9 @@ struct RepoConfig {
     remotes: Vec<String>,
     /// 仓库配置的远程仓库和地址。
     remote_list: Vec<winc_editor::git::Remote>,
-    /// 发布当前分支时使用的远程（[`winc_editor::git::Git::publish_target`]）；没有远程时为 `None`。
+    /// 发布当前分支时使用的远程（见 [`winc_editor::git::Git::sync_settings`]）；没有远程时为 `None`。
     publish_remote: Option<String>,
-    /// 拉取当前分支时是否配置为变基（[`winc_editor::git::Git::pull_rebases`]）。
+    /// 拉取当前分支时是否配置为变基（见 [`winc_editor::git::Git::sync_settings`]）。
     pull_rebase: bool,
     /// 仓库的公共 Git 目录；取不到时为 `None`。
     common_dir: Option<PathBuf>,
@@ -219,7 +219,8 @@ impl PushPreview {
             commit::PushIntent::Publish(remote) => (Outgoing::Publish, Some(remote.as_str())),
             _ => (Outgoing::Upstream, None),
         };
-        let (subjects, total) = git.outgoing(root, target, &source.rev(), commit::PUSH_PREVIEW)?;
+        let preview = git.outgoing(root, target, &source.rev(), commit::PUSH_PREVIEW)?;
+        let (subjects, total) = (preview.subjects, preview.total);
         let destination = git.push_destination(root, publish);
         Ok(Self {
             intent,
@@ -259,8 +260,8 @@ impl PushPreview {
             }
         };
         let source = commit::PushSource::Branch(name.to_owned());
-        let (subjects, total) =
-            git.outgoing(root, outgoing, &source.rev(), commit::PUSH_PREVIEW)?;
+        let preview = git.outgoing(root, outgoing, &source.rev(), commit::PUSH_PREVIEW)?;
+        let (subjects, total) = (preview.subjects, preview.total);
         Ok(Self {
             intent,
             source,
@@ -1152,28 +1153,39 @@ impl App {
                         let tags = git.tags(root, cancel).unwrap_or_default();
                         (stashes, recent_branches, tags)
                     });
+                    // 两个 worker 在作用域线程里用，只克隆它们需要的字段。
+                    let head = status_ok.head.clone();
+                    let history_status = Status {
+                        oid: status_ok.oid.clone(),
+                        user_email: status_ok.user_email.clone(),
+                        ..Status::default()
+                    };
                     let config_worker = (read_push || read_config).then(|| {
                         scope.spawn(move || {
                             let push_target = read_push.then(|| branch::push_target(git, root));
-                            let config = read_config.then(|| RepoConfig {
-                                remotes: git.remotes(root, cancel).unwrap_or_default(),
-                                remote_list: git.remote_list(root, cancel).unwrap_or_default(),
-                                publish_remote: git.publish_target(root, None).ok(),
-                                pull_rebase: git.pull_rebases(root) == Some(true),
-                                common_dir: git.common_dir(root, cancel).ok(),
-                                template: git.commit_template(root, cancel),
+                            let config = read_config.then(|| {
+                                let sync = git.sync_settings(root, head.as_ref(), cancel);
+                                RepoConfig {
+                                    remotes: sync.remotes,
+                                    remote_list: sync.remote_list,
+                                    publish_remote: sync.publish_remote,
+                                    pull_rebase: sync.pull_rebase,
+                                    common_dir: git.common_dir(root, cancel).ok(),
+                                    template: git.commit_template(root, cancel),
+                                }
                             });
                             (push_target, config)
                         })
                     });
                     let meta_worker = (read_version || read_authors).then(|| {
-                        scope.spawn(|| {
+                        scope.spawn(move || {
                             let version = read_version.then(|| git.version(root, cancel)).flatten();
                             let history = read_authors
                                 .then(|| {
                                     let (commits, own) =
                                         (commit::AUTHOR_COMMITS, commit::OWN_MESSAGES);
-                                    git.recent_history(root, commits, own).ok()
+                                    git.recent_history(root, &history_status, commits, own, cancel)
+                                        .ok()
                                 })
                                 .flatten();
                             (version, history)

@@ -12,7 +12,7 @@ use crate::git::{Change, CommitFile};
 /// 的差异一致。对照的两个版本相同的文件归为一组，一组只需运行一次 `git`。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Recount {
-    /// 对照的版本，根提交没有父提交时为 `None`。
+    /// 对照的旧版本，根提交没有父提交时为 `None`。
     pub old: Option<String>,
     /// 对照的新版本。
     pub new: String,
@@ -233,7 +233,7 @@ impl Entry {
             _ if self.origin != self.path => Change::Renamed,
             _ => Change::Modified,
         };
-        // 新加入的文件在对照的版本里没有，改名前的路径无从谈起。
+        // 新加入的文件在对照的旧版本里没有，改名前的路径无从谈起。
         let from = (change != Change::Added && self.origin != self.path).then_some(self.origin);
         let file = CommitFile {
             path: self.path,

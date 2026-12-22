@@ -266,11 +266,7 @@ fn revisions_view(
 ) -> DiffView {
     let name = winc_editor::display_name(&file.path);
     let language = winc_syntax::detect(&name);
-    let blame = |rev: &str, path: &Path| BlameSource {
-        root: root.to_path_buf(),
-        path: path.to_path_buf(),
-        rev: Some(rev.to_owned()),
-    };
+    let blame = |rev: &str, path: &Path| BlameSource::commit(root, path, rev);
     let mut old_side = DiffSide::new(
         revision_title(old, old_text.is_some()),
         old_text.as_deref().unwrap_or(""),
@@ -332,20 +328,20 @@ pub(super) fn local_diff(
         Some(_) => (t!("git-diff-side-worktree"), Some(path.to_path_buf())),
         None => (t!("git-diff-side-worktree-deleted"), None),
     };
-    let blame = |rev: Option<&str>, blame_path: &Path| BlameSource {
-        root: root.to_path_buf(),
-        path: blame_path.to_path_buf(),
-        rev: rev.map(str::to_owned),
-    };
     let mut right = DiffSide::new(new_title, new.as_deref().unwrap_or(""), editable, language)
         .with_missing(new.is_none());
     if new.is_some() {
-        right = right.with_blame(blame(None, path));
+        // 此处没有工作区一侧的编码，按 UTF-8 追溯，与此前直接传文本字节相同。
+        right = right.with_blame(BlameSource::worktree(
+            root,
+            path,
+            winc_editor::Encoding::Utf8,
+        ));
     }
     let mut view = DiffView::new_with(
         DiffSide::new(old_title, old.as_deref().unwrap_or(""), None, language)
             .with_missing(old.is_none())
-            .with_blame(blame(Some(rev), from)),
+            .with_blame(BlameSource::commit(root, from, rev)),
         right,
         indent_heuristic,
     );

@@ -15,11 +15,14 @@ use winc_core::text::{self, MAX_LINE_CHARS};
 use winc_core::wrap::Breaks;
 use winc_syntax::{Highlighter, Language};
 
-use crate::document::rope_starts_quoted;
+use crate::document::starts_quoted;
 use crate::editing::folding::line_breaks;
 use crate::editing::scopes::{self, FoldRange, Scope, ScopeMemo};
+pub use crate::git::{BlameSource, BlameVersion};
 
+mod inline;
 mod layout;
+pub use inline::{InlineMarks, inline_marks, mark_span, marks_cover_line};
 
 /// 改动前后各自保留的未改动行数（行）。
 ///
@@ -27,28 +30,10 @@ mod layout;
 /// 内容显示的行数随之增加，折叠节省的显示行变少。作用范围是每段改动两侧的未改动内容，只影响折叠
 /// 后显示的行数，不参与两侧对齐的计算。
 pub const CONTEXT: usize = 4;
-/// 一段改动任一侧超过该行数（行，200）时不再按词比较。
-///
-/// 改动段较长时通常整段都已改动，逐词标记不再有区分度，只标记整行即可。数值取自调参：逐词比较的
-/// 耗时随改动段的行数增长，行数越多，每次重新比较所需的时间越长。
-const INLINE_LIMIT: usize = 200;
-
 /// 自动换行的行数上限（行）：任一侧的行数超过该值时不自动换行。
 ///
 /// 依据实测：整篇断行约每 20 万行耗时 115 ms，每次编辑都要重新断行，行数更多时输入出现明显延迟。
 pub const WRAP_LINES: usize = 200_000;
-
-/// 差异一侧的逐行追溯取自哪里：仓库 `root` 里的文件 `path`，在提交 `rev` 中的版本；`rev` 为
-/// `None` 时是该侧的文字（工作区中的内容），改过还没提交的行算「未提交」。
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct BlameSource {
-    /// 仓库的根目录。
-    pub root: PathBuf,
-    /// 文件的路径（在该版本中的路径，改名前后可能不同）。
-    pub path: PathBuf,
-    /// 提交号；`None` 是该侧的文字。
-    pub rev: Option<String>,
-}
 
 /// 差异的一侧。
 #[derive(Debug)]
@@ -127,7 +112,7 @@ impl DiffSide {
         let settled = (self.highlighter).prepare(&self.text, last);
         let language = self.highlighter.language();
         let (text, highlighter) = (&self.text, &mut self.highlighter);
-        let mut quoted = |line| rope_starts_quoted(highlighter, text, line);
+        let mut quoted = |line| starts_quoted(highlighter, text, line);
         let memo = self.sticky_memo.records(self.revision, tab_width);
         let found = scopes::sticky(
             text,
@@ -147,9 +132,12 @@ impl DiffSide {
 
     /// 返回包含第 `line` 行的块的层数，即该行显示在固定行下方时顶部固定的行数。
     pub fn scope_depth(&mut self, line: usize, tab_width: usize) -> usize {
+        if line >= self.text.len_lines() {
+            return 0;
+        }
         let language = self.highlighter.language();
         let (text, highlighter) = (&self.text, &mut self.highlighter);
-        let mut quoted = |line| rope_starts_quoted(highlighter, text, line);
+        let mut quoted = |line| starts_quoted(highlighter, text, line);
         let memo = self.sticky_memo.get(self.revision, tab_width);
         scopes::depth(text, language, line, tab_width, &mut quoted, memo)
     }
@@ -179,56 +167,6 @@ pub enum SideRow {
         /// 该侧被折叠的行。
         lines: Range<usize>,
     },
-}
-
-/// 改动 `marks`（按位置排列）是否覆盖行 `chars` 中的全部非空白字符。
-///
-/// 整行都已改动时逐词标记不再有区分度，只绘制行底色即可。没有非空白字符时返回 `false`。
-pub fn marks_cover_line(chars: &[char], marks: &[Range<usize>]) -> bool {
-    let first = chars.iter().position(|c| !c.is_whitespace());
-    let last = chars.iter().rposition(|c| !c.is_whitespace());
-    let (Some(first), Some(last)) = (first, last) else {
-        return false;
-    };
-    // 标记按位置排列，单次遍历即可完成：一行最多 `MAX_LINE_CHARS` 个字符，每次绘制都要判断。
-    let mut marks = marks.iter();
-    let mut mark = marks.next();
-    for (i, c) in chars.iter().enumerate().take(last + 1).skip(first) {
-        if c.is_whitespace() {
-            continue;
-        }
-        while mark.is_some_and(|m| m.end <= i) {
-            mark = marks.next();
-        }
-        if !mark.is_some_and(|m| m.contains(&i)) {
-            return false;
-        }
-    }
-    true
-}
-
-/// 返回改动 `mark` 在行 `chars` 中实际绘制的字符区间；没有可绘制的部分时返回 `None`。
-///
-/// 改动含非空白字符时去掉首尾的空白，底色只衬在文字下面，不拖着相邻的空白；只含空白的改动
-/// （新增、删除了空格或缩进）原样绘制，否则这类改动没有任何标记。区间超出行尾的部分截去。
-pub fn mark_span(chars: &[char], mark: &Range<usize>) -> Option<Range<usize>> {
-    let end = mark.end.min(chars.len());
-    let text = chars.get(mark.start..end)?;
-    let first = text.iter().position(|c| !c.is_whitespace());
-    let last = text.iter().rposition(|c| !c.is_whitespace());
-    match first.zip(last) {
-        Some((first, last)) => Some(mark.start + first..mark.start + last + 1),
-        None => (!text.is_empty()).then_some(mark.start..end),
-    }
-}
-
-/// 一段改动中两侧逐行的逐词标记：`old[i]` 是该段改动左侧第 `i` 行中改动的字符区间。
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct InlineMarks {
-    /// 左侧每一行中改动的字符区间（字符偏移，从行首起）。
-    pub old: Vec<Vec<Range<usize>>>,
-    /// 右侧每一行中改动的字符区间。
-    pub new: Vec<Vec<Range<usize>>>,
 }
 
 /// 左侧的下标（`old` 一侧）。
@@ -812,8 +750,12 @@ impl DiffView {
 
     /// 返回指定字符在差异显示行中的定点位置。
     pub fn row_x_units(&self, side: usize, line: usize, col: usize, tab_width: usize) -> usize {
+        let text = &self.side(side).text;
+        if line >= text.len_lines() {
+            return 0;
+        }
         let breaks = self.breaks(side, line);
-        let slice = self.side(side).text.line(line);
+        let slice = text.line(line);
         winc_core::wrap::row_units(
             slice,
             &breaks,
@@ -1429,66 +1371,6 @@ fn line_total(text: &Rope) -> usize {
     } else {
         count
     }
-}
-
-/// 计算一段改动中两侧逐行的逐词标记；纯新增、纯删除或超过 `INLINE_LIMIT` 行时返回 `None`。
-pub fn inline_marks(old: &Rope, new: &Rope, hunk: &LineHunk) -> Option<InlineMarks> {
-    if hunk.old.is_empty()
-        || hunk.new.is_empty()
-        || hunk.old.len() > INLINE_LIMIT
-        || hunk.new.len() > INLINE_LIMIT
-    {
-        return None;
-    }
-    // 两侧各拼接为一段，换行符同样参与比较，使跨行的改动也能对应。
-    let joined = |text: &Rope, lines: &Range<usize>| -> (String, Vec<usize>) {
-        let mut out = String::new();
-        let mut starts = Vec::with_capacity(lines.len());
-        let mut chars = 0;
-        for line in lines.clone() {
-            starts.push(chars);
-            let content = text.line(line);
-            chars += content.len_chars();
-            out.extend(content.chunks());
-        }
-        (out, starts)
-    };
-    let (a, a_starts) = joined(old, &hunk.old);
-    let (b, b_starts) = joined(new, &hunk.new);
-    let (left, right) = diff::inline_changes(&a, &b);
-
-    // 把整段中的字符区间拆分回各行，去掉落在换行符上的部分。
-    let split = |ranges: &[Range<usize>], starts: &[usize], text: &Rope, lines: &Range<usize>| {
-        let mut per_line = vec![Vec::new(); starts.len()];
-        for (i, line) in lines.clone().enumerate() {
-            let start = starts[i];
-            let width = content_len(text.line(line));
-            for r in ranges {
-                let from = r.start.max(start);
-                let to = r.end.min(start + width);
-                if from < to {
-                    per_line[i].push(from - start..to - start);
-                }
-            }
-        }
-        per_line
-    };
-    Some(InlineMarks {
-        old: split(&left, &a_starts, old, &hunk.old),
-        new: split(&right, &b_starts, new, &hunk.new),
-    })
-}
-
-/// 返回一行去掉换行符后的字符数。
-fn content_len(line: ropey::RopeSlice<'_>) -> usize {
-    let mut len = line.len_chars();
-    if len > 0 && line.char(len - 1) == '\n' {
-        len -= 1;
-    }
-    if len > 0 && line.char(len - 1) == '\r' {
-        len -= 1;
-    }
-    len
 }
 
 mod code_folds;

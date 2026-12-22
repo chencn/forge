@@ -11,7 +11,7 @@ const PLUGIN_HEAD_TIMEOUT: Duration = Duration::from_secs(20);
 /// 读取插件仓库远端目录树的时长上限（60 秒）：只下载一个提交及其目录树，不下载文件内容。
 const PLUGIN_TREES_TIMEOUT: Duration = Duration::from_secs(60);
 
-/// 插件仓库一个提交的提交号，以及该提交根目录下各子目录的名称与树对象号。
+/// 插件仓库一个提交的提交号，以及各插件目录的仓库相对路径与树对象号。
 pub type PluginTrees = (String, Vec<(String, String)>);
 
 /// 删除标签的位置。
@@ -132,18 +132,25 @@ fn phase_percent(part: &str) -> Option<(&str, u32)> {
     Some((digits.trim_end(), percent))
 }
 
-/// 解析 `git remote -v` 的输出，每个远程只取获取地址。
-fn parse_remotes(text: &str) -> Vec<Remote> {
-    text.lines()
-        .filter_map(|line| {
-            let (name, rest) = line.split_once('\t')?;
-            let url = rest.strip_suffix(" (fetch)")?;
-            Some(Remote {
+/// 同时保留全部远程名和有获取地址的条目。只配了推送地址的远程仍可用于发布。
+fn parse_remotes(text: &str) -> (Vec<String>, Vec<Remote>) {
+    let mut names = Vec::new();
+    let mut remotes = Vec::new();
+    for line in text.lines() {
+        let Some((name, rest)) = line.split_once('\t') else {
+            continue;
+        };
+        if names.last().is_none_or(|last| last != name) {
+            names.push(name.to_owned());
+        }
+        if let Some(url) = rest.strip_suffix(" (fetch)") {
+            remotes.push(Remote {
                 name: name.to_owned(),
                 url: url.to_owned(),
-            })
-        })
-        .collect()
+            });
+        }
+    }
+    (names, remotes)
 }
 
 /// 返回克隆插件仓库使用的命令行参数。
@@ -344,7 +351,7 @@ impl Git {
         } else {
             plugin_clone_args(url, dir)
         };
-        let git = self.clone().with_askpass(None);
+        let git = self.clone().for_plugin();
         git.run_clone(
             parent,
             dir,
@@ -385,7 +392,7 @@ impl Git {
         if !self.local || !locate::runs_here(dir) {
             return Err(Unavailable::NotInstalled.to_string());
         }
-        let git = self.clone().with_askpass(None);
+        let git = self.clone().for_plugin();
         let mut command = git.command(dir);
         crate::proxy::apply(&mut command);
         command.args(plugin_head_args(url));
@@ -394,7 +401,8 @@ impl Git {
             .ok_or_else(|| winc_i18n::t!("git-remote-head-missing").to_owned())
     }
 
-    /// 读取克隆的插件仓库 `repo` 中 `HEAD` 根目录下各子目录的名称与树对象号。
+    /// 读取克隆的插件仓库 `repo` 中 `HEAD` 根目录及 `plugins/` 下各子目录的仓库相对路径
+    /// 与树对象号，不递归读取插件内部的目录。
     ///
     /// # Errors
     ///
@@ -405,12 +413,13 @@ impl Git {
         cancel: &Cancel,
     ) -> Result<Vec<(String, String)>, String> {
         let mut command = self.command(repo);
-        command.args(["ls-tree", "-z", "HEAD"]);
+        command.args(["ls-tree", "-z", "HEAD", "--", ".", "plugins/"]);
         let stdout = self.run(&mut command, STATUS_TIMEOUT, cancel)?;
         Ok(parse_trees(&stdout))
     }
 
-    /// 读取插件仓库 `url` 远端默认分支的提交号与根目录下各子目录的树对象号。
+    /// 读取插件仓库 `url` 远端默认分支的提交号与插件目录的树对象号，路径范围同
+    /// [`Git::plugin_trees`]。
     ///
     /// 在本机目录 `parent` 下把仓库浅克隆为裸仓库 `dir`，只下载提交和目录树，不下载文件内容，
     /// 最长运行 60 秒。协议限制、凭据和终端提示的处理与 [`Git::clone_plugin`] 相同，由 `cancel`
@@ -457,7 +466,7 @@ impl Git {
         if !self.local || !locate::runs_here(parent) {
             return Err(Unavailable::NotInstalled.to_string());
         }
-        let git = self.clone().with_askpass(None);
+        let git = self.clone().for_plugin();
         let args = plugin_tree_args(url, dir, allow_file);
         let control = Control {
             cancel: cancel.clone(),
@@ -529,7 +538,11 @@ impl Git {
     /// # Errors
     ///
     /// `git` 运行失败或超时时返回原因。
-    pub fn remote_list(&self, root: &Path, cancel: &Cancel) -> Result<Vec<Remote>, String> {
+    pub(super) fn remote_list(
+        &self,
+        root: &Path,
+        cancel: &Cancel,
+    ) -> Result<(Vec<String>, Vec<Remote>), String> {
         let mut command = self.command(root);
         command.args(["remote", "--verbose"]);
         let stdout = self.run(&mut command, STATUS_TIMEOUT, cancel)?;

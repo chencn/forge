@@ -139,7 +139,7 @@ impl Git {
         if blobs.is_empty() {
             return Ok(Vec::new());
         }
-        let git = self.clone().with_askpass(None);
+        let git = self.clone().for_plugin();
         let input = |oids: &[&String]| {
             let mut text = oids
                 .iter()

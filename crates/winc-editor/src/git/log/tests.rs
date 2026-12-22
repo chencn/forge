@@ -10,6 +10,8 @@ fn commit(oid: &str, parents: &[&str]) -> Commit {
         author: String::new(),
         email: String::new(),
         time: 0,
+        committed: 0,
+        repository: None,
         local: String::new(),
         refs: Vec::new(),
         subject: oid.to_owned(),

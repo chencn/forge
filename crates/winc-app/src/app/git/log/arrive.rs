@@ -142,7 +142,11 @@ impl App {
                         }
                     }
                     // 包含它的分支可能先查到了，记在占位的详情上：换上取回的详情时留着。
-                    let branches = (view.details.iter().chain(view.cached(&oid)))
+                    let key = CommitKey {
+                        repository: None,
+                        oid: oid.clone(),
+                    };
+                    let branches = (view.details.iter().chain(view.cached(&key)))
                         .find(|d| d.oid == oid)
                         .and_then(|d| d.branches.clone());
                     let details = Details {
@@ -152,6 +156,7 @@ impl App {
                         error,
                         branches,
                         base,
+                        ..Details::default()
                     };
                     // 出错的详情不缓存，下次选中时重新读取。
                     if details.error.is_none() {
@@ -206,7 +211,13 @@ impl App {
                     };
                     // 查不出来（超时等）时写「不在任何分支上」会误导：这一行不画，下次选中时再查。
                     match result {
-                        Ok(branches) => view.set_branches(&oid, &branches),
+                        Ok(branches) => view.set_branches(
+                            &CommitKey {
+                                repository: None,
+                                oid: oid.clone(),
+                            },
+                            Ok(&branches),
+                        ),
                         Err(_) => _ = self.git.log.branches_failed.insert(oid),
                     }
                 }
