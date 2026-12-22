@@ -20,6 +20,7 @@ Var RestartArgs
 Name "Forge"
 OutFile "${OUT_FILE}"
 InstallDir "$LOCALAPPDATA\Forge"
+InstallDirRegKey HKCU "Software\Forge" "InstallDir"
 Icon "${SOURCE}\winc.ico"
 UninstallIcon "${SOURCE}\winc.ico"
 VIProductVersion "${VIVERSION}"
@@ -517,14 +518,15 @@ LangString ForgeRunning ${LANG_TRADCHINESE} "Forge 正在執行。是否關閉 F
     FileClose $0
 !macroend
 
-; Asks running Forge to close with --quit-for-update, sends WM_CLOSE to its window, and waits up to
-; 5 s for forge.exe and winc-pty.exe to exit.
+; Asks running Forge to close with --quit-for-update, repeatedly sends WM_CLOSE to its windows
+; (new windows appearing during shutdown get one too), and waits up to 5 s for forge.exe and
+; winc-pty.exe to exit.
 ; NSIS runs 32-bit PowerShell, where Get-Process.Path is empty for 64-bit processes; query
 ; Win32_Process.ExecutablePath through WMI instead. NSIS strings are limited to 1023 characters,
 ; so keep the inline script below short or it is silently truncated.
 !macro RequestCloseForge
   System::Call 'Kernel32::SetEnvironmentVariable(t "WINC_CLOSE_DIR", t "$INSTDIR")'
-  nsExec::Exec 'powershell.exe -NoProfile -ExecutionPolicy Bypass -Command "$$d=[IO.Path]::GetFullPath($$env:WINC_CLOSE_DIR).TrimEnd($\'\$\')+$\'\$\';$$e=$$env:WINC_CLOSE_DIR+$\'\forge.exe$\';if((Test-Path ($$env:WINC_CLOSE_DIR+$\'\winc-installation$\'))-and(Test-Path $$e)){try{$$q=Start-Process $$e -ArgumentList $\'--quit-for-update$\' -PassThru;if(-not $$q.WaitForExit(2000)){$$q.Kill()}}catch{}};$$p=@(Get-WmiObject Win32_Process|Where-Object{($$_.Name -eq $\'forge.exe$\' -or $$_.Name -eq $\'winc-pty.exe$\') -and $$_.ExecutablePath -and $$_.ExecutablePath.StartsWith($$d,[StringComparison]::OrdinalIgnoreCase)});foreach($$x in $$p){if($$x.Name -eq $\'forge.exe$\'){$$g=Get-Process -Id $$x.ProcessId -ErrorAction SilentlyContinue;if($$g -and $$g.MainWindowHandle -ne 0){$$null=$$g.CloseMainWindow()}}};$$i=@($$p|ForEach-Object{$$_.ProcessId});for($$t=0;$$t -lt 25 -and @($$i|Where-Object{Get-Process -Id $$_ -ErrorAction SilentlyContinue}).Count;$$t++){Start-Sleep -Milliseconds 200}"'
+  nsExec::Exec 'powershell.exe -NoProfile -ExecutionPolicy Bypass -Command "$$d=[IO.Path]::GetFullPath($$env:WINC_CLOSE_DIR).TrimEnd($\'\$\')+$\'\$\';$$e=$$env:WINC_CLOSE_DIR+$\'\forge.exe$\';if((Test-Path ($$env:WINC_CLOSE_DIR+$\'\winc-installation$\'))-and(Test-Path $$e)){try{$$q=Start-Process $$e -ArgumentList $\'--quit-for-update$\' -PassThru;if(-not $$q.WaitForExit(2000)){$$q.Kill()}}catch{}};$$p=@(Get-WmiObject Win32_Process|Where-Object{($$_.Name -eq $\'forge.exe$\' -or $$_.Name -eq $\'winc-pty.exe$\') -and $$_.ExecutablePath -and $$_.ExecutablePath.StartsWith($$d,[StringComparison]::OrdinalIgnoreCase)});$$i=@($$p|ForEach-Object{$$_.ProcessId});for($$t=0;$$t -lt 25 -and @($$i|Where-Object{Get-Process -Id $$_ -ErrorAction SilentlyContinue}).Count;$$t++){foreach($$x in $$p){if($$x.Name -eq $\'forge.exe$\'){$$g=Get-Process -Id $$x.ProcessId -ErrorAction SilentlyContinue;if($$g -and $$g.MainWindowHandle -ne 0){$$null=$$g.CloseMainWindow()}}};Start-Sleep -Milliseconds 200}"'
   Pop $0
   System::Call 'Kernel32::SetEnvironmentVariable(t "WINC_CLOSE_DIR", p 0)'
 !macroend

@@ -38,6 +38,13 @@ foreach ($kind in @('nsis', 'msi')) {
     # The Start menu and Windows' app lists show the name Forge. The NSIS shortcut goes in the user's
     # Start menu, the MSI one in a Forge folder of the machine's.
     $menu = if ($kind -eq 'nsis') { [Environment]::GetFolderPath('Programs') } else { Join-Path ([Environment]::GetFolderPath('CommonPrograms')) 'Forge' }
+    $backup = $null
+    if ($kind -eq 'nsis') {
+        # An existing lowercase shortcut must not keep its name, and a per-type context menu left by
+        # an earlier version must be removed by installing.
+        Set-Content -LiteralPath (Join-Path $menu 'forge.lnk') -Value ''
+        New-Item -Force -Path "$classes\SystemFileAssociations\.json\shell\forge\command" | Out-Null
+    }
     try {
         if ($kind -eq 'nsis') {
             $process = Start-Process -FilePath $setup -ArgumentList "/S /D=$directory" -Wait -PassThru
@@ -166,6 +173,11 @@ foreach ($kind in @('nsis', 'msi')) {
         # inlined, and its parameters in `WINC_UPDATE_*` environment variables. Passing them as
         # `-File` arguments would reach a script that no longer declares `param`, leaving every
         # parameter empty.
+        # The updater deletes $setup after running, while a same-version MSI maintenance install
+        # must receive the original package path/filename (otherwise msiexec fails with 1603).
+        # Back up $setup first and restore it in `finally` so uninstall and asset collection keep it.
+        $backup = Join-Path $work "backup-$kind$suffix"
+        Copy-Item -LiteralPath $setup -Destination $backup -Force
         # The application passes the digest it verified the package against when it downloaded it.
         $env:WINC_UPDATE_PARENT = "$($parent.Id)"
         $env:WINC_UPDATE_SETUP = $setup
@@ -197,6 +209,12 @@ foreach ($kind in @('nsis', 'msi')) {
             }
         }
     } finally {
+        if ($backup -and (Test-Path -LiteralPath $backup)) {
+            if (-not (Test-Path -LiteralPath $setup)) {
+                Copy-Item -LiteralPath $backup -Destination $setup -Force
+            }
+            Remove-Item -LiteralPath $backup -Force -ErrorAction SilentlyContinue
+        }
         if ($kind -eq 'nsis' -and (Test-Path "$directory/uninstall.exe")) {
             $uninstall = Start-Process "$directory/uninstall.exe" -ArgumentList '/S' -Wait -PassThru
         } elseif ($kind -eq 'msi') {

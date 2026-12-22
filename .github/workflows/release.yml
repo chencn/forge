@@ -261,8 +261,8 @@ jobs:
           pattern: release-metadata-*
           path: release-metadata
           merge-multiple: true
-      # One writer creates the draft, SHA256SUMS and published release only after all targets
-      # pass verification.
+      # One writer creates the draft and SHA256SUMS only after all targets pass verification.
+      # Publishing the draft remains a human step.
       - name: Upload release assets
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}

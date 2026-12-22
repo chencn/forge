@@ -33,6 +33,7 @@
     <MajorUpgrade AllowDowngrades="yes" Schedule="afterInstallInitialize"/>
     <!-- 安装校验前关闭正在运行的 Forge 窗口（WM_CLOSE）。 -->
     <util:CloseApplication Id="CloseForge" CloseMessage="yes" Target="forge.exe" RebootPrompt="no" Timeout="10"/>
+    <util:CloseApplication Id="WaitWincPty" Target="winc-pty.exe" RebootPrompt="no" Timeout="5"/>
     <Property Id="REINSTALLMODE" Value="amus"/>
     <MediaTemplate EmbedCab="yes"/>
     <Icon Id="WincIcon" SourceFile="$(var.Source)\winc.ico"/>
@@ -224,7 +225,9 @@
       <Directory Id="ProgramMenuFolder">
         <Directory Id="ApplicationProgramsFolder" Name="Forge">
           <Component Id="StartMenu" Guid="*" Win64="yes">
-            <Shortcut Id="StartMenuShortcut" Name="Forge" Target="[#ForgeExe]" WorkingDirectory="INSTALLFOLDER" Icon="WincIcon"/>
+            <Shortcut Id="StartMenuShortcut" Name="Forge" Target="[#ForgeExe]" WorkingDirectory="INSTALLFOLDER" Icon="WincIcon">
+              <ShortcutProperty Key="System.AppUserModel.ID" Value="DEEIX.Winc"/>
+            </Shortcut>
             <RemoveFolder Id="ApplicationProgramsFolder" On="uninstall"/>
             <RegistryValue Root="HKCU" Key="Software\Forge\MSI" Name="Start Menu Shortcut" Type="integer" Value="1" KeyPath="yes"/>
           </Component>
