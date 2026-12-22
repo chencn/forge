@@ -1,8 +1,7 @@
-//! 标签栏和插件工具栏上的内置按钮。
+//! 标签栏、工具栏、状态栏和文件树标题行上的按钮。
 //!
-//! 内置按钮在 [`PLACED`] 中各声明一项，以执行的命令标识。内置按钮与插件按钮共用
+//! 内置按钮在 [`PLACED`] 和 [`STATUS`] 中各声明一项，以执行的命令标识。内置按钮与插件按钮共用
 //! 同一套命中、悬停、提示和点击（[`BarButtonId`]），绘制见 `view::bar_buttons`。
-//! 状态栏和侧栏的按钮仍由各自的绘制代码处理，不在此列。
 
 use std::borrow::Cow;
 
@@ -14,6 +13,7 @@ use winc_layout::{BAR_BUTTONS, with_key};
 
 use super::animation::{ModuleFx, Presence};
 use super::plugins::MORE_BUTTON;
+use super::terminal::{Dock, TabMark};
 use super::*;
 use crate::icons;
 
@@ -37,6 +37,8 @@ pub(crate) struct ButtonLook {
     pub color: Option<Color>,
     /// 是否显示按下的底色。
     pub pressed: bool,
+    /// 右上角圆点表示的终端状态，没有圆点时为 `None`。
+    pub mark: Option<TabMark>,
 }
 
 impl ButtonLook {
@@ -46,6 +48,15 @@ impl ButtonLook {
             icon,
             color: None,
             pressed: false,
+            mark: None,
+        }
+    }
+
+    /// 图标为 `icon` 的开关，`on` 为真时图标使用正文色。
+    fn toggle(app: &App, icon: DrawIcon, on: bool) -> Self {
+        Self {
+            color: on.then_some(app.palette.text),
+            ..Self::plain(icon)
         }
     }
 }
@@ -106,6 +117,97 @@ pub(crate) static PLACED: [BuiltinButton; BAR_BUTTONS] = [
     },
 ];
 
+/// 状态栏上的内置按钮，从右向左排列。
+pub(crate) static STATUS: [BuiltinButton; 7] = [
+    BuiltinButton {
+        action: Action::Settings,
+        bar: ButtonLocation::StatusBar,
+        present: |_| true,
+        presence: None,
+        look: |_| ButtonLook::plain(|f, at, _, color, clip| icons::gear(f, at, color, clip)),
+        tip: |_| t!("cmd-settings").into(),
+        press: None,
+    },
+    BuiltinButton {
+        action: Action::ToggleTerminalPanel,
+        bar: ButtonLocation::StatusBar,
+        present: App::terminal_enabled,
+        presence: Some(|fx| &fx.terminal),
+        look: |app| {
+            let icon: DrawIcon = |f, at, _, color, clip| icons::terminal(f, at, color, clip);
+            ButtonLook {
+                mark: app.unseen_terminal_mark(),
+                ..ButtonLook::toggle(app, icon, app.terminal.primary.open)
+            }
+        },
+        tip: |app| (app.aux_panel_label(Dock::Primary, app.terminal.primary.open)).into(),
+        press: Some(App::click_terminal_button),
+    },
+    BuiltinButton {
+        action: Action::ToggleOtherTerminalPanel,
+        bar: ButtonLocation::StatusBar,
+        present: App::other_terminal_button,
+        presence: Some(|fx| &fx.other_terminal),
+        look: |app| {
+            let icon: DrawIcon = match app.dock_right(Dock::Other) {
+                true => |f, at, _, color, clip| icons::panel(f, at, true, color, clip),
+                false => |f, at, _, color, clip| icons::panel(f, at, false, color, clip),
+            };
+            ButtonLook::toggle(app, icon, app.terminal.other.open)
+        },
+        tip: |app| (app.aux_panel_label(Dock::Other, app.terminal.other.open)).into(),
+        press: Some(App::toggle_other_terminal_dock),
+    },
+    BuiltinButton {
+        action: Action::GitShowLog,
+        bar: ButtonLocation::StatusBar,
+        present: App::git_panel_button,
+        presence: Some(|fx| &fx.git_panel),
+        look: |app| {
+            let icon: DrawIcon = |f, at, _, color, clip| icons::history(f, at, color, clip);
+            ButtonLook::toggle(app, icon, app.git_panel_shown())
+        },
+        tip: |app| match app.git_panel_shown() {
+            true => t!("git-panel-hide").into(),
+            false => t!("git-panel-show").into(),
+        },
+        press: Some(App::click_git_panel_button),
+    },
+    BuiltinButton {
+        action: Action::ToggleProblems,
+        bar: ButtonLocation::StatusBar,
+        present: App::lsp_problems_enabled,
+        presence: Some(|fx| &fx.lsp),
+        look: |app| {
+            let icon: DrawIcon = |f, at, _, color, clip| icons::warning(f, at, color, clip);
+            ButtonLook::toggle(app, icon, app.problems_tab_shown())
+        },
+        tip: |_| t!("lsp-problems-title").into(),
+        press: None,
+    },
+    BuiltinButton {
+        action: Action::RemoteConnect,
+        bar: ButtonLocation::StatusBar,
+        present: App::remote_enabled,
+        presence: Some(|fx| &fx.remote),
+        look: App::remote_look,
+        tip: App::remote_tip,
+        press: Some(App::open_remote_status),
+    },
+    BuiltinButton {
+        action: Action::RecentNotices,
+        bar: ButtonLocation::StatusBar,
+        present: |_| true,
+        presence: None,
+        look: App::notices_look,
+        tip: |app| match app.notices.missed() {
+            Some(_) => t!("workspace-tip-missed-notices").into(),
+            None => t!("workspace-tip-notices").into(),
+        },
+        press: None,
+    },
+];
+
 impl BuiltinButton {
     /// 返回宽度的显示比例和内容的不透明度，各为 0 到 1。
     pub(crate) fn reveal(&self, app: &App) -> (f32, f32) {
@@ -130,7 +232,7 @@ impl BuiltinButton {
 
 /// 返回命令 `action` 对应的内置按钮。
 fn builtin(action: Action) -> Option<&'static BuiltinButton> {
-    PLACED.iter().find(|button| button.action == action)
+    (PLACED.iter().chain(&STATUS)).find(|button| button.action == action)
 }
 
 impl App {
@@ -146,6 +248,14 @@ impl App {
             .map(|(&rect, button)| (rect, BarButtonId::Builtin(button.action)))
     }
 
+    /// 依次返回状态栏上的内置按钮及其区域，状态栏隐藏时为空。
+    fn status_builtins(&self) -> impl Iterator<Item = (Rect, BarButtonId)> {
+        let shown = self.status_bar_shown() && !self.vim_prompt_open();
+        (self.hits.status_buttons.iter())
+            .filter(move |_| shown)
+            .map(|&(rect, action)| (rect, BarButtonId::Builtin(action)))
+    }
+
     /// 返回标签栏上的按钮和工具栏上的内置按钮的区域。
     pub(in crate::app) fn bar_button_rects(&self) -> impl Iterator<Item = Rect> {
         let plugins = self.plugin_button_rects(ButtonLocation::TabBar).iter();
@@ -154,7 +264,7 @@ impl App {
 
     /// 返回 (`x`, `y`) 处的按钮。
     pub(in crate::app) fn bar_button_at(&self, x: f32, y: f32) -> Option<BarButtonId> {
-        (self.placed_builtins())
+        (self.placed_builtins().chain(self.status_builtins()))
             .find_map(|(rect, id)| rect.contains(x, y).then_some(id))
             .or_else(|| {
                 (self.plugin_button_at(x, y)).map(|(bar, index)| BarButtonId::Plugin(bar, index))
@@ -167,7 +277,8 @@ impl App {
             let rects = self.plugin_button_rects(bar);
             return rects.iter().find(|(_, i)| *i == index).map(|(r, _)| *r);
         }
-        (self.placed_builtins()).find_map(|(rect, at)| (at == id).then_some(rect))
+        (self.placed_builtins().chain(self.status_builtins()))
+            .find_map(|(rect, at)| (at == id).then_some(rect))
     }
 
     /// 按钮 `id` 是否处于按下状态，等待松开后执行。
@@ -178,7 +289,10 @@ impl App {
 
     /// 按钮 `id` 是否在松开时才执行。打开菜单的按钮按下时执行。
     pub(in crate::app) fn bar_button_waits(id: BarButtonId) -> bool {
-        !matches!(id, BarButtonId::Plugin(_, MORE_BUTTON))
+        !matches!(
+            id,
+            BarButtonId::Plugin(_, MORE_BUTTON) | BarButtonId::Builtin(Action::RemoteConnect)
+        )
     }
 
     /// 执行按钮 `id`。
@@ -203,5 +317,112 @@ impl App {
             BarButtonId::Builtin(action) => with_key(&(builtin(action)?.tip)(self), Some(action)),
         };
         Some((rect, tip))
+    }
+
+    /// 返回收起的终端中最要紧的状态，运行中的不计。
+    fn unseen_terminal_mark(&self) -> Option<TabMark> {
+        let t = &self.terminal;
+        (0..t.group_count())
+            .filter(|&at| {
+                if t.editor_at(at).is_none() && t.group_dock(at) == Dock::Other {
+                    !t.group_shown(at)
+                } else {
+                    !t.primary.open
+                }
+            })
+            .flat_map(|at| t.group_tabs(at))
+            .filter_map(|tab| tab.group_mark())
+            .filter(|&mark| mark != TabMark::Busy)
+            .min()
+    }
+
+    /// 返回显示或隐藏辅助栏 `dock` 的按钮的名称，`open` 为面板当前是否展开。
+    pub(crate) fn aux_panel_label(&self, dock: Dock, open: bool) -> &'static str {
+        match (self.dock_right(dock), open) {
+            (false, true) => t!("workspace-aux-hide-bottom"),
+            (false, false) => t!("workspace-aux-show-bottom"),
+            (true, true) => t!("workspace-aux-hide-right"),
+            (true, false) => t!("workspace-aux-show-right"),
+        }
+    }
+
+    /// 返回远程按钮的外观：打开着远端目录时图标使用正文色，连接断开或没有响应时使用提醒色。
+    fn remote_look(&self) -> ButtonLook {
+        let location = self.editor.root().and_then(winc_backend::locate);
+        let troubled = location.as_ref().is_some_and(|at| {
+            !winc_backend::remote::is_connected(&at.target)
+                || winc_backend::remote::is_stalled(&at.target)
+        });
+        let p = &self.palette;
+        let id = BarButtonId::Builtin(Action::RemoteConnect);
+        ButtonLook {
+            color: match troubled {
+                true => Some(p.warning),
+                false => location.map(|_| p.text),
+            },
+            pressed: self.overlays.menu_button == Some(MenuButton::Bar(id)),
+            ..ButtonLook::plain(|f, at, _, color, clip| icons::remote(f, at, color, clip))
+        }
+    }
+
+    /// 返回远程按钮的提示：打开着远端目录时说明所在的主机和连接状态。
+    fn remote_tip(&self) -> Cow<'static, str> {
+        let Some(location) = self.editor.root().and_then(winc_backend::locate) else {
+            return t!("workspace-start-remote").into();
+        };
+        let host = location.target;
+        let disconnected = !winc_backend::remote::is_connected(&host);
+        let stalled = !disconnected && winc_backend::remote::is_stalled(&host);
+        let Some((container, ssh_host)) = host.container() else {
+            let host = host.as_str();
+            return match (disconnected, stalled) {
+                (true, _) => t!("workspace-remote-status-lost", host = host),
+                (_, true) => t!("workspace-remote-status-stalled", host = host),
+                _ => t!("workspace-remote-status-connected", host = host),
+            }
+            .into();
+        };
+        let shown = match ssh_host {
+            Some(ssh_host) => format!("{container} @ {}", ssh_host.as_str()),
+            None => container.to_owned(),
+        };
+        let shown = shown.as_str();
+        match (disconnected, stalled) {
+            (true, _) => t!("workspace-remote-container-lost", host = shown),
+            (_, true) => t!("workspace-remote-container-stalled", host = shown),
+            _ => t!("workspace-remote-container-connected", host = shown),
+        }
+        .into()
+    }
+
+    /// 返回提示历史按钮的外观：有错过的警告或出错时使用其中最严重一种的图标和颜色。
+    fn notices_look(&self) -> ButtonLook {
+        let p = &self.palette;
+        let (icon, color): (DrawIcon, _) = match self.notices.missed() {
+            None => (
+                |f, at, _, color, clip| icons::bell(f, at, color, clip),
+                None,
+            ),
+            Some(NoticeKind::Info) => (
+                |f, at, _, color, clip| icons::info(f, at, color, clip),
+                Some(p.accent),
+            ),
+            Some(NoticeKind::Done) => (
+                |f, at, _, color, clip| icons::done(f, at, color, clip),
+                Some(p.git_added),
+            ),
+            Some(NoticeKind::Warning) => (
+                |f, at, _, color, clip| icons::warning(f, at, color, clip),
+                Some(p.warning),
+            ),
+            Some(NoticeKind::Error) => (
+                |f, at, _, color, clip| icons::error(f, at, color, clip),
+                Some(p.error),
+            ),
+        };
+        ButtonLook {
+            color,
+            ..ButtonLook::plain(icon)
+        }
     }
 }

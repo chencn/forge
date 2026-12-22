@@ -123,6 +123,8 @@ pub struct Hits {
     pub(crate) diff: Vec<(Rect, DiffTarget)>,
     /// 状态栏右侧各可点击项的区域。
     pub(crate) status: Vec<(Rect, StatusItem)>,
+    /// 状态栏内置按钮（`STATUS`）的区域与动作，绘制时填入。
+    pub(crate) status_buttons: Vec<(Rect, winc_keymap::Action)>,
     pub(crate) plugin_status: Vec<(Rect, usize)>,
     /// 文件树标题行上插件按钮的区域，绘制时填入。
     pub(crate) plugin_sidebar: Vec<(Rect, usize)>,
@@ -274,6 +276,7 @@ impl Hits {
             toolbar,
             diff,
             status,
+            status_buttons,
             plugin_status,
             plugin_sidebar,
             crumbs,
@@ -359,6 +362,7 @@ impl Hits {
         toolbar.clear();
         diff.clear();
         status.clear();
+        status_buttons.clear();
         plugin_status.clear();
         plugin_sidebar.clear();
         crumbs.clear();

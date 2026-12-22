@@ -1,14 +1,27 @@
 //! 状态栏上 Markdown 文档的字数：整篇的字数，有选区时另有选中部分的字数。
 //!
 //! 在后台数（`winc_preview::markdown::words`），按文档、版本和选区缓存：打字时不在界面线程上
-//! 读整篇，结果出来之前显示上一次的数。
+//! 读整篇，结果出来之前显示上一次的数。选区取自源文本，或在预览中取自预览的文字。
 
 use std::sync::mpsc;
 
 use super::*;
 
-/// 数字数的依据：文档、版本和选区（字符位置，没有选区时为 0..0）。
-type Key = (DocumentId, u64, usize, usize);
+/// 选区的位置：没有选区时为 `Source(0, 0)`。
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(in crate::app) enum Span {
+    /// 源文本中的字符位置。
+    Source(usize, usize),
+    /// 预览文字中的字符偏移，`serial` 是预览解析结果的序号，重新解析后偏移不再对应原来的文字。
+    Preview {
+        serial: usize,
+        from: usize,
+        to: usize,
+    },
+}
+
+/// 数字数的依据：文档、版本和选区。
+type Key = (DocumentId, u64, Span);
 /// 数完的结果：依据、整篇的字数、选中部分的字数。
 type Counted = (Key, usize, usize);
 
@@ -41,11 +54,20 @@ impl App {
         {
             return None;
         }
-        let (from, to) = match doc.selection.is_empty() {
-            true => (0, 0),
-            false => (doc.selection.from(), doc.selection.to()),
+        let md = &self.preview.markdown;
+        // 可直接编辑的预览中，选区记在文档上。
+        let in_preview = self.markdown_focused() && md.doc == Some(doc.id);
+        let span = match (in_preview, md.selection) {
+            (true, Some((a, b))) if a != b => Span::Preview {
+                serial: md.parse_serial,
+                from: a.min(b),
+                to: a.max(b),
+            },
+            (true, _) => Span::Source(0, 0),
+            (false, _) if doc.selection.is_empty() => Span::Source(0, 0),
+            (false, _) => Span::Source(doc.selection.from(), doc.selection.to()),
         };
-        Some((doc.id, doc.revision, from, to))
+        Some((doc.id, doc.revision, span))
     }
 
     /// 每帧绘制之前调用：当前文档的字数过期、又没有在数时交给后台数。
@@ -60,20 +82,31 @@ impl App {
         let Some(rope) = self.editor.active().and_then(|d| d.text().rope()).cloned() else {
             return;
         };
+        // 预览中选中的文字只在开始数的这一刻取，数的过程在后台。
+        let picked = match key.2 {
+            Span::Preview { .. } => self.markdown_selected_text(),
+            Span::Source(..) => None,
+        };
         // 同一版本只换了选区时沿用整篇的字数。
         let known = (words.done)
-            .filter(|((id, revision, ..), ..)| (*id, *revision) == (key.0, key.1))
+            .filter(|((id, revision, _), ..)| (*id, *revision) == (key.0, key.1))
             .map(|(_, total, _)| total);
         self.status.words.running = Some(key);
         let sender = self.status.words.results.0.clone();
         self.spawn_then(UserEvent::Counted, move || {
-            let (_, _, from, to) = key;
             let len = rope.len_chars();
             let total =
                 known.unwrap_or_else(|| winc_preview::markdown::words::count(rope.chunks()));
-            let selected = match (from.min(len), to.min(len)) {
-                (a, b) if a < b => winc_preview::markdown::words::count(rope.slice(a..b).chunks()),
-                _ => 0,
+            let selected = match key.2 {
+                Span::Preview { .. } => picked
+                    .as_deref()
+                    .map_or(0, |text| winc_preview::markdown::words::count([text])),
+                Span::Source(from, to) => match (from.min(len), to.min(len)) {
+                    (a, b) if a < b => {
+                        winc_preview::markdown::words::count(rope.slice(a..b).chunks())
+                    }
+                    _ => 0,
+                },
             };
             let _ = sender.send((key, total, selected));
         });

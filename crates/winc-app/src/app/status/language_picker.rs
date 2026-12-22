@@ -73,14 +73,21 @@ impl LanguageRow {
 
 /// 非空查询 `needle` 与语言 `row` 的匹配等级，越小越靠前；不匹配时为 `None`。
 ///
-/// 查询恰好是该语言的一个扩展名时排在最前（`ts`、`md`），其次是名字中连续出现，最后是分散出现
-/// （见 [`rate`]）。
+/// 查询恰好是该语言的标识或扩展名（允许带前导 `.`，如 `ts`、`.py`、`cpp`）时排在最前，
+/// 其次是名字中连续出现，最后是分散出现（见 [`rate`]）。
 fn rank(needle: &[char], row: LanguageRow, languages: &[&'static Language]) -> Option<(u8, u32)> {
     if let LanguageRow::Language(i) = row
         && let Some(language) = languages.get(i)
     {
         let query: String = needle.iter().collect();
-        if language.extensions.iter().any(|e| *e == query) {
+        let ext = query.strip_prefix('.').unwrap_or(&query);
+        if !ext.is_empty()
+            && (language.id.eq_ignore_ascii_case(ext)
+                || language
+                    .extensions
+                    .iter()
+                    .any(|e| e.eq_ignore_ascii_case(ext)))
+        {
             return Some((0, 0));
         }
     }
@@ -99,6 +106,7 @@ impl App {
         self.finish_name_input();
         let picker = &mut self.overlays.picker;
         picker.places = None;
+        picker.log_choices = None;
         picker.branch_rows = None;
         picker.location_rows = None;
         picker.folders = false;
@@ -107,6 +115,7 @@ impl App {
         picker.remote = None;
         picker.languages = true;
         picker.wsl_distros = false;
+        picker.tab_windows = None;
         picker.snippets = false;
         picker.python = None;
         picker.notices = false;
@@ -194,5 +203,41 @@ impl App {
             LanguageRow::Language(i) => MenuCommand::UseLanguage(i),
         };
         self.run_status_command(command, id);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::app::input::context_menu::{MenuEntry, document_language_menu};
+
+    #[test]
+    fn language_menu_and_picker_support_search_and_extension_queries() {
+        let all = winc_syntax::languages();
+        let untitled = document_language_menu(all, false, &[], true);
+        assert_eq!(
+            untitled.first(),
+            Some(&MenuEntry::Item(MenuCommand::SearchLanguage, true))
+        );
+        assert_eq!(untitled.get(1), Some(&MenuEntry::Separator));
+
+        let settings_menu = document_language_menu(all, false, &[], false);
+        assert_eq!(
+            settings_menu.first(),
+            Some(&MenuEntry::Item(MenuCommand::UsePlainText, true))
+        );
+
+        let py = all
+            .iter()
+            .position(|l| l.extensions.contains(&"py"))
+            .unwrap();
+        assert_eq!(
+            rank(&needle(".py"), LanguageRow::Language(py), all),
+            Some((0, 0))
+        );
+        assert_eq!(
+            rank(&needle("py"), LanguageRow::Language(py), all),
+            Some((0, 0))
+        );
     }
 }

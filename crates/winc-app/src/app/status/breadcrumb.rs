@@ -74,7 +74,7 @@ fn folder_icon(name: &str, is_dir: bool) -> Option<Snapshot> {
         if is_dir {
             return Some(tint(&icons.folder, icons.folder_color));
         }
-        let (glyph, [dark, light]) = crate::theme::file_kind(name);
+        let (glyph, [dark, light]) = winc_theme::file_kind(name);
         let image = &icons.files.iter().find(|(g, _)| *g == glyph)?.1;
         Some(tint(
             image,
@@ -416,6 +416,7 @@ impl App {
             popup.current = Some(current);
             self.overlays.context_menu = Some(ContextMenu {
                 target: crate::app::input::context_menu::MenuTarget::Folder,
+                log_root: None,
                 entries: Vec::new(),
                 branches: Vec::new(),
                 stashes: Vec::new(),
