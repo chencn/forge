@@ -398,7 +398,10 @@ impl App {
                 Pick::Open | Pick::BackgroundImage => t!("cmd-open-file"),
                 Pick::OpenProject => t!("cmd-open-project"),
                 Pick::KeyFile => t!("workspace-remote-dialog-key-choose"),
-                Pick::OpenFolder | Pick::ProjectFolder | Pick::FolderOf(_) | Pick::WorktreeFolder => {
+                Pick::OpenFolder
+                | Pick::ProjectFolder
+                | Pick::FolderOf(_)
+                | Pick::WorktreeFolder => {
                     t!("cmd-open-folder")
                 }
                 Pick::AddFolder => t!("cmd-add-folder"),
@@ -567,7 +570,10 @@ impl App {
         match kind {
             Pick::Open => self.open_picked_file(&path),
             Pick::OpenFolder | Pick::FolderOf(_) | Pick::WslFolder(_) => self.open_path(&path),
-            Pick::ProjectFolder => self.link.shared.request(crate::winc::Request::OpenProject(path)),
+            Pick::ProjectFolder => self
+                .link
+                .shared
+                .request(crate::winc::Request::OpenProject(path)),
             Pick::WorktreeFolder => self.worktree_folder_picked(path),
             Pick::AddFolder => self.add_folder(&path),
             Pick::BackgroundImage => self.set_background_image(Some(path)),

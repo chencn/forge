@@ -16,12 +16,12 @@ use winc_config::{
     ConfigProblem, RunConfig, affects_detected_configs, create_run_configs, detected_run_configs,
     load_run_configs, run_configs_path,
 };
-use winc_i18n::t;
 use winc_editor::DocumentId;
+use winc_i18n::t;
 use winc_pty::protocol::ToHelper;
 
-use super::helper::{Integration, Launch, default_shell_applies, environment, launch, os_bytes};
 use super::groups::TermGroup;
+use super::helper::{Integration, Launch, default_shell_applies, environment, launch, os_bytes};
 use super::{HeaderHit, TermTab};
 use crate::app::NoticeKind;
 use crate::app::input::context_menu::menu_below;
@@ -132,7 +132,11 @@ fn resolve_java_source(folder: &Path, command: &str) -> Option<PathBuf> {
     for word in &words {
         if word.to_ascii_lowercase().ends_with(".java") {
             let raw = PathBuf::from(word);
-            let candidate = if raw.is_absolute() { raw } else { folder.join(raw) };
+            let candidate = if raw.is_absolute() {
+                raw
+            } else {
+                folder.join(raw)
+            };
             if candidate.is_file() {
                 return Some(candidate);
             }
@@ -240,9 +244,7 @@ impl RunEntry {
         let tool = raw
             .split(|c: char| c.is_whitespace() || c == ';' || c == '&' || c == '|')
             .map(|word| word.trim_matches(|c| c == '"' || c == '\''))
-            .find(|word| {
-                !word.is_empty() && (!word.contains('=') || word.starts_with('='))
-            })
+            .find(|word| !word.is_empty() && (!word.contains('=') || word.starts_with('=')))
             .unwrap_or("");
         let name = tool
             .rsplit(['/', '\\'])
@@ -270,8 +272,9 @@ impl RunEntry {
             | "poetry" | "pipenv" => RunIconKind::Python,
             "dotnet" => RunIconKind::DotNet,
             "lein" | "clojure" | "clj" => RunIconKind::Clojure,
-            "cmake" | "make" | "ctest" | "gcc" | "g++" | "clang" | "cl" | "ninja"
-            | "msbuild" => RunIconKind::Cpp,
+            "cmake" | "make" | "ctest" | "gcc" | "g++" | "clang" | "cl" | "ninja" | "msbuild" => {
+                RunIconKind::Cpp
+            }
             "flutter" | "dart" => RunIconKind::Dart,
             "deno" => RunIconKind::Deno,
             "mix" | "elixir" | "iex" => RunIconKind::Elixir,
@@ -1280,9 +1283,7 @@ impl App {
                         self.hits
                             .toolbar
                             .iter()
-                            .find(|(_, button)| {
-                                *button == crate::app::ToolbarButton::RunConfig
-                            })
+                            .find(|(_, button)| *button == crate::app::ToolbarButton::RunConfig)
                             .map(|(rect, _)| *rect)
                     });
                 if let Some(anchor) = anchor {
@@ -1449,9 +1450,12 @@ impl App {
         let current = self.terminal.group_at;
         let groups: Vec<usize> = self.terminal.dock_groups(super::Dock::Primary).collect();
         let mut found = None;
-        for at in groups.iter().copied().filter(|&at| at == current).chain(
-            groups.iter().copied().filter(|&at| at != current),
-        ) {
+        for at in groups
+            .iter()
+            .copied()
+            .filter(|&at| at == current)
+            .chain(groups.iter().copied().filter(|&at| at != current))
+        {
             let index = self
                 .terminal
                 .group_tabs(at)
@@ -1753,7 +1757,11 @@ impl App {
                 app.blur_terminal_tab();
                 let t = &mut app.terminal;
                 let active = t.active;
-                let active_id = t.tabs.get(active).filter(|tab| tab.run.is_some()).map(|tab| tab.id);
+                let active_id = t
+                    .tabs
+                    .get(active)
+                    .filter(|tab| tab.run.is_some())
+                    .map(|tab| tab.id);
                 let mut kept = Vec::with_capacity(t.tabs.len());
                 let mut removed = Vec::new();
                 let mut kept_active = None;
@@ -1855,7 +1863,8 @@ impl App {
         };
         self.finish_terminal_rename(true);
         let active_id = self.with_terminal_group(
-            self.editor_terminal_group(document).unwrap_or(self.terminal.group_at),
+            self.editor_terminal_group(document)
+                .unwrap_or(self.terminal.group_at),
             |app| app.terminal.tabs.get(app.terminal.active).map(|tab| tab.id),
         );
         let tabs = self.release_run_pane_group(document);

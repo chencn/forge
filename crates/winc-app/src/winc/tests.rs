@@ -59,7 +59,8 @@ impl Winc {
 
     /// 测试用：模拟界面发起打开项目请求。
     pub(crate) fn request_open_project_for_test(&mut self, folder: &Path) {
-        self.shared.request(Request::OpenProject(folder.to_path_buf()));
+        self.shared
+            .request(Request::OpenProject(folder.to_path_buf()));
     }
 
     /// 测试用：执行窗口记录里排队的请求（启动恢复场景没有事件循环）。
@@ -121,11 +122,8 @@ impl Winc {
         self.windows
             .iter()
             .flat_map(|slot| {
-                std::iter::once((slot.key, &slot.app)).chain(
-                    slot.parked
-                        .iter()
-                        .map(|p| (p.key, &p.app)),
-                )
+                std::iter::once((slot.key, &slot.app))
+                    .chain(slot.parked.iter().map(|p| (p.key, &p.app)))
             })
             .filter_map(|(key, app)| Some((key, app.editor.root()?.to_path_buf())))
             .collect()

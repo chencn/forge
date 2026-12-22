@@ -996,11 +996,7 @@ impl App {
             MenuTarget::RunMore => {
                 let active_run = self.terminal.tab().is_some_and(|tab| tab.run.is_some());
                 let running = self.run_config_running();
-                let has_run_tabs = self
-                    .terminal
-                    .tabs
-                    .iter()
-                    .any(|tab| tab.run.is_some());
+                let has_run_tabs = self.terminal.tabs.iter().any(|tab| tab.run.is_some());
                 vec![
                     MenuEntry::Item(MenuCommand::RunRerun, active_run),
                     MenuEntry::Item(MenuCommand::RunStop, running),

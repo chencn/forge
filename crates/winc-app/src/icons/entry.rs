@@ -97,7 +97,11 @@ fn resolve_file_icon_path(base_name: &str) -> &'static str {
         return hit;
     }
     if lower.starts_with("docker") {
-        return t.file_name.get("docker-compose.yml").copied().unwrap_or(data::DEFAULT_FILE);
+        return t
+            .file_name
+            .get("docker-compose.yml")
+            .copied()
+            .unwrap_or(data::DEFAULT_FILE);
     }
     for suffix in &t.suffix_keys {
         let tail = format!(".{suffix}");
@@ -136,7 +140,11 @@ fn folder_kind(name: &str, path: Option<&Path>) -> &'static str {
             }
             if parts[i] == "src" && sets.contains(&parts[i + 1]) && parts[i + 2] == "resources" {
                 if parts.len() == i + 3 {
-                    return if parts[i + 1] == "test" { "testResources" } else { "resources" };
+                    return if parts[i + 1] == "test" {
+                        "testResources"
+                    } else {
+                        "resources"
+                    };
                 }
                 break;
             }
@@ -149,7 +157,11 @@ fn folder_kind(name: &str, path: Option<&Path>) -> &'static str {
             if parts[i] == "src" && sets.contains(&parts[i + 1]) && langs.contains(&parts[i + 2]) {
                 let below = parts.len() - (i + 3);
                 if below == 0 {
-                    return if norm.contains("/src/test/") { "test" } else { "source" };
+                    return if norm.contains("/src/test/") {
+                        "test"
+                    } else {
+                        "source"
+                    };
                 }
                 return "package";
             }
@@ -210,8 +222,16 @@ mod java_kind {
         };
         while i < bytes.len() {
             let c = bytes[i];
-            let next2 = if i + 1 < bytes.len() { &bytes[i..i + 2] } else { &bytes[i..] };
-            let next3 = if i + 2 < bytes.len() { &bytes[i..i + 3] } else { &bytes[i..] };
+            let next2 = if i + 1 < bytes.len() {
+                &bytes[i..i + 2]
+            } else {
+                &bytes[i..]
+            };
+            let next3 = if i + 2 < bytes.len() {
+                &bytes[i..i + 3]
+            } else {
+                &bytes[i..]
+            };
             match state {
                 State::Code => {
                     if next2 == b"//" {
@@ -277,7 +297,9 @@ mod java_kind {
                     } else {
                         push_masked(&mut out, c);
                         i += 1;
-                        if (state == State::Str && c == b'"') || (state == State::Char && c == b'\'') {
+                        if (state == State::Str && c == b'"')
+                            || (state == State::Char && c == b'\'')
+                        {
                             state = State::Code;
                         }
                     }
@@ -449,7 +471,10 @@ mod java_kind {
                 "enum" => return Some("java.enum"),
                 "record" => return Some("java.record"),
                 _ => {
-                    let decl_end = masked[end..].find('{').map(|p| end + p).unwrap_or(masked.len());
+                    let decl_end = masked[end..]
+                        .find('{')
+                        .map(|p| end + p)
+                        .unwrap_or(masked.len());
                     let tail = &masked[end..decl_end];
                     if extends_exception(tail) {
                         return Some("java.exception");
@@ -546,7 +571,13 @@ pub fn draw_entry_icon(
                     if let Some(svg) = table.get(kind).copied() {
                         let key = format!("{}:{kind}", if dark { "J" } else { "j" });
                         if let Some(pixels) = rasterize(key, svg, px) {
-                            frame.pixels_scaled(rect, pixels.width, pixels.height, &pixels.rgba, clip);
+                            frame.pixels_scaled(
+                                rect,
+                                pixels.width,
+                                pixels.height,
+                                &pixels.rgba,
+                                clip,
+                            );
                             return true;
                         }
                     }
@@ -578,7 +609,11 @@ pub fn draw_entry_icon(
         let kind = folder_kind(base, path);
         if kind != "plain" {
             let t = tables();
-            let table = if dark { &t.folder_dark } else { &t.folder_light };
+            let table = if dark {
+                &t.folder_dark
+            } else {
+                &t.folder_light
+            };
             if let Some(svg) = table.get(kind).copied() {
                 let key = format!("{}:{kind}", if dark { "F" } else { "f" });
                 if let Some(pixels) = rasterize(key, svg, px) {

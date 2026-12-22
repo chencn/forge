@@ -141,10 +141,7 @@ fn global_search_finds_opens_and_replaces() {
         search_button.x + search_button.w / 2.0,
         search_button.y + search_button.h / 2.0,
     );
-    assert_eq!(
-        app.pointer.hover,
-        Hover::Toolbar(ToolbarButton::Search)
-    );
+    assert_eq!(app.pointer.hover, Hover::Toolbar(ToolbarButton::Search));
     app.on_mouse_down(MouseButton::Left);
     app.on_mouse_up(MouseButton::Left);
     assert_eq!(app.panels.sidebar.view, SidebarView::Search);

@@ -732,9 +732,14 @@ impl App {
         if t.error.is_none() {
             // 分组索引在启动普通标签时可能因空栏整理而移动，运行页签按文档重新定位。
             let run_tab_group = run_tab_document
-                .and_then(|document| t.groups.iter().position(|group| group.editor == Some(document)))
+                .and_then(|document| {
+                    t.groups
+                        .iter()
+                        .position(|group| group.editor == Some(document))
+                })
                 .or(run_tab_group);
-            let group = run_tab_group.unwrap_or_else(|| t.last_dock_group(Dock::Primary).unwrap_or(0));
+            let group =
+                run_tab_group.unwrap_or_else(|| t.last_dock_group(Dock::Primary).unwrap_or(0));
             let (size, slack) = geometry
                 .get(group)
                 .copied()

@@ -99,7 +99,11 @@ impl App {
             let Some(document) = self.terminal.editor_at(at) else {
                 continue;
             };
-            if self.editor.document(document).is_some_and(|doc| doc.run_pane) {
+            if self
+                .editor
+                .document(document)
+                .is_some_and(|doc| doc.run_pane)
+            {
                 continue;
             }
             let Some(tab) = self.terminal.group_tabs(at).first() else {
@@ -493,11 +497,7 @@ impl App {
         }
         let busy = self.terminal.groups.iter().enumerate().any(|(at, group)| {
             group.editor.is_some_and(|id| {
-                documents.contains(&id)
-                    && !self
-                        .editor
-                        .document(id)
-                        .is_some_and(|doc| doc.run_pane)
+                documents.contains(&id) && !self.editor.document(id).is_some_and(|doc| doc.run_pane)
             }) && self
                 .terminal
                 .group_tabs(at)
@@ -597,4 +597,3 @@ impl App {
         }
     }
 }
-

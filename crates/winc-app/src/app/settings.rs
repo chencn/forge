@@ -223,16 +223,6 @@ pub struct FormatRow {
     pub removal: Option<crate::app::input::context_menu::MenuCommand>,
 }
 
-impl Listed {
-    /// 返回 `task`（格式化或修复）那一组列出的语言。
-    fn of(&mut self, task: Task) -> &mut Vec<&'static str> {
-        match task {
-            Task::Format => &mut self.format,
-            Task::Fix => &mut self.fix,
-        }
-    }
-}
-
 impl SettingsState {
     /// 返回设置项 `setting`（`FormatCommand`、`FixCommand` 或 `LspCommand`）那一行上显示的内容。
     pub fn tool_row(&self, setting: Setting) -> Option<&FormatRow> {
@@ -697,8 +687,7 @@ impl App {
         let row = layout.row(Setting::Version)?;
         let measure = |text: &str| {
             (self.frame.renderer.as_ref()).map_or(0.0, |r| {
-                r.font_system()
-                    .measure(Font::ui(self.fonts.ui_small), text)
+                r.font_system().measure(Font::ui(self.fonts.ui_small), text)
             })
         };
         let content = measure(crate::layout::tagline()) + crate::layout::LINK_ICON_W;

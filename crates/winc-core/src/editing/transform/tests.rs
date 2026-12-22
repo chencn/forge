@@ -76,6 +76,32 @@ fn sorting_sorts_the_selected_lines_or_the_whole_file() {
 }
 
 #[test]
+#[test]
+fn removing_lines_keeps_line_endings_and_the_final_newline_state() {
+    let dups = remove_duplicate_lines;
+    let blanks = remove_blank_lines;
+    // 选区在一行之内：处理整个文件，CRLF 保留，末尾的换行符不是空行。
+    let (out, sel) = run("a\r\nb\r\na\r\nb\r\n", Selection::point(1), dups).unwrap();
+    assert_eq!(out, "a\r\nb\r\n");
+    assert_eq!(sel, Selection::point(1));
+    let (out, _) = run(" \r\na\r\n\t\r\nb\r\n\r\n", Selection::point(0), blanks).unwrap();
+    assert_eq!(out, "a\r\nb\r\n");
+    assert!(run("a\nb\n", Selection::point(0), blanks).is_none());
+    // 最后一行没有换行符：删掉它时前一行的换行符一并删去，文件末尾仍没有换行符。
+    let (out, _) = run("a\nb\na", Selection::point(0), dups).unwrap();
+    assert_eq!(out, "a\nb");
+    let (out, _) = run("a\n\n  ", Selection::point(0), blanks).unwrap();
+    assert_eq!(out, "a");
+    // 选区覆盖多行：只处理选中的行，选区端点落在有效位置。
+    let (out, sel) = run("x\nx\n\n\nx\n", Selection::new(2, 6), dups).unwrap();
+    assert_eq!(out, "x\nx\n\nx\n");
+    assert_eq!(sel, Selection::new(2, 5));
+    let (out, sel) = run("x\nx\n\n\nx\n", Selection::new(2, 6), blanks).unwrap();
+    assert_eq!(out, "x\nx\nx\n");
+    assert_eq!(sel, Selection::new(2, 4));
+}
+
+
 fn joining_lines_drops_indentation_and_keeps_one_space() {
     let (out, sel) = run("if x {\n    a();\n}", Selection::point(2), join_lines).unwrap();
     assert_eq!(out, "if x { a();\n}");

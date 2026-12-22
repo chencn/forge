@@ -9,14 +9,7 @@ use winc_editor::goto::{self, TargetPos};
 use super::*;
 use crate::layout::PickerParts;
 
-/// 结果列表中一行的高度（逻辑像素）。
-///
-/// 取 24：容纳一行正文文字并留出上下留白，与文件树的行高相同。
-pub const PICKER_ROW: f32 = 24.0;
-/// 结果列表上下的留白（逻辑像素）。
-///
-/// 第一条与输入框下方的分隔线、最后一条与卡片底边之间留出此距离。
-pub const PICKER_PAD: f32 = 6.0;
+pub use crate::layout::{PICKER_PAD, PICKER_ROW, PLACES_FOOTER};
 /// 文件图标左边缘到卡片左边缘的距离（逻辑像素）。
 ///
 /// 输入框行的放大镜与结果行的文件图标在竖直方向上对齐。
@@ -28,8 +21,6 @@ pub const PICKER_TEXT_X: f32 = 40.0;
 
 /// 结果列表最多同时显示的行数（行）；结果更多时滚动。
 pub const PICKER_MAX_ROWS: usize = 10;
-/// 位置浮窗（定义、用法、书签）底栏的高度（逻辑像素）：显示选中项的完整路径。
-pub const PLACES_FOOTER: f32 = 28.0;
 /// 位置浮窗的宽度（逻辑像素）：放得下文件名、行号和一行代码；窄窗口下随编辑区收窄。
 const PLACES_WIDTH: f32 = 720.0;
 /// 位置浮窗与名字所在行之间的间距（逻辑像素）。

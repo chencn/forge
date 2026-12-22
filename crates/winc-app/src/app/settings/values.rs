@@ -62,6 +62,9 @@ impl App {
         } else if setting == Setting::SmoothCaret {
             let choice = self.config.smooth_caret_movement.unwrap_or_default();
             (crate::layout::smooth_caret_label(choice).to_owned(), false)
+        } else if setting == Setting::OpenFolderInNewWindow {
+            let label = crate::layout::open_folder_label(self.config.open_folder_in_new_window);
+            (label.to_owned(), false)
         } else if setting == Setting::DropFolder {
             let choice = self.config.drop_folder.unwrap_or_default();
             (crate::layout::drop_folder_label(choice).to_owned(), false)

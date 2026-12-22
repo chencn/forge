@@ -65,7 +65,6 @@ const PICTURE: &[StatusKey] = &[
 /// PDF 预览组的项。
 const PDF: &[StatusKey] = &[StatusKey::PdfPage];
 
-
 /// 更新按钮中图标所占的宽度（逻辑像素）：直径 11 的图标，加上与文字之间的间距。
 const UPDATE_ICON: f32 = 16.0;
 
@@ -845,7 +844,6 @@ fn draw_command_line(app: &mut App, frame: &mut Frame<'_>) {
     app.hits.crumbs = Vec::new();
     app.hits.status = Vec::new();
 }
-
 
 /// 在 `right` 左边排一个墨迹宽 `ink` 的图标按钮，`right` 左移该宽度与 [`ICON_GAP`]（乘以
 /// `share`：开关模块时左边各项跟着滑动）；返回按钮底色的范围和图标的中心。

@@ -9,6 +9,7 @@ pub(super) const LSP: &[Field] = &[
     bool_field!("enabled", lsp_enabled),
     bool_field!("autoStart", lsp_auto_start),
     bool_field!("inlayHints", lsp_inlay_hints),
+    bool_field!("problems", lsp_problems),
     Field {
         key: "initializeTimeout",
         hint: Hint::Number,

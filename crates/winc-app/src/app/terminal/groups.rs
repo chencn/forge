@@ -264,7 +264,8 @@ impl TerminalPanel {
             return false;
         }
         // 编辑器栏（运行工具窗口页签可以暂时没有运行会话）不参与换成别的栏。
-        if self.groups.len() > 1 && self.tabs.is_empty() && self.editor_at(self.group_at).is_none() {
+        if self.groups.len() > 1 && self.tabs.is_empty() && self.editor_at(self.group_at).is_none()
+        {
             let dock = self.group_dock(self.group_at);
             let nearest = |at: &usize| at.abs_diff(self.group_at);
             let next = self

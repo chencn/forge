@@ -23,8 +23,8 @@ use crate::app::Focus;
 use crate::app::MARK_W;
 use crate::app::terminal::strip::{TAB_GAP, TAB_STANDARD};
 use crate::app::terminal::{
-    BAND_X, BlockHit, Dock, FIND_OPTIONS_MIN, FindPart, HEADER, HeaderHit, RUN_TOOLBAR_H, TabEnd, TermTab, ViewRow,
-    format_duration, header_height, tab_inset,
+    BAND_X, BlockHit, Dock, FIND_OPTIONS_MIN, FindPart, HEADER, HeaderHit, RUN_TOOLBAR_H, TabEnd,
+    TermTab, ViewRow, format_duration, header_height, tab_inset,
 };
 use crate::theme::{BUTTON, BUTTON_GAP, BUTTON_SMALL, RADIUS_TAB, TOGGLE_W, readable};
 
@@ -40,11 +40,7 @@ pub(super) const TAB_TEXT_X: f32 = 8.0;
 pub(super) fn tab_text_x(tab: &TermTab) -> f32 {
     if tab.run.is_some() {
         // 运行会话页签：左 8 + 13 图标 + 6 间隔；运行/失败时再多一颗 7px 状态点和 6 间隔。
-        if run_tab_has_dot(tab) {
-            40.0
-        } else {
-            27.0
-        }
+        if run_tab_has_dot(tab) { 40.0 } else { 27.0 }
     } else if tab.group_mark().is_some() {
         20.0
     } else {
@@ -106,7 +102,15 @@ fn draw_run_pane_empty(app: &mut App, frame: &mut Frame<'_>) {
     frame.rect_clipped(area, RADIUS_ISLAND, p.editor_bg, area);
     let header = Rect::new(area.x + 12.0, area.y, (area.w - 12.0).max(0.0), 32.0);
     let title = t!("run-pane-title");
-    label(frame, app, 11.0, (area.x + 12.0, header), title, p.text_muted, area);
+    label(
+        frame,
+        app,
+        11.0,
+        (area.x + 12.0, header),
+        title,
+        p.text_muted,
+        area,
+    );
     let mut hits = Vec::new();
     // 标题栏右侧和 Git/终端一致：第一个按钮把面板作为编辑器页签显示，第二个收起面板。
     let by = area.y + (32.0 - 24.0) / 2.0;
@@ -876,7 +880,11 @@ fn draw_forge_header(
     app.note_stop_button();
     let palette = std::sync::Arc::clone(&app.palette);
     let p = &*palette;
-    let height = if in_editor { HEADER } else { header_height(card) };
+    let height = if in_editor {
+        HEADER
+    } else {
+        header_height(card)
+    };
     let header = Rect::new(card.x, card.y, card.w, height);
     let y = card.y + (header.h - TAB_H) / 2.0;
     let overlaps_header = |rect: Rect| rect.y < header.bottom() && rect.bottom() > header.y;
@@ -911,8 +919,7 @@ fn draw_forge_header(
             && app.run.pane_open
             && app.terminal.editor_at(at).is_none()
             && app.terminal.group_dock(at) == Dock::Primary);
-    let is_run = run_window
-        || app.terminal.tab().is_some_and(|tab| tab.run.is_some());
+    let is_run = run_window || app.terminal.tab().is_some_and(|tab| tab.run.is_some());
     let title = if is_run {
         t!("run-pane-title")
     } else {
@@ -921,7 +928,15 @@ fn draw_forge_header(
     let title_size = 11.0;
     let title_w = frame.measure(Font::ui(title_size), title).ceil();
     if left + title_w <= right_left {
-        label(frame, app, title_size, (left, header), title, p.text_muted, header);
+        label(
+            frame,
+            app,
+            title_size,
+            (left, header),
+            title,
+            p.text_muted,
+            header,
+        );
     }
     let tabs_left = (left + title_w + 2.0).min(right_left);
 
@@ -945,13 +960,13 @@ fn draw_forge_header(
         0.0
     };
     let max_right = right_left - 2.0;
-    let room = (max_right - actions_w - if actions_w > 0.0 { TAB_GAP } else { 0.0 } - tabs_left)
-        .max(0.0);
+    let room =
+        (max_right - actions_w - if actions_w > 0.0 { TAB_GAP } else { 0.0 } - tabs_left).max(0.0);
     let area = Rect::new(tabs_left, header.y, room, header.h).intersect(header);
     let (new_x, mut hits) = tabs::draw_header_tabs(app, frame, area, y);
     let mut bx = new_x.min((max_right - actions_w).max(tabs_left));
-    let has_tab = app.terminal.tab().is_some()
-        && app.tab_visible_in_window(at, app.terminal.active);
+    let has_tab =
+        app.terminal.tab().is_some() && app.tab_visible_in_window(at, app.terminal.active);
 
     let secondary = forge_secondary(p);
     let disabled_ink = secondary.alpha(secondary.a * 0.4);
@@ -1133,10 +1148,10 @@ fn draw_run_toolbar(
     let muted = forge_muted(p);
     let dim = |color: Color| color.alpha(color.a * 0.4);
     let mut draw_button = |frame: &mut Frame<'_>,
-                       rect: Rect,
-                       hit: HeaderHit,
-                       enabled: bool,
-                       draw: &dyn Fn(&mut Frame<'_>, Rect)| {
+                           rect: Rect,
+                           hit: HeaderHit,
+                           enabled: bool,
+                           draw: &dyn Fn(&mut Frame<'_>, Rect)| {
         if enabled && app.pointer.hover == Hover::TerminalHeader(hit) {
             frame.rect_clipped(rect, RADIUS_ROW, p.hover, bar);
         }
@@ -1149,7 +1164,11 @@ fn draw_run_toolbar(
     // 重跑（`RerunIcon` 14）。
     let rerun = Rect::new(x, y, act, act);
     let rerun_hit = HeaderHit::Run(RunButton::Start);
-    let rerun_arrow = if active_run { forge_run_color(p) } else { dim(muted) };
+    let rerun_arrow = if active_run {
+        forge_run_color(p)
+    } else {
+        dim(muted)
+    };
     let rerun_arc = if active_run { tertiary } else { dim(tertiary) };
     draw_button(frame, rerun, rerun_hit, active_run, &|frame, rect| {
         icons::forge::rerun_two(frame, center(rect), 14.0, rerun_arrow, rerun_arc, bar);
@@ -1187,25 +1206,43 @@ fn draw_run_toolbar(
     // 滚动到底部图标（14 号）。
     let scroll = Rect::new(x, y, act, act);
     let scroll_color = plain(HeaderHit::RunScrollEnd, active_run);
-    draw_button(frame, scroll, HeaderHit::RunScrollEnd, active_run, &|frame, rect| {
-        icons::forge::scroll_to_end(frame, center(rect), 14.0, scroll_color, bar);
-    });
+    draw_button(
+        frame,
+        scroll,
+        HeaderHit::RunScrollEnd,
+        active_run,
+        &|frame, rect| {
+            icons::forge::scroll_to_end(frame, center(rect), 14.0, scroll_color, bar);
+        },
+    );
     x = scroll.right() + 2.0;
 
     // 查找（lucide `Search` 14）。
     let find = Rect::new(x, y, act, act);
     let find_color = plain(HeaderHit::FindOpen, active_run);
-    draw_button(frame, find, HeaderHit::FindOpen, active_run, &|frame, rect| {
-        icons::forge::search_lucide(frame, center(rect), 14.0, find_color, bar);
-    });
+    draw_button(
+        frame,
+        find,
+        HeaderHit::FindOpen,
+        active_run,
+        &|frame, rect| {
+            icons::forge::search_lucide(frame, center(rect), 14.0, find_color, bar);
+        },
+    );
     x = find.right() + 2.0;
 
     // 更多（lucide `MoreVertical` 14）。
     let more = Rect::new(x, y, act, act);
     let more_color = plain(HeaderHit::RunMore, active_run);
-    draw_button(frame, more, HeaderHit::RunMore, active_run, &|frame, rect| {
-        icons::forge::more_vertical(frame, center(rect), 14.0, more_color, bar);
-    });
+    draw_button(
+        frame,
+        more,
+        HeaderHit::RunMore,
+        active_run,
+        &|frame, rect| {
+            icons::forge::more_vertical(frame, center(rect), 14.0, more_color, bar);
+        },
+    );
 }
 
 /// 终端标题栏：横向模式左侧为标签，竖向模式左侧为运行配置；面板操作固定在右侧。
@@ -1601,15 +1638,7 @@ fn draw_terminal_tab(
         } else {
             p.text_muted
         };
-        draw_tab_label(
-            app,
-            frame,
-            rect,
-            clip,
-            tab.label(),
-            tab_text_x(tab),
-            color,
-        );
+        draw_tab_label(app, frame, rect, clip, tab.label(), tab_text_x(tab), color);
     } else {
         draw_tab(
             app,
@@ -1885,9 +1914,21 @@ fn draw_find(app: &mut App, frame: &mut Frame<'_>) {
         draw_button(frame, p, rect, bar, can_step && hovered(part), false);
     }
     draw_button(frame, p, close, bar, hovered(FindPart::Close), false);
-    let step_color = |part| if can_step && hovered(part) { p.text } else { step_base };
+    let step_color = |part| {
+        if can_step && hovered(part) {
+            p.text
+        } else {
+            step_base
+        }
+    };
     if can_step {
-        icons::forge::arrow_up(frame, center(previous), 14.0, step_color(FindPart::Previous), bar);
+        icons::forge::arrow_up(
+            frame,
+            center(previous),
+            14.0,
+            step_color(FindPart::Previous),
+            bar,
+        );
         icons::forge::arrow_down(frame, center(next), 14.0, step_color(FindPart::Next), bar);
     } else {
         frame.with_opacity(0.4, |frame| {
@@ -1895,7 +1936,11 @@ fn draw_find(app: &mut App, frame: &mut Frame<'_>) {
             icons::forge::arrow_down(frame, center(next), 14.0, step_base, bar);
         });
     }
-    let close_color = if hovered(FindPart::Close) { p.text } else { step_base };
+    let close_color = if hovered(FindPart::Close) {
+        p.text
+    } else {
+        step_base
+    };
     icons::forge::x(frame, center(close), 14.0, close_color, bar);
 
     // 选项位于按钮左侧，查找条窄于 `FIND_OPTIONS_MIN` 时不显示。

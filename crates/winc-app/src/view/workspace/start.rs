@@ -750,6 +750,7 @@ fn draw_switch(
         Module::Remote => Setting::RemoteModule,
         Module::Lsp => Setting::LspModule,
         Module::Plugins => Setting::PluginsModule,
+        Module::Debug => Setting::DebugModule,
     };
     // 开启程度：0 为关闭，1 为开启，切换途中从原状态过渡到新状态。
     let end = if on { 1.0 } else { 0.0 };

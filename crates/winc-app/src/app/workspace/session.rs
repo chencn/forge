@@ -1000,6 +1000,7 @@ impl App {
                     Module::Remote => Setting::RemoteModule,
                     Module::Lsp => Setting::LspModule,
                     Module::Plugins => Setting::PluginsModule,
+                    Module::Debug => Setting::DebugModule,
                 });
             }
             StartAction::Recent(index) => {

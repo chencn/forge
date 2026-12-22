@@ -3381,11 +3381,14 @@ dependencies = [
  "winc-editor",
  "winc-emoji",
  "winc-i18n",
+ "winc-keymap",
+ "winc-layout",
  "winc-lsp",
  "winc-preview",
  "winc-pty",
  "winc-search",
  "winc-syntax",
+ "winc-theme",
  "winc-typeset",
  "winc-version",
  "winc-vim",
@@ -3461,6 +3464,33 @@ dependencies = [
  "fluent-syntax",
  "sys-locale",
  "unic-langid",
+]
+
+[[package]]
+name = "winc-keymap"
+version = "0.0.0"
+dependencies = [
+ "tempfile",
+ "winc-config",
+ "winc-i18n",
+ "winc-preview",
+ "winit",
+]
+
+[[package]]
+name = "winc-layout"
+version = "0.0.0"
+dependencies = [
+ "cpui-render",
+ "winc-config",
+ "winc-core",
+ "winc-i18n",
+ "winc-keymap",
+ "winc-lsp",
+ "winc-syntax",
+ "winc-theme",
+ "winc-version",
+ "winit",
 ]
 
 [[package]]
@@ -3541,6 +3571,19 @@ dependencies = [
  "regex-automata",
  "ropey",
  "winc-core",
+]
+
+[[package]]
+name = "winc-theme"
+version = "0.0.0"
+dependencies = [
+ "cpui-render",
+ "roxmltree",
+ "winc-backend",
+ "winc-config",
+ "winc-core",
+ "winc-i18n",
+ "winc-syntax",
 ]
 
 [[package]]

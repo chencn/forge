@@ -645,6 +645,7 @@ settings-theme-name-vermilion = 硃砂
 settings-theme-name-mist = 晨霧
 settings-theme-name-veil-snow = 雪幕
 settings-theme-name-veil-linen = 紗幕
+settings-theme-name-idea-islands-dark = IDEA Islands Dark
 settings-theme-name-winc-night = Winc 夜航
 settings-theme-name-winc-slate = Winc 遠山
 settings-theme-name-ink = 墨藍

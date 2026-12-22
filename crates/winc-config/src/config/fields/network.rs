@@ -5,6 +5,8 @@ use super::*;
 /// `network` 一节。
 pub(super) const NETWORK: &[Field] = &[
     bool_field!("systemProxy", system_proxy),
+    bool_field!("proxyGit", network_proxy_git),
+    bool_field!("proxyAi", network_proxy_ai),
     Field {
         key: "proxy",
         hint: Hint::String,

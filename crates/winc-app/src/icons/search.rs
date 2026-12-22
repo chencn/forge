@@ -203,7 +203,12 @@ pub fn checkbox_sized(
                     Stroke::Line(x + 6.3 * k, y + 11.2 * k, x + 12.8 * k, y + 4.6 * k),
                 ]);
             } else {
-                mark.push(Stroke::Line(x + 3.0 * k, y + 6.0 * k, x + 9.0 * k, y + 6.0 * k));
+                mark.push(Stroke::Line(
+                    x + 3.0 * k,
+                    y + 6.0 * k,
+                    x + 9.0 * k,
+                    y + 6.0 * k,
+                ));
             }
             frame.stroke(mark.as_slice(), MARK_STROKE, on_accent, clip);
         }

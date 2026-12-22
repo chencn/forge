@@ -55,10 +55,7 @@ impl Winc {
                 .map(|slot| slot.key)
                 .collect();
             rest.sort_by_key(|key| Some(*key) != active);
-            let force = self
-                .windows
-                .iter()
-                .any(|slot| slot.app.closing.force_quit);
+            let force = self.windows.iter().any(|slot| slot.app.closing.force_quit);
             let (asking, agreed) = (None, Vec::new());
             self.quitting = Some(Quitting {
                 asking,
@@ -209,15 +206,10 @@ impl Winc {
             .windows
             .iter()
             .flat_map(|slot| {
-                std::iter::once((slot.key, &slot.app)).chain(
-                    slot.parked
-                        .iter()
-                        .map(|p| (p.key, &p.app)),
-                )
+                std::iter::once((slot.key, &slot.app))
+                    .chain(slot.parked.iter().map(|p| (p.key, &p.app)))
             })
-            .filter(|(key, app)| {
-                reopen && !app.is_settings_window() && Some(*key) != active
-            })
+            .filter(|(key, app)| reopen && !app.is_settings_window() && Some(*key) != active)
             .filter_map(|(_, app)| app.session_key())
             .collect();
         let (_, result) = State::update(&path, &State::default(), |state| {
@@ -247,15 +239,14 @@ impl Winc {
         let reopen = current.app.config.restore_folder != Some(false);
         // 当前窗口的目录排在最前，其余按窗口的先后。
         let open = || {
-            self.windows.iter().flat_map(|slot| {
-                std::iter::once((slot.key, &slot.app)).chain(
-                    slot.parked
-                        .iter()
-                        .map(|p| (p.key, &p.app)),
-                )
-            })
-            .filter(|(_, app)| reopen && !app.is_settings_window() && !app.window.hidden)
-            .filter_map(|(key, app)| Some((Some(key) == active, app.session_path()?)))
+            self.windows
+                .iter()
+                .flat_map(|slot| {
+                    std::iter::once((slot.key, &slot.app))
+                        .chain(slot.parked.iter().map(|p| (p.key, &p.app)))
+                })
+                .filter(|(_, app)| reopen && !app.is_settings_window() && !app.window.hidden)
+                .filter_map(|(key, app)| Some((Some(key) == active, app.session_path()?)))
         };
         let ordered = open()
             .filter(|(front, _)| *front)

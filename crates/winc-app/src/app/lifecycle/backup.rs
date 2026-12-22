@@ -160,7 +160,9 @@ pub(in crate::app) fn restore_session_panes(
                 return None;
             }
             if let Some(id) = existing.get(at).copied().flatten()
-                && editor.document(id).is_some_and(|doc| doc.terminal && !doc.run_pane)
+                && editor
+                    .document(id)
+                    .is_some_and(|doc| doc.terminal && !doc.run_pane)
             {
                 return Some(id);
             }

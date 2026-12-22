@@ -365,7 +365,13 @@ fn decode(bytes: &[u8]) -> Option<Launch> {
         let end = rest.iter().position(|&b| b == b'\n')?;
         Some((std::str::from_utf8(&rest[..end]).ok()?.to_owned(), end + 1))
     };
-    let mut tagged = [(HELLO_QUIT, true), (HELLO_WAIT, true), (HELLO_POS, true), (HELLO_DIFF, false)].into_iter();
+    let mut tagged = [
+        (HELLO_QUIT, true),
+        (HELLO_WAIT, true),
+        (HELLO_POS, true),
+        (HELLO_DIFF, false),
+    ]
+    .into_iter();
     let (mut launch, token) = match tagged
         .find_map(|(hello, ranged)| Some((bytes.strip_prefix(hello.as_bytes())?, ranged)))
     {

@@ -77,7 +77,8 @@ fn paste_dir() -> PathBuf {
     if let Some(dir) = DIR.lock().unwrap().clone() {
         return dir;
     }
-    let base = winc_config::files::cache_dir().unwrap_or_else(|| std::env::temp_dir().join("app.forge.desktop"));
+    let base = winc_config::files::cache_dir()
+        .unwrap_or_else(|| std::env::temp_dir().join("app.forge.desktop"));
     base.join("paste")
 }
 

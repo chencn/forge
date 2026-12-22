@@ -163,6 +163,7 @@ pub(super) const SECTIONS: &[(&str, &[Field])] = &[
     ("files", FILES),
     ("lsp", LSP),
     ("plugins", super::plugins::PLUGINS),
+    ("debug", DEBUG),
 ];
 
 pub(super) const PROJECT_SECTIONS: &[(&str, &[Field])] = &[
@@ -679,6 +680,16 @@ const TERMINAL: &[Field] = &[
         },
         write: |config| config.terminal_size.map(number),
     },
+    Field {
+        key: "lineHeight",
+        hint: Hint::Number,
+        read: |config, value, name, problems| {
+            let label = t!("config-label-line-height");
+            config.terminal_line_height =
+                read_number(value, name, Config::LINE_HEIGHT_RANGE, label, problems)
+        },
+        write: |config| config.terminal_line_height.map(number),
+    },
     weight_field!(terminal_font_weight),
     Field {
         key: "theme",
@@ -952,7 +963,7 @@ mod ai;
 use ai::AI;
 mod commands;
 mod editor;
-use commands::{commands_json, read_commands, read_server_commands, server_commands_json};
+use commands::{DEBUG, commands_json, read_commands, read_server_commands, server_commands_json};
 use editor::EDITOR;
 pub(super) mod hosts;
 use hosts::{hosts_json, read_env, read_hosts, read_trimmed};

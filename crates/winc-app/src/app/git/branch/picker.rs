@@ -747,8 +747,8 @@ impl App {
                 return;
             };
             let y = chip.bottom() + GIT_PICKER_GAP;
-            let room = (window.bottom() - crate::theme::STATUS_HEIGHT - 12.0 - y)
-                .max(chrome + PICKER_ROW);
+            let room =
+                (window.bottom() - crate::theme::STATUS_HEIGHT - 12.0 - y).max(chrome + PICKER_ROW);
             let w = STATUS_PICKER_W
                 .max(GIT_PICKER_WIDTH.0)
                 .min(GIT_PICKER_WIDTH.1)

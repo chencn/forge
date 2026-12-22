@@ -749,7 +749,12 @@ impl App {
                 MenuCommand::RunClearAll => self.close_all_run_sessions(),
                 MenuCommand::RunCloseSession => {
                     let active = self.terminal.active;
-                    if self.terminal.tabs.get(active).is_some_and(|tab| tab.run.is_some()) {
+                    if self
+                        .terminal
+                        .tabs
+                        .get(active)
+                        .is_some_and(|tab| tab.run.is_some())
+                    {
                         self.close_terminal_tab_shown(active);
                     }
                 }

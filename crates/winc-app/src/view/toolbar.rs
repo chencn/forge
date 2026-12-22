@@ -104,8 +104,12 @@ pub(in crate::view) fn draw_toolbar(app: &mut App, frame: &mut Frame<'_>) {
             let text = truncate_end(frame, &run_label, app.fonts.ui, text_max);
             let text_w = frame.measure(Font::ui(app.fonts.ui), &text);
             let w = (selector_fixed + text_w).min(selector_room);
-            let rect =
-                Rect::new(cluster_left - w, area.y + ((area.h - 25.0) / 2.0).round(), w, 25.0);
+            let rect = Rect::new(
+                cluster_left - w,
+                area.y + ((area.h - 25.0) / 2.0).round(),
+                w,
+                25.0,
+            );
             cluster_left = rect.x - 6.0;
             Some((rect, text))
         } else {
@@ -170,9 +174,14 @@ pub(in crate::view) fn draw_toolbar(app: &mut App, frame: &mut Frame<'_>) {
         };
         // 头像/图标（20 或 16）+ 间隔 6；运行绿点前 6 + 6；数量角标前 6 + 角标宽；箭头前 6 + 13；右 6。
         let lead_room = if opened { 20.0 } else { 16.0 } + CHIP_GAP;
-        let running_room = if opened && running { CHIP_GAP + 6.0 } else { 0.0 };
+        let running_room = if opened && running {
+            CHIP_GAP + 6.0
+        } else {
+            0.0
+        };
         let count_room = count_w.map_or(0.0, |w| CHIP_GAP + w);
-        let fixed = CHIP_PAD_L + lead_room + running_room + count_room + CHIP_GAP + 13.0 + CHIP_PAD_R;
+        let fixed =
+            CHIP_PAD_L + lead_room + running_room + count_room + CHIP_GAP + 13.0 + CHIP_PAD_R;
         let max_w = (chips_right - x).max(0.0);
         if max_w >= 56.0 {
             let chip_max = max_w.min(260.0);
@@ -188,12 +197,7 @@ pub(in crate::view) fn draw_toolbar(app: &mut App, frame: &mut Frame<'_>) {
             }
             let cy = rect.y + CHIP_H / 2.0;
             if opened {
-                let avatar = Rect::new(
-                    rect.x + CHIP_PAD_L,
-                    (cy - 10.0).round(),
-                    20.0,
-                    20.0,
-                );
+                let avatar = Rect::new(rect.x + CHIP_PAD_L, (cy - 10.0).round(), 20.0, 20.0);
                 super::avatar::draw_avatar(app, frame, avatar, &project, &root_text, clip);
             } else {
                 icons::forge::folder(
@@ -238,13 +242,7 @@ pub(in crate::view) fn draw_toolbar(app: &mut App, frame: &mut Frame<'_>) {
                 );
                 cx += bw;
             }
-            icons::forge::chevron_down(
-                frame,
-                (cx + CHIP_GAP + 6.5, cy),
-                13.0,
-                p.text_muted,
-                clip,
-            );
+            icons::forge::chevron_down(frame, (cx + CHIP_GAP + 6.5, cy), 13.0, p.text_muted, clip);
             app.hits.toolbar.push((rect, ToolbarButton::Project));
             x = rect.right() + CHIP_SPACE;
         }
@@ -262,10 +260,8 @@ pub(in crate::view) fn draw_toolbar(app: &mut App, frame: &mut Frame<'_>) {
                     space + git::track::width(frame, size, &counts)
                 };
                 let rest_w = frame.measure(Font::ui(size), rest);
-                let chrome = CHIP_PAD_L
-                    + git::track::BRANCH_ICON
-                    + git::track::BRANCH_ARROW
-                    + CHIP_PAD_R;
+                let chrome =
+                    CHIP_PAD_L + git::track::BRANCH_ICON + git::track::BRANCH_ARROW + CHIP_PAD_R;
                 let text_max = (avail.min(BRANCH_MAX) - chrome - counts_w - rest_w).max(24.0);
                 let name = truncate_end(frame, name, size, text_max);
                 let name_w = frame.measure(Font::ui(size), &name);
@@ -280,14 +276,7 @@ pub(in crate::view) fn draw_toolbar(app: &mut App, frame: &mut Frame<'_>) {
                     shown.push_str(&count.text);
                 }
                 shown.push_str(rest);
-                git::track::draw_branch(
-                    frame,
-                    app,
-                    (rect.x + CHIP_PAD_L, rect),
-                    &shown,
-                    clip,
-                    1.0,
-                );
+                git::track::draw_branch(frame, app, (rect.x + CHIP_PAD_L, rect), &shown, clip, 1.0);
                 app.hits.toolbar.push((rect, ToolbarButton::Branch));
             }
         }
@@ -331,7 +320,11 @@ pub(in crate::view) fn draw_toolbar(app: &mut App, frame: &mut Frame<'_>) {
             frame,
             (rect.right() - 1.0 - 5.0 - 6.0, cy),
             12.0,
-            if hovered || open { p.text } else { forge_secondary(p) },
+            if hovered || open {
+                p.text
+            } else {
+                forge_secondary(p)
+            },
             clip,
         );
         app.hits.toolbar.push((rect, ToolbarButton::RunConfig));
@@ -393,4 +386,3 @@ pub(in crate::view) fn draw_toolbar(app: &mut App, frame: &mut Frame<'_>) {
         app.hits.toolbar.push((rect, button));
     }
 }
-

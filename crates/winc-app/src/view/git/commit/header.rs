@@ -86,14 +86,24 @@ fn draw_git_tabs(
         if selected || hovered {
             frame.rect_clipped(rect, 6.0, p.hover, clip);
         }
-        let color = if selected || hovered { p.text } else { p.text_muted };
+        let color = if selected || hovered {
+            p.text
+        } else {
+            p.text_muted
+        };
         let baseline = ui_baseline(app, rect, size);
         let text_x = rect.x + 7.0;
         frame.text(font, (text_x, baseline), label, color, clip);
         if is_stash && show_count {
             let count_x = text_x + label_w + 5.0;
             let count_baseline = ui_baseline(app, rect, small);
-            frame.text(Font::ui(small), (count_x, count_baseline), &count_text, color, clip);
+            frame.text(
+                Font::ui(small),
+                (count_x, count_baseline),
+                &count_text,
+                color,
+                clip,
+            );
         }
         hits.push((rect.intersect(clip), target));
         x = rect.right() + 2.0;

@@ -110,7 +110,11 @@ fn busy_treats_windows_shells_and_paths_as_idle() {
         tab.process = shell.to_string();
         assert_eq!(tab.busy(), None, "{shell} should count as an idle shell");
     }
-    for process in ["node.exe", r"C:\Program Files\nodejs\node.exe", "spring-boot"] {
+    for process in [
+        "node.exe",
+        r"C:\Program Files\nodejs\node.exe",
+        "spring-boot",
+    ] {
         tab.process = process.to_string();
         assert_eq!(tab.busy(), Some(process), "{process} should count as busy");
     }

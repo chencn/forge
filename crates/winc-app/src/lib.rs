@@ -23,10 +23,10 @@ mod frame_log;
 mod gnome;
 mod icons;
 mod instance;
-mod keymap;
+pub(crate) use winc_keymap as keymap;
 #[cfg(target_os = "macos")]
 mod large_alloc;
-mod layout;
+pub(crate) use winc_layout as layout;
 #[cfg(target_os = "macos")]
 mod macos;
 #[cfg(all(unix, not(target_os = "macos")))]
@@ -38,7 +38,7 @@ mod release_notes;
 mod shell_command;
 mod shell_integration;
 mod system;
-mod theme;
+pub(crate) use winc_theme as theme;
 #[cfg(all(unix, not(target_os = "macos")))]
 mod trash;
 #[cfg(not(target_os = "macos"))]
@@ -169,6 +169,7 @@ pub fn run() {
     let locale = config.language.unwrap_or_default().resolve();
     set_locale(locale);
     winc_core::movement::set_word_separators(config.word_separators.as_deref());
+    layout::set_shell_types_available(shell_integration::types_available);
     let shortcuts = keymap::install_from(&config);
     if let Some(path) = &config_path {
         if locale != system && !problems.is_empty() && !source.is_empty() {

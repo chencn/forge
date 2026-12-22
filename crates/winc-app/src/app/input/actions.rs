@@ -96,6 +96,12 @@ impl App {
             GoToSymbol => self.open_symbols(),
             GoToLine => self.open_goto(),
             GoToDefinition => self.go_to_definition(),
+            // 上游在旁边窗格打开定义（in_side_pane 等基础设施未移植）；
+            // 这里先向右拆分再在新窗格转到定义，原窗格保持不变。
+            GoToDefinitionBeside => {
+                self.split_editor(Axis::Row);
+                self.go_to_definition();
+            }
             GoToImplementation => self.go_to_lsp_symbol(Implementation),
             GoToSupertypes => self.go_to_lsp_symbol(Supertypes),
             GoToDeclaration => self.go_to_lsp_symbol(Declaration),
@@ -183,6 +189,11 @@ impl App {
             MoveToSplitRight => self.move_to_split(Axis::Row),
             MoveToSplitDown => self.move_to_split(Axis::Column),
             MoveToNewWindow => self.move_tabs_to_new_window(&self.tab_selection()),
+            // 未移植：上游的跨窗口移动依赖 picker 的 tab_windows 列表，见同步记录。
+            MoveToOtherWindow => self.notify(
+                crate::app::lifecycle::notice::NoticeKind::Info,
+                "移到其他窗口尚未移植",
+            ),
             Unsplit => self.unsplit_editor(),
             NextPane => self.cycle_pane(true),
             PreviousPane => self.cycle_pane(false),
@@ -395,6 +406,8 @@ impl App {
             TransformToTitlecase => editing(self, Command::ChangeCase(Case::Title)),
             SortLinesAscending => editing(self, Command::SortLines { descending: false }),
             SortLinesDescending => editing(self, Command::SortLines { descending: true }),
+            RemoveDuplicateLines => editing(self, Command::RemoveDuplicateLines),
+            RemoveBlankLines => editing(self, Command::RemoveBlankLines),
             TrimTrailingWhitespace => {
                 if let Some(id) = self
                     .editor
@@ -738,6 +751,12 @@ impl App {
             ShowCommit => self.show_commit(),
             GitFocusChanges => self.focus_commit_list(),
             ShowOutline => self.show_outline(),
+            // 未移植：上游问题面板（app/lsp/problems.rs + 辅助栏标签）整套未搬。
+            ToggleProblems => self.notify(
+                crate::app::lifecycle::notice::NoticeKind::Info,
+                "问题面板尚未移植",
+            ),
+            OpenInBrowser => self.open_in_browser(),
             ToggleTerminal => self.toggle_terminal(),
             ToggleTerminalPanel => self.click_terminal_button(),
             ToggleOtherTerminalPanel => self.toggle_other_terminal_dock(),
@@ -747,12 +766,31 @@ impl App {
             SelectPythonInterpreter => self.open_python_picker(),
             StopConfiguration => self.stop_toolbar_run(),
             EditRunConfigurations => self.edit_run_configs(),
+            // 未移植：上游调试子系统（app/debug/*，约 2700 行）整套未搬，
+            // module_enabled 对 Debug 返回 false，命令面板中不可用。
+            StartDebugging
+            | StopDebugging
+            | RestartDebugging
+            | PauseDebugging
+            | StepOver
+            | StepInto
+            | StepOut
+            | ToggleBreakpoint
+            | ShowDebugPanel => self.notify(
+                crate::app::lifecycle::notice::NoticeKind::Info,
+                "调试模块尚未移植",
+            ),
             SendHttpRequest => return self.send_http_request(None),
             ClearTerminal => self.clear_terminal(),
             TerminalCopy => self.terminal_copy(false),
             TerminalPaste => self.terminal_paste(),
             NewTerminal => self.new_default_terminal_tab(),
             NewEditorTerminal => self.new_editor_terminal(None),
+            // 未移植：上游 SSH 主机选择器（remote/picker.rs 的 terminal 模式）未搬。
+            NewSshTerminal => self.notify(
+                crate::app::lifecycle::notice::NoticeKind::Info,
+                "SSH 终端选择器尚未移植",
+            ),
             CloseTerminal => self.close_terminal_pane(),
             NextTerminal => self.cycle_terminal_tab(true),
             PreviousTerminal => self.cycle_terminal_tab(false),
@@ -1079,6 +1117,8 @@ impl App {
             Some(crate::keymap::Module::Remote) => self.remote_enabled(),
             Some(crate::keymap::Module::Lsp) => self.lsp_enabled(),
             Some(crate::keymap::Module::Plugins) => self.plugins_enabled(),
+            // 调试子系统未移植，模块视为关闭。
+            Some(crate::keymap::Module::Debug) => false,
             None => true,
         }
     }
