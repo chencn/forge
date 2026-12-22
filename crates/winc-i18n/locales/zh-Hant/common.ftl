@@ -93,3 +93,8 @@ net-network = 連不上伺服器
 net-server = 伺服器傳回了錯誤
 net-rate-limited = 請求過於頻繁，請稍後再試
 net-invalid = 收到的內容無效
+
+# 上游新增鍵的繁體譯文（同步合入，功能未啟用前休眠）
+common-dialog-error-title = 錯誤詳情
+common-dialog-error-details = 詳情
+common-dialog-copy-error = 複製錯誤資訊

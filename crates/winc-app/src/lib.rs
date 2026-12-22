@@ -165,8 +165,8 @@ pub fn run() {
     // 在初始化 NSApplication 之前把界面语言同步到 AppleLanguages，使系统面板、菜单与 Sparkle 一致；
     // 须在确定界面语言之前，跟随系统时系统语言不再含上次写入的值。
     #[cfg(target_os = "macos")]
-    macos::sync_apple_languages(config.language.unwrap_or_default());
-    let locale = config.language.unwrap_or_default().resolve();
+    macos::sync_apple_languages(&config.language.clone().unwrap_or_default());
+    let locale = config.language.clone().unwrap_or_default().resolve();
     set_locale(locale);
     winc_core::movement::set_word_separators(config.word_separators.as_deref());
     layout::set_shell_types_available(shell_integration::types_available);
@@ -683,15 +683,38 @@ pub(crate) fn set_locale(locale: winc_i18n::Locale) -> bool {
     #[cfg(not(test))]
     winc_i18n::set_locale(locale);
     #[cfg(test)]
-    TEST_LOCALE.set(Some(locale));
+    {
+        winc_i18n::clear_external_locale();
+        TEST_LOCALE.set(Some(locale));
+    }
     cjk_language() != before
+}
+
+/// 启用插件提供的外部界面语言，返回汉字字形所用的语言（[`cjk_language`]）是否随之变化。
+pub(crate) fn set_external_locale(
+    tag: &str,
+    name: &str,
+    sources: &[(String, String)],
+) -> Result<bool, Vec<String>> {
+    let before = cjk_language();
+    winc_i18n::set_external_locale(tag, name, sources)?;
+    #[cfg(test)]
+    TEST_LOCALE.set(Some(
+        winc_i18n::Locale::matching(tag).unwrap_or(winc_i18n::Locale::FALLBACK),
+    ));
+    Ok(cjk_language() != before)
 }
 
 /// 返回汉字字形所用的语言，按界面语言决定。
 ///
-/// 界面为中文时字形与界面文字的文字系统一致（简体或繁体）；界面为英文时界面上没有汉字，文件中的
-/// 汉字按系统语言选择字形（繁体中文、日文、韩文的地区各用本地字形），返回 `None`。
+/// 界面为中文时字形与界面文字的文字系统一致（简体、内置繁体，或插件提供的繁体）；界面为英文时
+/// 界面上没有汉字，文件中的汉字按系统语言选择字形（繁体中文、日文、韩文的地区各用本地字形），
+/// 返回 `None`。
 pub(crate) fn cjk_language() -> Option<&'static str> {
+    if winc_i18n::external_tag().is_some_and(|tag| winc_i18n::Locale::is_traditional_chinese(&tag))
+    {
+        return Some("zh-hant");
+    }
     match current_locale() {
         winc_i18n::Locale::ZhCn => Some("zh-cn"),
         winc_i18n::Locale::ZhHant => Some("zh-hant"),

@@ -487,8 +487,8 @@ fn draw_setup(app: &mut App, frame: &mut Frame<'_>, rise: f32) {
     frame.with_opacity(alpha, |frame| {
         let label_end = named(app, frame, row, t!("settings-language"));
         icons::globe(frame, icon, 1.0, p.text_muted, clip);
-        let language = crate::layout::locale_label(app.config.language.unwrap_or_default());
-        draw_dropdown(app, frame, row, label_end, language, StartAction::Language);
+        let language = app.locale_choice_label(&app.config.language.clone().unwrap_or_default());
+        draw_dropdown(app, frame, row, label_end, &language, StartAction::Language);
     });
 
     let (row, alpha, icon) = line(app, 3);

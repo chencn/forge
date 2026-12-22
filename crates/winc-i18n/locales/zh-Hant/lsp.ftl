@@ -106,3 +106,6 @@ lsp-install-requires = 請先安裝 { $tool }，再執行「{ $command }」
 lsp-install-typescript-guide = TypeScript 7 請選擇「tsc --lsp --stdio」。如要使用舊版伺服器，請在專案中使用 TypeScript 5 或 6，再執行「{ $command }」。
 lsp-install-path = 安裝命令已執行完畢，但 Winc 未找到「{ $server }」。請檢查其所在目錄是否已加入 PATH。
 lsp-install-with-terminal = 啟用終端機並安裝
+
+# 上游新增鍵的繁體譯文（同步合入，功能未啟用前休眠）
+lsp-problems-title = 問題

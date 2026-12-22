@@ -306,3 +306,8 @@ menu-md-block-callout-tip = 技巧
 menu-md-block-callout-important = 重要
 menu-md-block-callout-warning = 警告
 menu-md-block-callout-caution = 注意
+
+# 上游新增鍵的繁體譯文（同步合入，功能未啟用前休眠）
+menu-copy-markdown = 複製為 Markdown
+menu-search-language = 搜尋語言…
+menu-log-restore-file = 還原此版本

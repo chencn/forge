@@ -230,7 +230,7 @@ impl App {
             MenuTarget::SkipOnSave => {
                 skip_menu(self.editor.languages(), &self.settings.listed.format)
             }
-            MenuTarget::Locale => locale_menu(),
+            MenuTarget::Locale => locale_menu(self.locale_choices().len()),
             MenuTarget::NamedTheme(dark) => (0..self.themes.list(*dark).len())
                 .map(|i| MenuEntry::Item(MenuCommand::NamedTheme(*dark, i), true))
                 .collect(),

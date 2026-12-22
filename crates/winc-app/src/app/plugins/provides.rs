@@ -277,6 +277,11 @@ pub(in crate::app) fn provides(
     push(t!("settings-plugin-provides-types"), unique(types));
     let themes = assets.themes.iter().map(|theme| theme.name());
     push(t!("settings-plugin-provides-themes"), unique(themes));
+    let localizations = assets.localizations.iter().map(|loc| loc.name.as_str());
+    push(
+        t!("settings-plugin-provides-localizations"),
+        unique(localizations),
+    );
     for (entries, label) in [
         (
             &plugin.language_servers,

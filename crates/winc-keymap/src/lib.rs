@@ -621,8 +621,8 @@ pub type PageRows = std::sync::Arc<[(Group, Vec<Row>)]>;
 struct Active {
     preset: Preset,
     table: std::sync::Arc<[Binding]>,
-    /// 各界面语言的行，首次读取时生成：鼠标键的名称随语言不同。
-    rows: [std::sync::OnceLock<PageRows>; winc_i18n::Locale::COUNT],
+    /// 行及生成时界面文字的版本，读取时生成：鼠标键的名称随语言不同。
+    rows: std::sync::Mutex<Option<(winc_i18n::Revision, PageRows)>>,
 }
 
 /// 当前的键位表；尚未调用 [`install`] 时为默认方案。
@@ -680,12 +680,19 @@ pub fn current_preset() -> Preset {
     active().preset
 }
 
-/// 返回当前的绑定表按分组列出的全部命令的快捷键（见 [`rows`]）。
+/// 返回当前的绑定表按分组列出的全部命令的快捷键（见 `rows`）。
 pub fn current_rows() -> PageRows {
     let active = active();
-    let slot = &active.rows[winc_i18n::locale().index()];
-    slot.get_or_init(|| rows(&active.table, Os::CURRENT).into())
-        .clone()
+    let revision = winc_i18n::revision();
+    let mut cached = (active.rows.lock()).unwrap_or_else(std::sync::PoisonError::into_inner);
+    if let Some((made, rows)) = &*cached
+        && *made == revision
+    {
+        return rows.clone();
+    }
+    let rows: PageRows = rows(&active.table, Os::CURRENT).into();
+    *cached = Some((revision, rows.clone()));
+    rows
 }
 
 /// 一次按键查找的结果。

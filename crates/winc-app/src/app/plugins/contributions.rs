@@ -1,4 +1,4 @@
-//! 合并已启用插件提供的主题、文件类型、工具和快捷键。
+//! 合并已启用插件提供的主题、界面语言包、文件类型、工具和快捷键。
 
 use winc_config::plugin::{
     self, ContextVariable, Permission, Platform, Platforms, Reference, SystemText,
@@ -22,10 +22,22 @@ type ToolTable<T> = BTreeMap<&'static str, Vec<(Platforms, T, Arc<str>, Bins, Re
 /// 插件指定的存放程序的目录（`localBin`），没有指定时为 `None`。
 pub(in crate::app) type Bins = Option<Arc<[String]>>;
 
+/// 插件提供的已加载界面语言包。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct LoadedLocalization {
+    /// 规范化后的 BCP 47 语言标签（如 `pt-BR`）。
+    pub(crate) id: String,
+    /// 该语言的自称（如 `Português (Brasil)`）。
+    pub(crate) name: String,
+    /// 语言包内全部 `.ftl` 文件的文件名与源码，按文件名排序。
+    pub(crate) sources: Vec<(String, String)>,
+}
+
 /// 当前窗口允许使用的插件贡献。
 #[derive(Debug, Default, PartialEq)]
 pub(in crate::app) struct Contributions {
     themes: Vec<ThemeEntry>,
+    pub(crate) localizations: Vec<LoadedLocalization>,
     pub(super) files: FileAssociations,
     /// 格式化命令及条目中的 `formatOnSave`。
     format: ToolTable<(String, Option<bool>)>,
@@ -450,6 +462,12 @@ impl CatalogAssets {
                 Err(error) => plugin.problems.push(error),
             }
         }
+        for loc in &plugin.localizations {
+            match load_plugin_localization(folder, loc) {
+                Ok(loaded) => self.localizations.push(loaded),
+                Err(error) => plugin.problems.push(error),
+            }
+        }
         self.syntax = CatalogSyntax::load(folder, plugin);
         self.snippets = CatalogSnippets::load(folder, plugin);
         self.icons = interface::load_icons(folder, plugin);
@@ -611,6 +629,17 @@ impl Contributions {
                     problems.push(conflict("themes", &theme.id));
                 } else {
                     out.themes.push(theme.clone());
+                }
+            }
+            for loc in &installed.assets.localizations {
+                if out
+                    .localizations
+                    .iter()
+                    .any(|entry| entry.id.eq_ignore_ascii_case(&loc.id))
+                {
+                    problems.push(conflict("localizations", &loc.id));
+                } else {
+                    out.localizations.push(loc.clone());
                 }
             }
             let own_types = definitions[index].iter().flat_map(|language| {
@@ -1041,6 +1070,10 @@ impl App {
             .map(|current| current.themes.as_slice())
             .unwrap_or_default()
             != old.themes;
+        let localizations_changed = active
+            .map(|current| current.localizations.as_slice())
+            .unwrap_or_default()
+            != old.localizations;
         let files_changed = self.editor.set_file_associations(file_types);
         if files_changed {
             self.relayout();
@@ -1052,6 +1085,9 @@ impl App {
                 .and_then(|plugins| plugins.base_themes.take())
                 .unwrap_or_else(|| Arc::clone(&self.themes));
             self.apply_plugin_themes(base);
+        }
+        if localizations_changed {
+            self.sync_active_locale();
         }
         let current = self.contributions().map(|current| &current.lsp);
         let affected: Vec<_> = old
@@ -1123,6 +1159,79 @@ pub(in crate::app) fn effective_lsp_commands<'a>(
         contributions?
             .lsp_tool(id, path)
             .map(|(commands, _)| commands)
+    })
+}
+
+/// 从插件目录加载一个声明式界面语言包（单个 `.ftl` 文件或包含 `.ftl` 文件的目录）。
+#[allow(clippy::disallowed_methods, reason = "插件目录只位于本机")]
+pub(super) fn load_plugin_localization(
+    folder: &Path,
+    loc: &plugin::PluginLocalization,
+) -> Result<LoadedLocalization, String> {
+    if winc_i18n::Locale::ALL
+        .iter()
+        .any(|builtin| builtin.tag().eq_ignore_ascii_case(&loc.id))
+    {
+        return Err(format!(
+            "contributes.localizations: built-in language '{}' cannot be overridden",
+            loc.id
+        ));
+    }
+    let target = folder.join(&loc.path);
+    let mut sources = Vec::new();
+    if target.is_file() {
+        let name = target
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_else(|| loc.path.display().to_string());
+        let text = std::fs::read_to_string(&target)
+            .map_err(|e| format!("contributes.localizations ({}): {e}", loc.path.display()))?;
+        sources.push((name, text));
+    } else if target.is_dir() {
+        let mut files: Vec<_> = std::fs::read_dir(&target)
+            .map_err(|e| format!("contributes.localizations ({}): {e}", loc.path.display()))?
+            .filter_map(Result::ok)
+            .map(|entry| entry.path())
+            .filter(|path| {
+                path.is_file()
+                    && path
+                        .extension()
+                        .is_some_and(|ext| ext.eq_ignore_ascii_case("ftl"))
+            })
+            .collect();
+        files.sort();
+        for file in files {
+            let name = file
+                .file_name()
+                .map(|n| n.to_string_lossy().into_owned())
+                .unwrap_or_default();
+            let text = std::fs::read_to_string(&file)
+                .map_err(|e| format!("contributes.localizations ({name}): {e}"))?;
+            sources.push((name, text));
+        }
+        if sources.is_empty() {
+            return Err(format!(
+                "contributes.localizations ({}): no .ftl files found",
+                loc.path.display()
+            ));
+        }
+    } else {
+        return Err(format!(
+            "contributes.localizations ({}): path not found",
+            loc.path.display()
+        ));
+    }
+    if let Err(errors) = winc_i18n::validate_external(&loc.id, &sources) {
+        return Err(format!(
+            "contributes.localizations ({}): {}",
+            loc.id,
+            errors.join("; ")
+        ));
+    }
+    Ok(LoadedLocalization {
+        id: loc.id.clone(),
+        name: loc.name.clone(),
+        sources,
     })
 }
 

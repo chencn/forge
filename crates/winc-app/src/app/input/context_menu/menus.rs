@@ -1066,9 +1066,9 @@ pub(super) fn import_theme_menu(sources: &[crate::theme::vscode::Source]) -> Vec
     entries
 }
 
-/// 返回「语言」菜单的菜单项：跟随系统和各种语言，当前的选择打勾。
-pub fn locale_menu() -> Vec<MenuEntry> {
-    (0..winc_i18n::LocaleChoice::ALL.len())
+/// 返回「语言」菜单的菜单项：跟随系统、内置语言和已启用插件提供的语言，当前的选择打勾。
+pub fn locale_menu(count: usize) -> Vec<MenuEntry> {
+    (0..count)
         .map(|i| MenuEntry::Item(MenuCommand::Locale(i), true))
         .collect()
 }

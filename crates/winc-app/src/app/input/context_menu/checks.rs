@@ -217,8 +217,10 @@ impl App {
                     .any(|id| id == l.id)
             }),
             MenuCommand::Locale(i) => {
-                winc_i18n::LocaleChoice::ALL.get(i)
-                    == Some(&self.config.language.unwrap_or_default())
+                let current = self.config.language.clone().unwrap_or_default();
+                self.locale_choices()
+                    .get(i)
+                    .is_some_and(|(choice, _)| *choice == current)
             }
             MenuCommand::NamedTheme(dark, i) => self.theme_slot(dark) == i,
             MenuCommand::PluginChoice(index) => match target {

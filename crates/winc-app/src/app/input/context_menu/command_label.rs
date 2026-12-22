@@ -7,7 +7,9 @@ use super::*;
 /// 返回菜单项的标题；带数据的项（最近的目录、工作树）由调用方给出标题，这里返回空串。
 pub(super) fn command_label(command: MenuCommand) -> &'static str {
     match command {
-        MenuCommand::PluginContribution(_) | MenuCommand::PluginButton(_) => "",
+        MenuCommand::PluginContribution(_)
+        | MenuCommand::PluginButton(_)
+        | MenuCommand::Locale(_) => "",
         MenuCommand::CustomizeSnippet(false) => t!("menu-customize-snippet"),
         MenuCommand::CustomizeSnippet(true) => t!("menu-customize-snippet-project"),
         MenuCommand::GitAction(action) => {
@@ -377,9 +379,6 @@ pub(super) fn command_label(command: MenuCommand) -> &'static str {
         MenuCommand::SmoothCaret(i) => winc_config::SmoothCaret::ALL
             .get(i)
             .map_or("", |&choice| crate::layout::smooth_caret_label(choice)),
-        MenuCommand::Locale(i) => winc_i18n::LocaleChoice::ALL
-            .get(i)
-            .map_or("", |&choice| crate::layout::locale_label(choice)),
         MenuCommand::FontDefault => t!("settings-font-default"),
         MenuCommand::Font(i) | MenuCommand::FallbackFont(i) => cpui_render::installed_fonts()
             .get(i)

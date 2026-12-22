@@ -67,7 +67,7 @@ pub(crate) use community::{
 };
 use contributions::Contributions;
 pub(crate) use contributions::PluginCommand;
-pub(in crate::app) use contributions::{Bins, effective_lsp_commands};
+pub(in crate::app) use contributions::{Bins, LoadedLocalization, effective_lsp_commands};
 pub(crate) use discover::choice_text;
 pub use docs::PluginDocEvent;
 #[cfg(test)]
@@ -98,6 +98,7 @@ pub(in crate::app) use user_snippets::SnippetPlace;
 #[derive(Debug, Default)]
 struct CatalogAssets {
     themes: Vec<crate::theme::ThemeEntry>,
+    localizations: Vec<contributions::LoadedLocalization>,
     syntax: syntax::CatalogSyntax,
     snippets: snippets::CatalogSnippets,
     icons: Vec<Option<interface::Icon>>,

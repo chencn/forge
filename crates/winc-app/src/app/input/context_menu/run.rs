@@ -337,7 +337,7 @@ impl App {
             }
             MenuTarget::Locale => {
                 if let MenuCommand::Locale(i) = command
-                    && let Some(&choice) = winc_i18n::LocaleChoice::ALL.get(i)
+                    && let Some((choice, _)) = self.locale_choices().into_iter().nth(i)
                 {
                     self.set_locale_choice(choice);
                 }

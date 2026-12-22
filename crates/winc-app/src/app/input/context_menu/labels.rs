@@ -21,6 +21,12 @@ impl App {
                     .map_or("", |l| l.name.as_str());
                 MenuLabel::plain(name)
             }
+            MenuCommand::Locale(i) => MenuLabel::plain(
+                self.locale_choices()
+                    .get(i)
+                    .map(|(_, label)| label.as_str())
+                    .unwrap_or_default(),
+            ),
             MenuCommand::PluginButton(index) => MenuLabel::plain(&self.plugin_button_title(index)),
             MenuCommand::Language(index)
             | MenuCommand::UseLanguage(index)

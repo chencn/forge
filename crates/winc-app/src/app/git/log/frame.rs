@@ -20,7 +20,7 @@ pub(crate) struct LogFrame {
     branches_max: f32,
     author_fit: Option<(AuthorFitKey, f32)>,
     author_room: f32,
-    date_fit: Option<((u32, winc_i18n::Locale), f32)>,
+    date_fit: Option<((u32, winc_i18n::Revision), f32)>,
 }
 
 impl std::fmt::Debug for LogFrame {

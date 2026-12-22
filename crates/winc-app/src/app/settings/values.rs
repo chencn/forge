@@ -28,8 +28,8 @@ impl App {
         if matches!(setting, Setting::PluginValue(..)) {
             (self.plugin_value_text(setting).unwrap_or_default(), false)
         } else if setting == Setting::Language {
-            let choice = self.config.language.unwrap_or_default();
-            (crate::layout::locale_label(choice).to_owned(), false)
+            let choice = self.config.language.clone().unwrap_or_default();
+            (self.locale_choice_label(&choice), false)
         } else if setting == Setting::RenderWhitespace {
             let choice = self.config.render_whitespace.unwrap_or_default();
             (crate::layout::whitespace_label(choice).to_owned(), false)

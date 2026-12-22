@@ -557,7 +557,7 @@ pub(crate) struct LogState {
     /// 列表当前放得下的独立分支列最大宽度（逻辑像素）；绘制时更新。
     pub refs_room: f32,
     /// 时间一列的宽度，和算它时的字号、界面语言；绘制时更新。
-    pub date_fit: Option<((u32, winc_i18n::Locale), f32)>,
+    pub date_fit: Option<((u32, winc_i18n::Revision), f32)>,
     /// 分支面板里名字截短了的行（[`App::log_branch_rows`] 的下标）；悬停时提示全名。
     ///
     /// 绘制时更新。

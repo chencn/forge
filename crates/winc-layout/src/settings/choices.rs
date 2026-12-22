@@ -247,11 +247,13 @@ pub fn option_as_meta_label(choice: winc_config::OptionAsMeta) -> &'static str {
     }
 }
 
-/// 「跟随系统」使用当前界面语言，各语言的名称以该语言自身书写，不随界面语言变化。
-pub fn locale_label(choice: winc_i18n::LocaleChoice) -> &'static str {
+/// 「跟随系统」使用当前界面语言，各语言的名称以该语言自身书写，不随界面语言变化；
+/// 插件提供的外部语言先以其标签显示，调用方有自称时改用自称。
+pub fn locale_label(choice: &winc_i18n::LocaleChoice) -> std::borrow::Cow<'static, str> {
     match choice {
-        winc_i18n::LocaleChoice::Auto => t!("settings-language-auto"),
-        winc_i18n::LocaleChoice::Fixed(locale) => locale.native_name(),
+        winc_i18n::LocaleChoice::Auto => std::borrow::Cow::Borrowed(t!("settings-language-auto")),
+        winc_i18n::LocaleChoice::Fixed(locale) => std::borrow::Cow::Borrowed(locale.native_name()),
+        winc_i18n::LocaleChoice::Custom(tag) => std::borrow::Cow::Owned(tag.clone()),
     }
 }
 

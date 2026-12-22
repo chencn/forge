@@ -580,7 +580,7 @@ git-log-favorite-branches = 最愛分支
 git-log-filter-local = 本機
 git-log-filter-remote = 遠端
 git-log-filter-all = 全部
-git-log-filter-repo = 儲存庫
+git-log-filter-repo = 倉庫
 git-log-filter-branch = 分支
 git-log-branch-picker-placeholder = 搜尋分支名
 git-log-filter-author = 作者
@@ -854,3 +854,27 @@ git-combined-expand-files = 展開所有檔案
 git-generate-prompt-failed = 無法訪問提交資訊提示詞：{ $error }
 git-tab-commit = 提交
 git-tab-stash = 貯藏
+
+# 上游新增鍵的繁體譯文（同步合入，功能未啟用前休眠）
+git-tag-new-title = 新增標籤
+git-tag-new-message = 說明
+git-tag-new-message-placeholder = 可不填，留空時建立輕量標籤
+git-tag-new-invalid = 標籤名稱不含空白，也不以「-」開頭
+git-tag-new-exists = 已存在同名的標籤
+git-log-file-restored = 已從 { $rev } 還原「{ $name }」
+git-log-file-restore-failed = 無法還原檔案：{ $error }
+git-force-push-to-confirm = 要強制推送到「{ $remote }/{ $target }」嗎？
+git-force-push-to-confirm-detail =
+    將用「{ $source }」覆蓋遠端分支，可能遺失遠端獨有的提交。
+    若遠端分支與預覽不符，Git 將拒絕推送。
+git-force-push-create-detail =
+    將從「{ $source }」建立遠端分支。
+    若分支已存在，Git 將拒絕推送。
+git-push-form-force = 強制推送
+git-push-form-force-hint = --force-with-lease
+git-log-select-hint = 切換選取
+git-log-select-clear = 清除
+git-log-select-apply = 套用
+git-log-select-empty = 無符合的項目
+git-log-repositories-all = 全部倉庫
+git-log-repositories-count = { $count } 個倉庫

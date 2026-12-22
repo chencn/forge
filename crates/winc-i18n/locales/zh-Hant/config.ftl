@@ -63,7 +63,7 @@ config-background-fit-invalid = { $name } 的值只能是 fill、fit、stretch �
 config-text-width-invalid = { $name } 的值只能是 standard、wide 或 full，已忽略
 config-split-preview-position-invalid = { $name } 的值只能是 right、left、bottom 或 top，已忽略
 config-outline-position-invalid = { $name } 的值只能是 sidebar、bottom 或 right，已忽略
-config-language-invalid = { $name } 的值只能是 auto、zh-CN、zh-Hant 或 en-US，已忽略
+config-language-invalid = { $name } 的值只能是 auto、zh-CN、zh-Hant、en-US 或其他語言標籤，已忽略
 config-not-integer = { $name } 應為整數（目前為 { $value }），已忽略
 config-not-string = { $name } 應為字串，已忽略
 config-not-string-or-array = { $name } 應為命令字串、命令物件、由兩者組成的陣列或 false
@@ -291,3 +291,13 @@ config-lsp-command-item = { $name } 中的每一項應為命令字串或命令�
 config-lsp-edit-conflict = 「{ $field }」已在磁碟上更改。請重新讀取設定後再編輯。
 config-project-user-only = 請在使用者設定檔 config.json 中設定 { $key }。專案設定不能設定伺服器的命令、引數或環境變數
 config-move-options = 移動伺服器選項
+
+# 上游新增鍵的繁體譯文（同步合入，功能未啟用前休眠）
+config-debug-template-note = 偵錯設定的每一項都需要 name 和 type。去掉行首的斜線即可使用這個範例。
+config-debug-draft-build = <建置帶偵錯資訊的程式的命令>
+config-debug-draft-program = <建置出的程式的路徑>
+config-debug-draft-invalid = .winc/run.json 的內容有誤，請改正後再試
+config-window-color-invalid = { $name } 的值只能是 #RRGGBB 形式的顏色，已忽略
+config-plugin-uncovered-debugger = { $key }啟動偵錯配接器，只有 "process" 權限能涵蓋
+config-plugin-step-target = { $key }的值 { $value } 無效，須為編輯器命令或 "snippet:<外掛識別碼>.<名稱>"
+config-debug-request = { $name } 必須是 “launch” 或 “attach”

@@ -494,7 +494,7 @@ pub fn preferred_language() -> Option<String> {
 ///
 /// 仅在以 `.app` 应用包运行时生效（`CFBundleIdentifier` 存在），避免测试或直接运行二进制时修改偏好。
 /// 必须在初始化 `NSApplication`（`EventLoop::build`）之前调用，以在本次进程生效。
-pub fn sync_apple_languages(choice: winc_i18n::LocaleChoice) {
+pub fn sync_apple_languages(choice: &winc_i18n::LocaleChoice) {
     // SAFETY: `NSBundle`、`NSUserDefaults`、`NSArray`、`NSString` 均为 Foundation 公开 API，
     // 返回值先判空再使用，传入的对象在本块内有效并由 Foundation 按引用计数持有。
     unsafe {
@@ -523,6 +523,15 @@ pub fn sync_apple_languages(choice: winc_i18n::LocaleChoice) {
                     winc_i18n::Locale::ZhCn => "zh-Hans",
                     winc_i18n::Locale::ZhHant => "zh-Hant",
                 };
+                let Some(lang) = ns_string(tag) else {
+                    return;
+                };
+                let array: *mut AnyObject = msg_send![class!(NSArray), arrayWithObject: &*lang];
+                if !array.is_null() {
+                    let () = msg_send![defaults, setObject: array, forKey: &*key];
+                }
+            }
+            winc_i18n::LocaleChoice::Custom(tag) => {
                 let Some(lang) = ns_string(tag) else {
                     return;
                 };

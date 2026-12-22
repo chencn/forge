@@ -125,3 +125,6 @@ terminal-run-foot-edit = 編輯程式設定
 terminal-run-foot-rescan = 重新識別
 terminal-split-group = { $count } 個終端機
 terminal-git-editor-new-only = 已開啟的終端機仍使用原來的 git 編輯器
+
+# 上游新增鍵的繁體譯文（同步合入，功能未啟用前休眠）
+terminal-tab-remote = { $name } ({ $host })

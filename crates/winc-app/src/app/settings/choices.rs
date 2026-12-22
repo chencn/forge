@@ -85,6 +85,110 @@ impl App {
         self.request_redraw();
     }
 
+    /// 返回设置与启动页语言下拉菜单的全部选项（跟随系统、内置语言、已启用插件提供的语言）。
+    pub(crate) fn locale_choices(&self) -> Vec<(winc_i18n::LocaleChoice, String)> {
+        let mut items: Vec<_> = winc_i18n::LocaleChoice::ALL
+            .iter()
+            .map(|choice| {
+                (
+                    choice.clone(),
+                    crate::layout::locale_label(choice).into_owned(),
+                )
+            })
+            .collect();
+        if let Some(active) = self.contributions() {
+            for loc in &active.localizations {
+                items.push((
+                    winc_i18n::LocaleChoice::Custom(loc.id.clone()),
+                    loc.name.clone(),
+                ));
+            }
+        }
+        items
+    }
+
+    /// 返回语言选项 `choice` 的显示名称；插件语言优先显示其自称。
+    pub(crate) fn locale_choice_label(&self, choice: &winc_i18n::LocaleChoice) -> String {
+        if let winc_i18n::LocaleChoice::Custom(tag) = choice {
+            if let Some(loc) = self.contributions().and_then(|active| {
+                active
+                    .localizations
+                    .iter()
+                    .find(|loc| loc.id.eq_ignore_ascii_case(tag))
+            }) {
+                return loc.name.clone();
+            }
+            if winc_i18n::external_tag().is_some_and(|active| active.eq_ignore_ascii_case(tag))
+                && let Some(name) = winc_i18n::external_native_name()
+            {
+                return name;
+            }
+        }
+        crate::layout::locale_label(choice).into_owned()
+    }
+
+    /// 按当前配置与已启用插件语言包同步正在生效的界面语言，返回汉字字形语言是否随之变化。
+    pub(in crate::app) fn sync_active_locale(&mut self) -> bool {
+        let before_tag = winc_i18n::active_tag();
+        let choice = self.config.language.clone().unwrap_or_default();
+        let matched = self.matching_plugin_localization(&choice).cloned();
+        let glyph_changed = match matched {
+            Some(loc) => crate::set_external_locale(&loc.id, &loc.name, &loc.sources)
+                .unwrap_or_else(|_| crate::set_locale(choice.resolve())),
+            None => crate::set_locale(choice.resolve()),
+        };
+        if glyph_changed {
+            // 汉字改按新的语言选字形，字体要重新加载；新字体总能加载，失败时留着原来的字体。
+            let _ = self.apply_fonts();
+        }
+        if winc_i18n::active_tag() != before_tag {
+            self.settings_locale_changed();
+            self.request_redraw();
+        }
+        glyph_changed
+    }
+
+    /// 按语言选择 `choice` 查找匹配的已启用插件语言包。
+    fn matching_plugin_localization(
+        &self,
+        choice: &winc_i18n::LocaleChoice,
+    ) -> Option<&crate::app::plugins::LoadedLocalization> {
+        let localizations = &self.contributions()?.localizations;
+        if localizations.is_empty() {
+            return None;
+        }
+        match choice {
+            winc_i18n::LocaleChoice::Fixed(_) => None,
+            winc_i18n::LocaleChoice::Custom(tag) => localizations
+                .iter()
+                .find(|loc| loc.id.eq_ignore_ascii_case(tag)),
+            winc_i18n::LocaleChoice::Auto => {
+                for sys in winc_i18n::Locale::system_tags() {
+                    // 内置语言（含繁体中文）能对应的系统语言直接用内置语言。
+                    if winc_i18n::Locale::matching(&sys).is_some() {
+                        return None;
+                    }
+                    if let Some(exact) = localizations
+                        .iter()
+                        .find(|loc| loc.id.eq_ignore_ascii_case(&sys))
+                    {
+                        return Some(exact);
+                    }
+                    let primary = sys.split('-').next().unwrap_or(&sys);
+                    if let Some(prefix) = localizations.iter().find(|loc| {
+                        loc.id
+                            .split('-')
+                            .next()
+                            .is_some_and(|p| p.eq_ignore_ascii_case(primary))
+                    }) {
+                        return Some(prefix);
+                    }
+                }
+                None
+            }
+        }
+    }
+
     /// 切换界面语言并记住选择。
     ///
     /// 界面语言对整个进程生效，各窗口和菜单栏在下一帧使用新语言的文案；系统原生面板在下次启动时生效。
@@ -92,16 +196,11 @@ impl App {
         // 先同步 AppleLanguages，跟随系统时系统语言不再含上次写入的值。
         #[cfg(target_os = "macos")]
         if self.window.handle.is_some() {
-            crate::macos::sync_apple_languages(choice);
+            crate::macos::sync_apple_languages(&choice);
         }
-        let old_locale = crate::current_locale();
-        let next_locale = choice.resolve();
-        let changed = self.config.language != Some(choice) || old_locale != next_locale;
+        let changed = self.config.language.as_ref() != Some(&choice);
         self.config.language = Some(choice);
-        if crate::set_locale(next_locale) {
-            // 汉字改按新的语言选字形，字体要重新加载；新字体总能加载，失败时留着原来的字体。
-            let _ = self.apply_fonts();
-        }
+        self.sync_active_locale();
         if changed {
             self.settings_locale_changed();
         }

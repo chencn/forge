@@ -1108,7 +1108,7 @@ fn draw_author_and_time(
 /// 加上左边的留白；字号和界面语言都没变时沿用上次的结果。
 fn fit_log_date(app: &mut App, frame: &mut Frame<'_>) {
     let size = app.fonts.ui_small;
-    let key = (size.to_bits(), winc_i18n::locale());
+    let key = (size.to_bits(), winc_i18n::revision());
     if app.git.log.date_fit.is_some_and(|(k, _)| k == key) {
         return;
     }

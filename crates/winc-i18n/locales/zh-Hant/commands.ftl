@@ -544,3 +544,23 @@ run-kind-zig = Zig
 run-kind-shell = 命令列
 run-kind-pinned = 釘選
 run-no-match = 沒有符合的設定
+
+# 上游新增鍵的繁體譯文（同步合入，功能未啟用前休眠）
+cmd-go-to-definition-beside = 在側邊開啟定義
+cmd-move-to-other-window = 移到其他視窗…
+cmd-new-ssh-terminal = 在 SSH 主機上新增終端機…
+cmd-remove-duplicate-lines = 刪除重複行
+cmd-remove-blank-lines = 刪除空白行
+cmd-toggle-problems = 顯示或隱藏問題面板
+cmd-open-in-browser = 在瀏覽器中開啟
+cmd-start-debugging = 開始或繼續偵錯
+cmd-stop-debugging = 停止偵錯
+cmd-restart-debugging = 重新開始偵錯
+cmd-pause-debugging = 暫停偵錯
+cmd-step-over = 不進入函式
+cmd-step-into = 進入函式
+cmd-step-out = 跳出函式
+cmd-toggle-breakpoint = 切換中斷點
+cmd-show-debug-panel = 顯示偵錯面板
+cmd-change-project-icon = 變更專案圖示…
+cmd-reset-project-icon = 重設專案圖示

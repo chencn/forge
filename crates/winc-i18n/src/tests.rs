@@ -118,4 +118,42 @@ fn chinese_tags_pick_the_script_matching_locale() {
     assert_eq!(Locale::matching("zh-Hans-HK"), Some(Locale::ZhCn));
     assert_eq!(Locale::matching("en-GB"), Some(Locale::EnUs));
     assert_eq!(Locale::matching("fr-FR"), None);
+    for tag in ["zh-Hant", "zh-Hant-HK", "zh-HK", "zh-TW", "yue-Hant-HK"] {
+        assert!(Locale::is_traditional_chinese(tag), "{tag}");
+    }
+    for tag in ["zh", "zh-CN", "zh-Hans-HK", "ja"] {
+        assert!(!Locale::is_traditional_chinese(tag), "{tag}");
+    }
+}
+
+#[test]
+fn external_locale_overrides_known_keys_and_falls_back_for_missing_ones() {
+    assert_eq!(
+        LocaleChoice::from_key("pt_br"),
+        Some(LocaleChoice::Custom("pt-BR".to_owned()))
+    );
+    assert_eq!(
+        LocaleChoice::from_key("zh-CN"),
+        Some(LocaleChoice::Fixed(Locale::ZhCn))
+    );
+    // 内置繁体中文不走外部语言包，规范化后仍对应内置选项。
+    assert_eq!(
+        LocaleChoice::from_key("zh_hant"),
+        Some(LocaleChoice::Fixed(Locale::ZhHant))
+    );
+    assert_eq!(LocaleChoice::from_key("not a locale!!!"), None);
+
+    let sources = vec![(
+        "common.ftl".to_owned(),
+        "common-cancel = Cancelar\n".to_owned(),
+    )];
+    set_external_locale("pt-BR", "Português (Brasil)", &sources).unwrap();
+    assert_eq!(external_tag().as_deref(), Some("pt-BR"));
+    assert_eq!(t!("common-cancel"), "Cancelar");
+    // 外部语言包缺少的消息回退到内置英文。
+    assert_eq!(lookup_active("common-save", None), "Save");
+
+    set_locale(Locale::EnUs);
+    assert_eq!(external_tag(), None);
+    assert_eq!(t!("common-cancel"), "Cancel");
 }
