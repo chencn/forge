@@ -124,6 +124,8 @@ pub struct Hits {
     /// 状态栏右侧各可点击项的区域。
     pub(crate) status: Vec<(Rect, StatusItem)>,
     pub(crate) plugin_status: Vec<(Rect, usize)>,
+    /// 文件树标题行上插件按钮的区域，绘制时填入。
+    pub(crate) plugin_sidebar: Vec<(Rect, usize)>,
     /// 状态栏路径中各段的可点击区域，以及段序号。
     pub(crate) crumbs: Vec<(Rect, usize)>,
     /// 文件树工具栏各按钮的位置，绘制时填入，点击时使用。
@@ -271,6 +273,7 @@ impl Hits {
             diff,
             status,
             plugin_status,
+            plugin_sidebar,
             crumbs,
             tree_tools,
             tree_more,
@@ -354,6 +357,7 @@ impl Hits {
         diff.clear();
         status.clear();
         plugin_status.clear();
+        plugin_sidebar.clear();
         crumbs.clear();
         tree_tools.clear();
         *tree_more = None;

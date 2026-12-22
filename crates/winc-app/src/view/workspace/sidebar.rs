@@ -27,6 +27,9 @@ use crate::theme::SCROLLBAR_HIT;
 /// - 下面是当前视图：文件树（底部是可以展开的大纲，见 [`outline::draw_outline`]）、全局搜索
 ///   面板或提交视图。
 pub(in crate::view) fn draw_sidebar(app: &mut App, frame: &mut Frame<'_>) {
+    if app.panels.sidebar.view != SidebarView::Files {
+        app.hits.plugin_sidebar.clear();
+    }
     if app.panels.sidebar.view == SidebarView::Search {
         let right = if app.editor.workspace.is_some() {
             app.panel_parts().tools[0].0.x - 4.0
@@ -104,15 +107,30 @@ fn draw_project_header(app: &mut App, frame: &mut Frame<'_>) {
     );
     app.hits.project = title_rect.intersect(clip);
 
-    // 文件树工具栏：放不下时从右向左收进「⋯」菜单。
+    // 文件树工具栏：放不下时从右向左收进「⋯」菜单。侧栏插件按钮排在标题与工具栏之间，
+    // 与标题一起留出宽度，放不下的不显示。
+    let plugins = crate::view::bar_buttons::sidebar_buttons_width(app);
     (app.hits.tree_tools, app.hits.tree_more) = if opened {
         let only_more = header.right() - 6.0 - 20.0 - 2.0;
-        let name_right = (title_rect.right() + 8.0).min(only_more);
+        let name_right = (title_rect.right() + 8.0 + plugins).min(only_more);
         tree_tools(header, name_right)
     } else {
         (Vec::new(), None)
     };
     app.step_tool_fold();
+    let right = app
+        .hits
+        .tree_tools
+        .first()
+        .map(|(button, _)| button.x)
+        .or(app.hits.tree_more.map(|more| more.x))
+        .map_or(header.right() - 8.0, |x| x - BUTTON_GAP);
+    let room = (title_rect.right() + 8.0, right);
+    let hits = crate::view::bar_buttons::draw_sidebar_buttons(app, frame, header, room);
+    if app.hits.plugin_sidebar != hits {
+        app.hits.plugin_sidebar = hits;
+        app.refresh_plugin_shown();
+    }
     draw_tree_tools(app, frame);
 }
 

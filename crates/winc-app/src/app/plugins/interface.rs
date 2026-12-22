@@ -3,8 +3,8 @@
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 
 use winc_config::plugin::{
-    ButtonLocation, KeybindingTarget, MenuLocation, MenuPosition, Platform, Platforms, When,
-    git_host_setting, has_extension, segment_matches,
+    ButtonIcon, ButtonLocation, KeybindingTarget, MenuLocation, MenuPosition, Platform, Platforms,
+    When, git_host_setting, has_extension, segment_matches,
 };
 use winc_config::{Config, Json};
 
@@ -28,7 +28,7 @@ mod tree_menu;
 
 pub(crate) use bars::VisibleButton;
 pub(super) use bars::WindowInterface;
-pub(in crate::app) use builtin_icons::builtin_icon;
+use builtin_icons::builtin_icon;
 pub(crate) use icons::ICON_EDGE;
 pub(crate) use icons::IconResult;
 pub(super) use icons::{Icon, load_icons};
@@ -259,6 +259,7 @@ struct Entry {
     plugin: usize,
     target: Target,
     title: Option<String>,
+    builtin: Option<crate::icons::LineIcon>,
     when: Conditions,
 }
 
@@ -276,14 +277,12 @@ struct BarButton {
     /// 按钮在插件清单中的序号。
     row: usize,
     key: ButtonKey,
-    icon: Option<Icon>,
+    svg: Option<Icon>,
 }
 
 #[derive(Debug, Default, PartialEq)]
 pub(super) struct Interface {
     menus: Vec<Entry>,
-    /// 各菜单项的内置图标，与 `menus` 一一对应。
-    menu_icons: Vec<Option<crate::icons::LineIcon>>,
     /// 各菜单项是否排在内置菜单项之前，与 `menus` 一一对应。
     menu_start: Vec<bool>,
     menu_locations: [Vec<usize>; MenuLocation::COUNT],
@@ -350,12 +349,12 @@ impl Interface {
                     out.menu_locations[location as usize].push(out.menus.len());
                 }
                 add_patterns(&mut out.project_files, &menu.when);
-                out.menu_icons.push(menu.icon.and_then(builtin_icon));
                 out.menu_start.push(menu.position == MenuPosition::Start);
                 out.menus.push(Entry {
                     plugin: index,
                     target,
                     title: menu.title.clone(),
+                    builtin: menu.icon.and_then(builtin_icon),
                     when: Conditions::of(&menu.when, plugin, config),
                 });
             }
@@ -407,6 +406,10 @@ impl Interface {
                         plugin: index,
                         target,
                         title: Some(button.title.clone()),
+                        builtin: match &button.icon {
+                            Some(ButtonIcon::Builtin(name)) => builtin_icon(name),
+                            _ => None,
+                        },
                         when: Conditions::of(&button.when, plugin, config),
                     },
                     row,
@@ -414,7 +417,7 @@ impl Interface {
                         plugin: plugin.id.clone(),
                         target: button.target.id().to_owned(),
                     },
-                    icon: installed.assets.icons.get(row).cloned().flatten(),
+                    svg: installed.assets.icons.get(row).cloned().flatten(),
                 });
             }
         }
@@ -758,7 +761,7 @@ impl App {
 
     /// 返回第 `index` 个插件菜单项的内置图标。
     pub(in crate::app) fn plugin_menu_icon(&self, index: usize) -> Option<crate::icons::LineIcon> {
-        *self.contributions()?.interface.menu_icons.get(index)?
+        self.contributions()?.interface.menus.get(index)?.builtin
     }
 
     pub(in crate::app) fn plugin_menu_title(&self, index: usize) -> &str {

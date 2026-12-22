@@ -29,7 +29,8 @@ impl App {
         bar: ButtonLocation,
         index: usize,
     ) -> Result<Shown, Hidden> {
-        if self.plugin_button_document().is_none() {
+        let sidebar = bar == ButtonLocation::Sidebar;
+        if !sidebar && self.plugin_button_document().is_none() {
             return Err(Hidden::NoDocument);
         }
         let at = PluginTarget::Active;
@@ -38,7 +39,7 @@ impl App {
             return Err(hidden);
         }
         let status = bar == ButtonLocation::StatusBar;
-        if !status && self.showing_background_pane() {
+        if !status && !sidebar && self.showing_background_pane() {
             return Err(Hidden::OtherPane);
         }
         let visible = self.visible_plugin_buttons(bar).iter();
@@ -47,6 +48,9 @@ impl App {
         }
         if status && !self.status_bar_shown() {
             return Err(Hidden::StatusBarOff);
+        }
+        if sidebar && !self.file_tree_shown() {
+            return Err(Hidden::SidebarOff);
         }
         if (self.plugin_button_rects(bar).iter()).any(|&(_, placed)| placed == index) {
             return Ok(Shown::Bar);

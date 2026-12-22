@@ -199,7 +199,7 @@ impl App {
     pub(crate) fn bar_button_tooltip(&self, id: BarButtonId) -> Option<(Rect, String)> {
         let rect = self.bar_button_rect(id)?;
         let tip = match id {
-            BarButtonId::Plugin(bar, index) => self.plugin_button_tooltip(bar, index)?.1,
+            BarButtonId::Plugin(bar, index) => self.plugin_button_tip(bar, index)?,
             BarButtonId::Builtin(action) => with_key(&(builtin(action)?.tip)(self), Some(action)),
         };
         Some((rect, tip))

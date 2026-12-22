@@ -88,9 +88,7 @@ impl App {
             // 运行配置下拉底部两条：扳手（编辑程序配置）与环形箭头（重新识别）。
             MenuCommand::RunEdit => Some(MenuIcon::Stroke(icons::Icon::Wrench)),
             MenuCommand::RunRescan => Some(MenuIcon::Stroke(icons::Icon::Refresh)),
-            MenuCommand::PluginButton(i) => {
-                (self.plugin_button_has_icon(i)).then_some(MenuIcon::PluginButton(i))
-            }
+            MenuCommand::PluginButton(i) => self.plugin_button_icon(i),
             // 块把手菜单里的各项：复制、剪切、粘贴、删除、插入块与转换的目标。
             MenuCommand::MarkdownBlock(op) => op.icon(),
             _ => None,

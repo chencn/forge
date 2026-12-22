@@ -52,6 +52,37 @@ pub(super) fn draw_toolbar(app: &App, frame: &mut Frame<'_>) {
     draw_placed_buttons(app, frame, ButtonLocation::Toolbar, bar);
 }
 
+/// 返回文件树标题行上全部插件按钮占的宽度，含各按钮右侧的间隔。
+pub(super) fn sidebar_buttons_width(app: &App) -> f32 {
+    (app.visible_plugin_buttons(ButtonLocation::Sidebar).iter())
+        .map(|button| button.width.max(BUTTON_SMALL) + BUTTON_GAP)
+        .sum()
+}
+
+/// 在文件树标题行 `header` 中 `left` 与 `right` 之间从右向左绘制插件按钮，放不下的不显示，返回
+/// 各按钮的区域。
+pub(super) fn draw_sidebar_buttons(
+    app: &App,
+    frame: &mut Frame<'_>,
+    header: Rect,
+    (left, mut right): (f32, f32),
+) -> Vec<(Rect, usize)> {
+    let location = ButtonLocation::Sidebar;
+    let mut hits = Vec::new();
+    for button in app.visible_plugin_buttons(location) {
+        let width = button.width.max(BUTTON_SMALL);
+        if right - width < left {
+            break;
+        }
+        let y = header.y + (header.h - BUTTON_SMALL) / 2.0;
+        let rect = Rect::new(right - width, y, width, BUTTON_SMALL);
+        draw(app, frame, location, button, rect, header);
+        right = rect.x - BUTTON_GAP;
+        hits.push((rect, button.index));
+    }
+    hits
+}
+
 pub(super) fn draw_status_buttons(
     app: &App,
     frame: &mut Frame<'_>,
@@ -98,6 +129,9 @@ fn draw(
         } else {
             icons::spinner(frame, center(rect), 5.0, icons::spin_turn(), p.text, clip);
         }
+    } else if let Some(icon) = content.builtin {
+        let color = if hovered { p.text } else { p.text_muted };
+        icons::menu(frame, icon, center(rect), color, clip);
     } else if let Some(pixels) = &content.pixels {
         let pixels = &pixels[usize::from(hovered)];
         let scale = ICON_EDGE / pixels.width.max(pixels.height) as f32;
@@ -105,7 +139,7 @@ fn draw(
         let (x, y) = center(rect);
         let icon = Rect::new(x - w / 2.0, y - h / 2.0, w, h);
         frame.pixels_scaled(icon, pixels.width, pixels.height, &pixels.rgba, clip);
-    } else if !content.icon {
+    } else if !content.svg {
         let size = if bar == ButtonLocation::TabBar {
             app.fonts.ui
         } else {

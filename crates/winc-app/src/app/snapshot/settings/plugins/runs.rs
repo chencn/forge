@@ -50,7 +50,8 @@ fn pressing_a_running_button_stops_the_command_and_logs_it() {
     assert!(app.plugin_button_running(bar, 0));
     let rect = app.plugin_button_rects(bar)[0].0;
     let tip = t!("plugin-button-stop", title = "Wait");
-    assert_eq!(app.plugin_button_tooltip(bar, 0), Some((rect, tip)));
+    let id = crate::app::BarButtonId::Plugin(bar, 0);
+    assert_eq!(app.bar_button_tooltip(id), Some((rect, tip)));
     assert_eq!(app.settings.listed.plugin_runs[0].running.len(), 1);
 
     // 开始运行时记录已有开始一行，「输出记录」一行计入这次运行。

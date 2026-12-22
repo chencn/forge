@@ -3,7 +3,7 @@
 use crate::icons::{Icon, LineIcon, OwnIcon};
 
 /// 返回内置图标名称 `name` 对应的图标。
-pub(in crate::app) fn builtin_icon(name: &str) -> Option<LineIcon> {
+pub(super) fn builtin_icon(name: &str) -> Option<LineIcon> {
     let icon = match name {
         "run" => Icon::Play,
         "launch" => Icon::PlaySquare,
