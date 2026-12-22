@@ -1,113 +1,74 @@
 # Forge
 
-基于 [Winc](https://winc.si)。
+一个长得像 IntelliJ IDEA 的轻量代码编辑器，原生 Rust 实现，没有 WebView、没有 JVM。
 
-一个长得像 IntelliJ IDEA 的轻量代码编辑器。
-
-界面不用重新学。左边资源管理器，顶上工程下拉、分支下拉、运行按钮，提交面板、Git 日志、终端、运行窗口都在你习惯的位置，右键菜单的排法也照着 IDEA。但它不是 IDEA：没有 JVM，没有后台索引，启动就是启动，不用等它"加载项目"。底部状态条上随时能看到整个应用占了多少内存，悬停还能分开看到 WebView 渲染、宿主与各路子进程。
+界面不用重新学：左边资源管理器，顶上工程下拉、分支下拉、运行按钮，提交面板、Git 日志、终端、运行窗口、Maven 面板都在 IDEA 用户习惯的位置，右键菜单的排法也照着 IDEA。但它不是 IDEA：没有后台索引，启动就是启动，不用等它"加载项目"，内存占用也小得多。
 
 适合这几种情况：
 
-- 你习惯了 IDEA 的操作，但不想为了改几十行代码开一个吃两三个 G 内存的 IDE。
-- 代码大部分是 AI 写的，你的活是看、改、提交、跑起来验证。IDEA 那套重构、调试、框架支持在这里用不上，但你需要那颗资源管理器和那个 Git 面板。
+- 习惯了 IDEA 的操作，但不想为了改几十行代码开一个吃两三个 G 内存的 IDE。
+- 代码大部分是 AI 写的，活是看、改、提交、跑起来验证，需要那颗资源管理器和那个 Git 面板，用不上重构和框架支持那一套。
 - 同时开好几个项目的窗口，不想每个都是几百兆。
-- 只需要一个能读代码、能 diff、能提交、能跑脚本的编辑器。
-
-Git 功能是完整的，日常那几件事都能在这里做完，不用切回命令行。它调用系统的 `git` 命令，所以不用另外装什么，你的 git 配置和凭证也照用。
+- 只需要一个能读代码、能 diff、能提交、能调试、能跑脚本的编辑器。
 
 ## 有什么
 
 界面
 
-- 主工具栏：打开工程、切分支、挑一条运行配置开跑。
-- 活动栏：资源管理器、提交、终端、运行、Git 日志、设置。
-- 终端、运行、Git 日志可以在底部槽和编辑器页签之间挪，侧栏宽度和底栏高度能拖。
-- 浅色深色，中文英文，快捷键方案可选 IntelliJ IDEA 或 Eclipse。
+- IDEA 风格主工具栏与活动栏：打开工程、切分支、运行配置、资源管理器、提交、终端、运行、Git 日志、Maven、设置。
+- 终端、运行、Git 日志等面板可以在底部槽和编辑器页签之间挪，侧栏宽度和底栏高度能拖；多窗口，跨窗口移动标签页。
+- 内置多套主题（含 IDEA 配色），简体中文 / 繁体中文 / English，快捷键可导入 IntelliJ IDEA、Eclipse 等方案，插件语言包可扩展。
 
 编辑器
 
-- Monaco，多标签，标签拖拽排序，未保存显示圆点，中键关闭。
-- Markdown 有源码和预览两个视图，SVG 有图片和源码两个视图，PNG/JPG 直接预览并可以缩放。
-- 差异视图：在变更列表里单击文件就打开，也能比较两个文件或两次提交。
-- 文件改动自动刷新，不用手点。
+- 自研原生编辑器（CPU 渲染），多标签、标签拖拽排序、未保存圆点、中键关闭；366 个可绑定动作。
+- 语法高亮覆盖数十种语言（Rust、Java、Kotlin、Go、Python、TypeScript、Angular、Makefile 等），括号配对、代码折叠、导入折叠、粘性滚动、迷你地图。
+- LSP 集成：补全、跳转定义、查找引用、重命名、工作区符号、问题面板、内联提示；格式化工具可配置。
+- Vim 模式；代码片段（内置与用户自定义）；随处搜索、按名找文件、全文搜索（大小写/整词/正则/文件名掩码）。
+- 预览：Markdown、SVG、图片、PDF、EPUB、DOCX、LaTeX、表格等；差异视图可比较文件、提交与工作区变更，支持逐块暂存。
 
 Git
 
-- 提交面板：变更按 未合并 / 已暂存 / 未暂存 / 未进行版本控制 / 已忽略 分组，就地暂存、全部暂存、按目录或模块分组、显示忽略的文件，写说明提交或提交并推送，勾"修正"展开上一次提交重写。
-- 分支：签出、新建、重命名、删除、合并、变基、新建 worktree、打标签、推送。
-- Git 日志：三栏，分支树 / 提交列表 / 提交详情。按文本、作者、日期筛，提交能多选。右键可以做复制修订号、创建补丁、cherry-pick、revert、把当前分支重置到此处（软 / 混合 / 硬）、比较版本、编辑提交消息、推送此前所有提交、新建分支或标签。
-- 冲突处理：逐个文件选采用哪一边；仓库停在合并、变基、cherry-pick、revert 中间时给继续和中止。
-- 抓取全部远端，`--ff-only` 更新，推送时没有上游自动建。
+- 提交面板：变更分组暂存、写说明提交或提交并推送、修正上一次提交；AI 生成提交信息（可配置）。
+- 分支：签出、新建、重命名、删除、合并、变基、worktree、标签、推送；多仓库日志。
+- Git 日志三栏：分支树 / 提交列表 / 提交详情，筛选、多选，cherry-pick、revert、重置（软/混合/硬）、创建补丁、比较版本。
+- 冲突处理逐文件选边；合并/变基/cherry-pick/revert 中途可继续或中止；blame、文件历史。
+- 调用系统 `git`，配置和凭证照用，不用另外装东西。
 
-文件和终端
+运行与调试
 
-- 目录树支持新建、重命名、复制、移动、删除、多选批量右键、在资源管理器中显示、用关联程序打开。
-- 隐藏文件默认不显示，被 git 忽略的文件默认显示，两个都在设置的通用栏里可以各自开关。
-- 搜索：双击 Shift 或顶栏那颗放大镜开「随处搜索」，`Ctrl+Shift+N` 按名字找文件，`Ctrl+Shift+F` 在文件里找词
-  （编辑器里选中一段再按它会直接拿这段去搜）。点开的那一条会在左边的目录树里定位出来，文件夹也会跟着摊开。
-  正文命中除了跳进去，还会把整页结果放到下面的「查找」窗口里，可以逐个双击着跳。
-  树里右键一个目录可以只在这个目录里找。大小写、整词、正则、文件名掩码都有。
-  搜索不建索引，是当场扫盘，结果条数有上限，超了会告诉你「这不是全部」。
-- 内置终端跑系统 shell，默认 PowerShell，可以换。终端窗口收起或者挪到页签栏都不会中断正在跑的进程。
-- 运行认得出二十四族工程：`package.json` 的脚本、Maven（含 Spring Boot）、Gradle、裸 `.java`、Go 包（含 Wails v2 / v3）、Cargo、Python（Django / FastAPI / Flask / Streamlit / 包与脚本）、.NET 与 F#、PHP、Ruby、Dart / Flutter、Scala、Elixir、C / C++、Zig、Deno、Clojure、Haskell、Julia、Lua、Swift，还有根上的 `run.sh`；每条配置能改名、挑工作目录、加环境变量；支持运行、重跑、停止，每次一个独立会话标签，停止会把子进程一起杀掉。
-- 右下角有通知气泡，出错和 git 操作的结果会留在那里，可以回看最近 7 天的记录。
+- 运行配置识别常见工程（Maven 含 Spring Boot、Gradle、Cargo、Go、Python、Node 脚本、.NET 等），可改工作目录与环境变量，运行/重跑/停止，停止连子进程一起杀。
+- 调试子系统（DAP）：断点、调试面板、会话控制，插件可贡献调试器。
+- Maven 面板：生命周期、依赖与插件目标一键运行。
+- 内置终端跑系统 shell，多会话，收起或挪到页签不中断进程；SSH 终端与远程工作区（经系统 `ssh` 打开远端目录，含端口转发）。
 
-## 装和跑
+插件
 
-环境要求：
+- 插件市场走官方索引（固定提交归档 + 摘要校验），可安装社区插件：语言、主题、快捷键、代码片段、调试器、侧栏按钮、语言包等贡献点。
+- 插件有权限授予与隔离，设置页可管理来源、更新与日志。
 
-- Rust `stable-x86_64-pc-windows-gnu`
-- MinGW-w64 GCC，PATH 里能找到 `windres`、`dlltool`、`ld`
-- Node 18+
-- 系统 `git` 命令
-- WebView2 运行时，Win11 自带
+## 下载
+
+到 [GitHub Releases](https://github.com/chencn/forge/releases) 下载：
+
+| 平台 | 产物 |
+| --- | --- |
+| Windows x64 | `Forge_<版本>_x64-setup.exe`（NSIS 安装器）、MSI、便携版 zip |
+| macOS Apple Silicon / Intel | `Forge-<版本>-macos-arm64.dmg` / `Forge-<版本>-macos-x64.dmg` |
+
+应用内更新走本仓库 Releases 的 `latest.json`，下载包经 minisign 公钥验签（镜像只搬运字节，签名本地校验）；更新日志直接拉 GitHub Releases。macOS 找到新版时提示并打开下载页。
+
+## 从源码构建
+
+需要 Rust（`rust-toolchain.toml` 指定版本）与系统 `git`：
 
 ```bash
-npm install
-npm run tauri:dev      # 开发：起 Vite，编译 Rust，开原生窗口
-npm run tauri:build    # 打包，安装包在 src-tauri/target/release/bundle/
+cargo run --release        # 运行
+cargo build --release      # 构建，产物 target/release/forge
+cargo check --workspace    # 检查
+cargo test --workspace     # 测试
 ```
 
-改完 Rust 跑 `npm run check:rs`，测试跑 `npm run test:rs`（脚本自带 `FORGE_TEST_MANIFEST`，为什么需要它见 `docs/backend/toolchain.md`）。只想在浏览器里看界面用 `npm run dev`，但所有后端调用都会失败。
+仓库结构：`crates/winc` 是可执行入口，`winc-app` 是应用主体，`winc-editor`/`winc-syntax`/`winc-lsp`/`winc-layout`/`winc-keymap`/`winc-theme`/`winc-config`/`winc-i18n` 等是拆分出的独立 crate，`release/` 是三平台打包脚本。
 
-## 发版与更新
-
-**发版：打 tag 即发。** 推一个 `v1.2.3` 形式的 tag，GitHub Actions（`.github/workflows/release.yml`）会在三个平台上构建并把安装包发布成 GitHub Release。版本号以 tag 为唯一事实来源，构建时 CI 直接用 tag 覆盖 `package.json`、更新配置和 Rust 工程清单里的版本，发版前不需要改任何文件。tag 带减号（如 `v1.2.3-beta.1`）会标成预发布。
-
-| 平台 | Release 里的产物 |
-| --- | --- |
-| Windows | `Forge_x.y.z_x64-setup.exe`（NSIS 多语言安装器，内置简/繁/英，自适应系统语言） |
-| Linux | `Forge_x.y.z_amd64.deb`、`Forge_x.y.z_amd64.AppImage` |
-| macOS | `Forge_x.y.z_universal.dmg`（x64 与 arm64 双架构一份包） |
-
-每个安装包都带 `.sig` 签名，Release 里另有一份 `latest.json`（各平台条目与签名），应用内更新靠它驱动。细节见 `docs/features/release-update/`。
-
-**应用内更新。** 设置 → 关于 → 检查更新是手动路子：检查、下载并安装。另有两条偏好可开自动：
-
-- **自动下载更新**（默认关）：启动后检查到新版本就后台下载。配套「**下载完成后询问安装**」（默认开）：开着会在下载完弹窗让你选是或否——选「是」立即安装，选「取消」下次启动时自动安装；关掉则下载完直接静默安装。
-- 关掉自动下载就只走手动检查，但**已经下载过还没装的更新，下次启动时会自动安装**。
-- Windows 统一自动下载 `-setup.exe` 安装包。拉起安装器时应用退出，装完由安装器重启；macOS / Linux 原地替换应用文件，装完重启应用生效。
-
-应用默认只向 GitHub Releases 请求一个地址（端点与验签公钥都固定在更新配置的 `plugins.updater`）；设置中亦提供可选的更新镜像加速前缀（默认 `https://gh-proxy.com/`，默认关闭），即便走代理下载依然由客户端本地固定的公钥执行 minisign 签名校验。
-
-**首次配置（只做一次）。** 更新签名密钥已生成：公钥已写进更新配置，私钥在 `%TEMP%\forge-updater\forge.key`（不进仓库，丢失私钥后任何新包都无法通过验签，务必备份）。到 GitHub 仓库 Settings → Secrets and variables → Actions 配两条 Secret：更新签名私钥填 `forge.key` 文件的全部内容；更新签名密码留空（私钥未设密码）。
-
-**macOS 未签名，首次打开要绕一下 Gatekeeper。** 没有 Apple 开发者证书，dmg 不做签名与公证；浏览器下载的 dmg 自带 quarantine 属性，直接双击会被系统拦下。三种绕法任选其一：右键点 Forge 选「打开」；或系统设置 → 隐私与安全性 → 点「仍要打开」；或终端执行 `xattr -cr /Applications/Forge.app`。这只是首次安装的事：应用内更新替换的文件不带 quarantine 属性，之后更新完启动不会再被拦。
-
-## 设置
-
-设置在 `%APPDATA%\app.forge.desktop\settings.json`，全局生效，没有项目级设置。可改：外观、语言、点击关闭时是退出还是收进托盘、上次打开的文件夹、字号、制表宽度、缩略图、快捷键方案、代码保存策略、退出前是否保存未保存的改动、显示隐藏文件、显示被 git 忽略的文件、Shell 程序、自动下载更新、下载完成后询问安装、更新下载加速与代理地址。
-
-切语言后界面立即变，编辑器内置的右键菜单和查找框要重启窗口才跟着变。
-
-## 还不行的地方
-
-- 单文件 8 MiB 上限（内存保护，支持 UTF-8 与 GB18030 / GBK 编码）。
-- 没有调试器，只能运行和停止。
-
-## 开发文档
-
-- `docs/README.md`：目录结构和模块索引。
-- `docs/features/`：按模块写的实现细节和设计原因，改哪块先看那块。
-- `docs/backend/`：Rust 侧命令契约、错误模型、工具链约束。
-- `docs/plans/`：设计了但还没做完的需求。
+基于 [Winc](https://github.com/DEEIX-AI/Winc)。
