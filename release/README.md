@@ -84,7 +84,6 @@ version (see below). Neither needs a repository Variable.
 | Platform | Release filenames, prefixed with `Winc-<version>-` |
 | --- | --- |
 | macOS Apple silicon | `macos-arm64.dmg` |
-| macOS Intel | `macos-x64.dmg` |
 | Linux x86_64 | `linux-x64.AppImage`, `linux-x64.deb`, `linux-x64.rpm` |
 | Linux ARM64 | `linux-arm64.AppImage`, `linux-arm64.deb`, `linux-arm64.rpm` |
 | Windows x86_64 | `windows-x64-setup.exe`, `windows-x64.msi`, `windows-x64-portable.zip` |
@@ -113,8 +112,7 @@ Arch Linux ARM has no official container image, so the aarch64 package is built 
 one imported from its root filesystem, whose signature is checked against the fingerprint of its
 build system key. The Arch packages use pacman for updates.
 
-Each release also has six signed appcasts for the in-app updater: `appcast-macos-arm64.xml`,
-`appcast-macos-x86_64.xml`, `appcast-linux.xml` (x86_64), `appcast-linux-arm64.xml`,
+Each release also has five signed appcasts for the in-app updater: `appcast-macos-arm64.xml`, `appcast-linux.xml` (x86_64), `appcast-linux-arm64.xml`,
 `appcast-windows.xml` (x86_64), and `appcast-windows-arm64.xml`. They list the dmg, the
 AppImage, and the NSIS and MSI installers, each with its EdDSA signature; the deb, the rpm and the
 portable zip are downloads only. Installs that cannot update themselves (deb, rpm, the Arch

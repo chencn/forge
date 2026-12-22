@@ -96,7 +96,6 @@ function releaseNotes(version) {
 | Windows · x86_64 · MSI | \`Forge-${version}-windows-x64.msi\` |
 | Windows · x86_64 · Portable | \`Forge-${version}-windows-x64-portable.zip\` |
 | macOS · Apple Silicon | \`Forge-${version}-macos-arm64.dmg\` |
-| macOS · Intel | \`Forge-${version}-macos-x64.dmg\` |
 | Linux · x86_64 | \`Forge-${version}-linux-x64.AppImage\`, \`.deb\`, \`.rpm\` or \`forge-${version}-1-x86_64.pkg.tar.zst\` |
 | Linux · ARM64 | \`Forge-${version}-linux-arm64.AppImage\`, \`.deb\`, \`.rpm\` or \`forge-${version}-1-aarch64.pkg.tar.zst\` |
 

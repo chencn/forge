@@ -15,11 +15,6 @@ const specifications = {
     ["updates", ".app.tar.gz", "download"],
     ["updates", "appcast-macos-arm64.xml", "feed"],
   ],
-  "macos-x64": [
-    ["dmg", ".dmg", "update"],
-    ["updates", ".app.tar.gz", "download"],
-    ["updates", "appcast-macos-x86_64.xml", "feed"],
-  ],
   "linux-x64": [
     ["appimage", ".AppImage", "update"], ["deb", ".deb", "download"], ["rpm", ".rpm", "download"],
     ["updates", "appcast-linux.xml", "feed"],
