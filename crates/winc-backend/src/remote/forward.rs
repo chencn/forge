@@ -194,6 +194,34 @@ fn take(forwards: &mut Vec<Forward>, target: &Target, remote: &(String, u16)) ->
     Some(forwards.remove(index))
 }
 
+/// 连接 `target` 的 IPv4 回环地址上的端口 `port`，返回经隧道与它相通的本机套接字。
+///
+/// 不查询端口是否有程序监听，也不保留本机的监听端口：远端的程序只收到这一条连接。没有程序监听
+/// 时套接字随即关闭。
+///
+/// # Errors
+///
+/// 没有到 `target` 的连接，或本机无法建立套接字时返回错误。
+pub fn open_port(target: &Target, port: u16) -> io::Result<TcpStream> {
+    let conn = connection(target)?;
+    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))?;
+    let near = TcpStream::connect(listener.local_addr()?)?;
+    let own = near.local_addr()?;
+    // 只接受上面建立的连接，其他程序抢先连入的丢弃。
+    let far = loop {
+        let (stream, peer) = listener.accept()?;
+        if peer == own {
+            break stream;
+        }
+    };
+    far.set_nodelay(true)?;
+    thread::spawn(move || {
+        let (stopped, active) = Default::default();
+        tunnel(conn, far, "127.0.0.1", port, stopped, active);
+    });
+    Ok(near)
+}
+
 /// 为一组本机监听套接字启动转发线程，返回它们的监听地址、停止标志与活跃隧道表。
 fn spawn_listeners(
     listeners: Vec<TcpListener>,
@@ -410,7 +438,7 @@ fn listening(target: &Target, host: &str, port: u16) -> io::Result<String> {
     let found = String::from_utf8_lossy(&output.stdout).trim().to_owned();
     match output.code {
         Some(NOT_LISTENING) => Err(io::ErrorKind::ConnectionRefused.into()),
-        // 较早的服务进程把不认得的参数当作普通的启动，什么也不输出。
+        // 旧版本的服务进程把不认得的参数当作普通的启动，什么也不输出。
         Some(0) if !found.is_empty() => Ok(found),
         _ => Ok(candidates[0].to_owned()),
     }

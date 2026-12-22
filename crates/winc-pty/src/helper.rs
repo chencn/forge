@@ -1165,6 +1165,8 @@ fn environment(env: Vec<(Vec<u8>, Vec<u8>)>) -> Vec<(Vec<u8>, Vec<u8>)> {
     const SCRIPT_VARS: &[&[u8]] = &[b"WINC_PROMPT", b"WINC_PYTHON", b"WINC_PYTHON_ENV"];
     // 开出终端的应用的地址，终端中的 `winc --wait` 据此交给它打开。
     const OWNER: &[u8] = b"WINC_TERMINAL";
+    // 调试适配器为在终端中启动的 Node.js 程序指定的变量，程序据此连接适配器。
+    const INSPECTOR: &[u8] = b"VSCODE_INSPECTOR_OPTIONS";
     const REPLACED: &[&[u8]] = &[
         b"TERM",
         b"COLORTERM",
@@ -1177,7 +1179,7 @@ fn environment(env: Vec<(Vec<u8>, Vec<u8>)>) -> Vec<(Vec<u8>, Vec<u8>)> {
         .filter(|(key, _)| {
             !REPLACED.contains(&&key[..])
                 && !SESSION.contains(&&key[..])
-                && !SESSION_PREFIXES.iter().any(|p| key.starts_with(p))
+                && (!SESSION_PREFIXES.iter().any(|p| key.starts_with(p)) || key == INSPECTOR)
                 && (!key.starts_with(b"WINC_") || SCRIPT_VARS.contains(&&key[..]) || key == OWNER)
         })
         .collect();

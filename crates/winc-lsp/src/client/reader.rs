@@ -146,6 +146,9 @@ pub(super) fn run(
                     "textDocument/publishDiagnostics" => {
                         protocol::diagnostics(params).map(Event::Diagnostics)
                     }
+                    "textDocument/inactiveRegions" => {
+                        protocol::inactive_regions(params).map(Event::InactiveRegions)
+                    }
                     "$/progress" => protocol::progress(params).map(Event::Progress),
                     "window/logMessage" => protocol::log(params, false).map(Event::Log),
                     "window/showMessage" => protocol::log(params, true).map(Event::Log),

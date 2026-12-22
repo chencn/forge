@@ -9,7 +9,7 @@ use winc_core::{Change, Lines, Selection, movement};
 use super::insert::After;
 use super::{Extent, Shared, Vim, Visual, VisualKind};
 use crate::command::Operator;
-use crate::host::Host;
+use crate::host::{Host, Message};
 use crate::operator;
 use crate::parser::Command;
 use crate::register::{Content, Kind, Source};
@@ -93,28 +93,46 @@ pub(super) fn rows_of<H: Host>(host: &H, block: Block) -> Vec<Row> {
     (block.first..=block.last)
         .map(|line| {
             let start = text.line_start(line);
+            let end = text.line_end(line);
             let content = text.line_content(line);
-            let (mut cell, mut col) = (0, 0);
+            let (mut cell, mut pos) = (0, start);
             let (mut from, mut to) = (None, None);
             let mut behind = Behind::default();
-            for c in content.slice().chars() {
-                if cell >= block.left && from.is_none() {
-                    from = Some(col);
+            if content.slice().chunks().all(str::is_ascii) {
+                for c in content.slice().chars() {
+                    if cell >= block.left && from.is_none() {
+                        from = Some(pos);
+                    }
+                    if cell > block.right && !block.to_end {
+                        to = Some(pos);
+                        break;
+                    }
+                    cell += behind.cells(c, cell, tab_width);
+                    pos += 1;
                 }
-                if cell > block.right && !block.to_end {
-                    to = Some(col);
-                    break;
+            } else {
+                while pos < end {
+                    if cell >= block.left && from.is_none() {
+                        from = Some(pos);
+                    }
+                    if cell > block.right && !block.to_end {
+                        to = Some(pos);
+                        break;
+                    }
+                    let next = movement::next_grapheme(text, pos).max(pos + 1).min(end);
+                    for c in text.substring(pos, next).chars() {
+                        cell += behind.cells(c, cell, tab_width);
+                    }
+                    pos = next;
                 }
-                cell += behind.cells(c, cell, tab_width);
-                col += 1;
             }
             let short = cell < block.left;
-            let from = from.unwrap_or(col);
-            let to = to.unwrap_or(col).max(from);
+            let from = from.unwrap_or(pos);
+            let to = to.unwrap_or(pos).max(from);
             Row {
                 line,
-                from: movement::snap_to_grapheme(text, start + from),
-                to: movement::snap_to_grapheme(text, start + to),
+                from,
+                to,
                 short,
             }
         })
@@ -292,12 +310,23 @@ impl Vim {
                 let amount = command
                     .count
                     .map_or(1, |n| usize::try_from(n).unwrap_or(usize::MAX));
-                let changes = shift(host, &rows, amount, operator == Operator::Outdent);
-                if self.edit(host, changes, top.from, block.first) {
-                    self.remember(shared, command, Some(extent));
+                let left = operator == Operator::Outdent;
+                let lines = rows
+                    .iter()
+                    .filter(|row| !row.short && host.text().line_len(row.line) > 0)
+                    .count();
+                let by = host.indentation().width.max(1).saturating_mul(amount);
+                if !left && lines.saturating_mul(by) > super::MAX_OUTPUT {
+                    self.error(host, Message::TooLarge);
+                    self.settle(host, top.from);
+                } else {
+                    let changes = shift(host, &rows, amount, left);
+                    if self.edit(host, changes, top.from, block.first) {
+                        self.remember(shared, command, Some(extent));
+                    }
+                    let text = host.text();
+                    self.settle(host, top.from.min(text.line_end(top.line)));
                 }
-                let text = host.text();
-                self.settle(host, top.from.min(text.line_end(top.line)));
             }
         }
         true

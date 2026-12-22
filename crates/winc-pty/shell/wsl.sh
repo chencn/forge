@@ -24,7 +24,7 @@ fish)
     exec "$shell" -l
     ;;
 *)
-    unset WINC_NONCE WINC_PYTHON WINC_REMOTE_OPEN
+    unset WINC_NONCE WINC_PYTHON WINC_PYTHON_ENV WINC_REMOTE_OPEN
     exec "$shell" -l
     ;;
 esac

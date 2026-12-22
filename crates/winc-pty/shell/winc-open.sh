@@ -11,20 +11,46 @@ _winc_open_number() {
   builtin printf '%s' "$number"
 }
 
+# 多读一个字节判断是否超限，超限时将临时文件截断至 256 MiB。
+_winc_open_stdin() {
+  builtin local size
+  builtin command head -c 268435457 >| "$1" || return 1
+  size=$(builtin command wc -c < "$1") || return 1
+  if [[ $size -gt 268435456 ]]; then
+    builtin command dd if=/dev/null of="$1" bs=1048576 seek=256 2>/dev/null || return 1
+    builtin printf 'winc: standard input truncated to 256 MiB\n' >&2
+  fi
+}
+
 # 解析路径和行列号，通过终端发送打开请求。
 function winc {
   if [[ -n ${ZSH_VERSION-} ]]; then builtin emulate -L zsh; fi
   builtin local arg target_path prefix number line col kind code=0
   builtin local ancestor rest part resolved REPLY _winc_reply
+  builtin local stdin_file=
   builtin local -a cd_options
   cd_options=(-P)
   if [[ -n ${ZSH_VERSION-} ]]; then cd_options=(-q -P); fi
   if (( $# == 0 )); then
-    builtin printf '%s\n' 'Usage: winc <path[:line[:col]]> ...'
+    builtin printf '%s\n' 'Usage: winc <path[:line[:col]]|-> ...'
     return 0
   fi
 
   for arg in "$@"; do
+    if [[ $arg == - ]]; then
+      [[ -z $stdin_file ]] || continue
+      if [[ ${TMPDIR-} == *[[:cntrl:]]* ]] ||
+        ! stdin_file=$(builtin command mktemp -- "${TMPDIR:-/tmp}/winc.XXXXXXXXXX"); then
+        builtin printf 'winc: could not create temporary file\n' >&2
+        return 1
+      fi
+      if ! _winc_open_stdin "$stdin_file"; then
+        builtin command rm -f -- "$stdin_file"
+        builtin printf 'winc: could not save standard input\n' >&2
+        return 1
+      fi
+      arg=$stdin_file
+    fi
     # 控制字符会混入 OSC 序列；引号中的 `~` 未经 shell 展开，按主目录处理。
     if [[ -z $arg || $arg == *[[:cntrl:]]* ]]; then
       builtin printf 'winc: invalid path\n' >&2

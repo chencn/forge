@@ -60,3 +60,21 @@ fn volumes_without_full_sync_fall_back_to_fsync() {
     let error = sync_fallback(failed(), || panic!("不应改用 fsync")).unwrap_err();
     assert_eq!(error.raw_os_error(), Some(libc::EIO));
 }
+
+#[test]
+fn decode_console_output_keeps_valid_utf8_borrowed() {
+    let text = "error: 未找到 node\n";
+    let decoded = decode_console_output(text.as_bytes());
+    assert!(matches!(decoded, std::borrow::Cow::Borrowed(_)));
+    assert_eq!(decoded, text);
+
+    #[cfg(windows)]
+    {
+        // CP936 (GBK) bytes for "不是内部或外部命令"
+        let gbk = b"\xb2\xbb\xca\xc7\xc4\xda\xb2\xbf\xbb\xf2\xcd\xe2\xb2\xbf\xc3\xfc\xc1\xee";
+        assert_eq!(
+            decode_windows_codepage(gbk, 936).as_deref(),
+            Some("不是内部或外部命令")
+        );
+    }
+}

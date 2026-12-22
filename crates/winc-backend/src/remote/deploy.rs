@@ -47,7 +47,7 @@ const SCRIPT: &str = concat!(
     "done; ",
     "if [ -z \"$digest\" ]; then echo \"winc:unsupported $sys\"; exit 0; fi; ",
     "case $dir in ",
-    "\"\") dir=$HOME/.forge-server ;; ",
+    "\"\") if [ -n \"$HOME\" ] && [ \"$HOME\" != \"/\" ] && [ -w \"$HOME\" ]; then dir=$HOME/.forge-server; else dir=/tmp/.forge-server-$(id -u); fi ;; ",
     "\"~/\"*) dir=$HOME/${dir#\"~/\"} ;; ",
     "esac; ",
     "bin=$dir/$digest/winc-server$x; ",
@@ -202,6 +202,14 @@ impl Deploy {
     /// 同 [`Deploy::command`]。
     pub fn ssh_command(&self, target: &Target, options: Ssh) -> io::Result<Command> {
         let words = self.command()?;
+        if let Some((container, host)) = target.container() {
+            return Ok(super::docker::deploy_command(
+                container,
+                host.as_ref(),
+                options,
+                &words,
+            ));
+        }
         let (program, values) = words.split_at(3);
         let mut command = ssh(target, options);
         command.args(PROBE).args(program);

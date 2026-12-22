@@ -35,6 +35,10 @@ pub struct InteractiveOptions {
     pub diagnostic: Option<DiagnosticOptions>,
     /// 是否支持类型层次结构（`typeHierarchyProvider`）。
     pub type_hierarchy: bool,
+    /// 是否支持工作区符号（`workspaceSymbolProvider`）。
+    pub workspace_symbols: bool,
+    /// 是否可以延迟获取工作区符号的位置范围（`workspaceSymbol/resolve`）。
+    pub resolve_workspace_symbol: bool,
 }
 
 /// 服务器声明的拉取诊断选项。
@@ -176,6 +180,30 @@ pub struct DocumentSymbol {
     pub selection: Range,
     /// 直接包含的下级符号。
     pub children: Vec<DocumentSymbol>,
+}
+
+/// 工作区内的一个命名符号。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WorkspaceSymbol {
+    /// 符号名称。
+    pub name: String,
+    /// 协议中的符号类别。
+    pub kind: u32,
+    /// 所属的容器名称，服务器未给出时为 `None`。
+    pub container: Option<String>,
+    /// 符号所在文档的 URI。
+    pub uri: String,
+    /// 符号在文档中的范围，服务器只给出文档时为 `None`，可能经 `workspaceSymbol/resolve` 补全。
+    pub range: Option<Range>,
+    /// 供 `workspaceSymbol/resolve` 原样发回的符号原文，已有范围时为 `None`。
+    pub(crate) original: Option<String>,
+}
+
+impl WorkspaceSymbol {
+    /// 是否可以向服务器获取位置范围。
+    pub fn resolvable(&self) -> bool {
+        self.original.is_some()
+    }
 }
 
 /// 服务器给出的重命名位置。
@@ -354,6 +382,10 @@ pub(super) fn options(caps: Value<'_>, provider: impl Fn(&str) -> bool) -> Inter
                 inter_file: flag(v, "interFileDependencies"),
             }),
         type_hierarchy: provider("typeHierarchyProvider"),
+        workspace_symbols: provider("workspaceSymbolProvider"),
+        resolve_workspace_symbol: caps
+            .field("workspaceSymbolProvider")
+            .is_some_and(|v| flag(v, "resolveProvider")),
         semantic: caps.field("semanticTokensProvider").and_then(|v| {
             let legend = v.field("legend")?;
             let enabled = |key| {
@@ -537,15 +569,18 @@ fn utf16_byte(text: &str, mut units: usize) -> Option<usize> {
     (units == 0).then_some(text.len())
 }
 
-/// 解码带层级的文档符号或扁平的位置信息。
+/// 解码带层级的文档符号或扁平的位置信息，扁平的位置信息按范围的包含关系排成层级。
 pub(crate) fn symbols(value: Value<'_>) -> Option<Vec<DocumentSymbol>> {
     if value.is_null() {
         return Some(Vec::new());
     }
-    list(value, |item| {
+    let mut flat = false;
+    let items = list(value, |item| {
+        let location = item.field("location");
+        flat |= location.is_some();
         let range = item
             .field("range")
-            .or_else(|| item.field("location")?.field("range"))
+            .or_else(|| location?.field("range"))
             .and_then(range)?;
         Some(DocumentSymbol {
             name: item.field("name")?.text()?,
@@ -557,7 +592,33 @@ pub(crate) fn symbols(value: Value<'_>) -> Option<Vec<DocumentSymbol>> {
                 .unwrap_or(range),
             children: item.field("children").and_then(symbols).unwrap_or_default(),
         })
-    })
+    })?;
+    Some(if flat { nest(items) } else { items })
+}
+
+/// 把扁平的符号排成层级，范围落在其他符号范围之内的记为其中最内层者的下级。
+fn nest(mut items: Vec<DocumentSymbol>) -> Vec<DocumentSymbol> {
+    items.sort_by_key(|item| (item.range.start, std::cmp::Reverse(item.range.end)));
+    let mut roots = Vec::new();
+    let mut open: Vec<DocumentSymbol> = Vec::new();
+    let close = |open: &mut Vec<DocumentSymbol>, roots: &mut Vec<DocumentSymbol>| {
+        let done = open.pop()?;
+        match open.last_mut() {
+            Some(parent) => parent.children.push(done),
+            None => roots.push(done),
+        }
+        Some(())
+    };
+    for item in items {
+        while open.last().is_some_and(|parent| {
+            item.range.start >= parent.range.end || item.range.end > parent.range.end
+        }) {
+            close(&mut open, &mut roots);
+        }
+        open.push(item);
+    }
+    while close(&mut open, &mut roots).is_some() {}
+    roots
 }
 
 /// 解码全文、可见范围或增量的整数数组。
@@ -658,6 +719,10 @@ pub enum InteractiveRequest {
     TypeHierarchySupertypes(TypeHierarchyItem),
     /// 切换 C/C++/Objective-C 头文件与源文件（clangd 扩展 `textDocument/switchSourceHeader`）。
     SwitchSourceHeader,
+    /// 按查询文字搜索工作区符号（`workspace/symbol`）。
+    WorkspaceSymbols(String),
+    /// 获取工作区符号缺少的位置范围（`workspaceSymbol/resolve`）。
+    ResolveWorkspaceSymbol(Box<WorkspaceSymbol>),
 }
 
 /// 准备得到的类型层次结构项，供后续 `supertypes` 请求原样回传。
@@ -708,6 +773,10 @@ pub enum InteractiveResponse {
     Locations(Vec<Location>),
     /// 对应的头文件或源文件 URI，未找到时为 `None`。
     SwitchSourceHeader(Option<String>),
+    /// 工作区符号，无法解码的项略过。
+    WorkspaceSymbols(Vec<WorkspaceSymbol>),
+    /// 补全了位置范围的工作区符号。
+    ResolvedWorkspaceSymbol(Box<WorkspaceSymbol>),
 }
 
 /// 服务器发起的请求标识，保留字符串或整数的协议写法。
@@ -753,6 +822,10 @@ pub(crate) enum InteractiveKind {
     TypeHierarchySupertypes,
     /// 切换头文件与源文件。
     SwitchSourceHeader,
+    /// 工作区符号列表。
+    WorkspaceSymbols,
+    /// 工作区符号详情。
+    ResolvedWorkspaceSymbol,
 }
 
 impl InteractiveRequest {
@@ -778,6 +851,8 @@ impl InteractiveRequest {
             Self::PrepareTypeHierarchy(_) => K::PrepareTypeHierarchy,
             Self::TypeHierarchySupertypes(_) => K::TypeHierarchySupertypes,
             Self::SwitchSourceHeader => K::SwitchSourceHeader,
+            Self::WorkspaceSymbols(_) => K::WorkspaceSymbols,
+            Self::ResolveWorkspaceSymbol(_) => K::ResolvedWorkspaceSymbol,
         }
     }
 
@@ -805,6 +880,10 @@ impl InteractiveRequest {
             Self::Diagnostics(_) => caps.diagnostic.is_some(),
             Self::PrepareTypeHierarchy(_) | Self::TypeHierarchySupertypes(_) => caps.type_hierarchy,
             Self::SwitchSourceHeader => true,
+            Self::WorkspaceSymbols(_) => caps.workspace_symbols,
+            Self::ResolveWorkspaceSymbol(symbol) => {
+                caps.resolve_workspace_symbol && symbol.resolvable()
+            }
         }
     }
 }
@@ -844,6 +923,33 @@ pub(crate) fn interactive_response(
                 .filter(|uri| !uri.is_empty())
                 .map(|uri| crate::server::canonical_uri(&uri)),
         ),
+        K::WorkspaceSymbols => R::WorkspaceSymbols(workspace_symbols(value)?),
+        K::ResolvedWorkspaceSymbol => {
+            R::ResolvedWorkspaceSymbol(Box::new(workspace_symbol(value)?))
+        }
+    })
+}
+
+/// 解码 `workspace/symbol` 的结果，位置信息和只带文档的工作区符号都接受。
+fn workspace_symbols(value: Value<'_>) -> Option<Vec<WorkspaceSymbol>> {
+    if value.is_null() {
+        return Some(Vec::new());
+    }
+    Some(value.array()?.filter_map(workspace_symbol).collect())
+}
+
+/// 解码一个工作区符号。没有范围的符号保留原文，供获取详情。
+fn workspace_symbol(value: Value<'_>) -> Option<WorkspaceSymbol> {
+    let location = value.field("location")?;
+    let span = location.field("range").and_then(range);
+    Some(WorkspaceSymbol {
+        name: value.field("name")?.text()?,
+        kind: value.field("kind")?.number()?,
+        container: (value.field("containerName").and_then(Value::text))
+            .filter(|name| !name.is_empty()),
+        uri: location.field("uri")?.text()?,
+        range: span,
+        original: span.is_none().then(|| value.0.to_owned()),
     })
 }
 

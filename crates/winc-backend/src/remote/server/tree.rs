@@ -12,7 +12,7 @@ pub(super) struct Tree {
     group: i32,
     /// 命令所在的作业对象。
     #[cfg(windows)]
-    job: std::os::windows::io::OwnedHandle,
+    job: crate::local::ProcessJob,
 }
 
 impl Tree {
@@ -43,14 +43,14 @@ impl Tree {
         #[cfg(unix)]
         return i32::try_from(child.id()).ok().map(|group| Self { group });
         #[cfg(windows)]
-        return job_for(child).map(|job| Self { job });
+        return crate::local::ProcessJob::for_server(child).map(|job| Self { job });
     }
 
     /// 强制结束这一组进程；`reaped` 是命令本身是否已被回收。组内已没有进程时没有效果。
     ///
     /// Unix 上组长被回收后，组内还有进程时它的号码不会再分配；组散了以后号码可以给新的进程。
     /// 这时又有进程用着这个号码，就是别的程序，不发信号。
-    // Unix 上只有对 `libc` 的两次调用、Windows 上只有一次系统调用需要 `unsafe`。
+    // Unix 上只有对 `libc` 的两次调用需要 `unsafe`。
     #[allow(unsafe_code)]
     pub(super) fn kill(&self, reaped: bool) {
         #[cfg(unix)]
@@ -64,55 +64,10 @@ impl Tree {
         }
         #[cfg(windows)]
         {
-            use std::os::windows::io::AsRawHandle;
-            // 作业对象由本进程持有，其中的进程结束后号码不会被别的程序沿用。
             let _ = reaped;
-            // SAFETY: 句柄在 `self` 存续期间有效；结束作业只影响其中的进程。
-            unsafe {
-                windows_sys::Win32::System::JobObjects::TerminateJobObject(
-                    self.job.as_raw_handle(),
-                    1,
-                )
-            };
+            self.job.terminate();
         }
     }
-}
-
-/// 新建一个关闭即结束其中进程的作业对象，把 `child` 放进去。
-#[cfg(windows)]
-#[allow(unsafe_code)]
-pub(in crate::remote) fn job_for(child: &Child) -> Option<std::os::windows::io::OwnedHandle> {
-    use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
-    use windows_sys::Win32::System::JobObjects::{
-        AssignProcessToJobObject, CreateJobObjectW, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
-        JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JobObjectExtendedLimitInformation,
-        SetInformationJobObject,
-    };
-
-    // SAFETY: 两个参数都可以为空：默认的安全属性，不命名。失败时返回空句柄。
-    let raw = unsafe { CreateJobObjectW(std::ptr::null(), std::ptr::null()) };
-    if raw.is_null() {
-        return None;
-    }
-    // SAFETY: `raw` 是刚建立、尚未交给别处的句柄，由 `OwnedHandle` 负责关闭。
-    let job = unsafe { OwnedHandle::from_raw_handle(raw) };
-    // SAFETY: 全零是这个结构的合法值（没有任何限制）。
-    let mut limits: JOBOBJECT_EXTENDED_LIMIT_INFORMATION = unsafe { std::mem::zeroed() };
-    limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
-    let size = u32::try_from(std::mem::size_of_val(&limits)).ok()?;
-    // SAFETY: 指针指向大小为 `size` 的有效结构，调用期间不被别处修改。
-    let set = unsafe {
-        SetInformationJobObject(
-            job.as_raw_handle(),
-            JobObjectExtendedLimitInformation,
-            std::ptr::from_ref(&limits).cast(),
-            size,
-        )
-    };
-    // SAFETY: 两个句柄都有效：作业对象由 `job` 持有，进程句柄由 `child` 持有。
-    let assigned = set != 0
-        && unsafe { AssignProcessToJobObject(job.as_raw_handle(), child.as_raw_handle()) } != 0;
-    assigned.then_some(job)
 }
 
 /// 返回 Windows 主机上现有的各个盘符（大写字母），按字母顺序。

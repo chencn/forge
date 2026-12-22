@@ -61,3 +61,41 @@ fn ipv6_addresses_are_written_in_brackets() {
     assert_eq!(Target::with_port("abc:22", None), None);
     assert_eq!(Target::with_port("-o@::1", None), None);
 }
+
+#[test]
+fn docker_container_targets_validate_and_roundtrip() {
+    let local = Target::docker("my-dev_1.0", None).unwrap();
+    assert!(local.is_container());
+    assert_eq!(local.as_str(), "docker=my-dev_1.0");
+    assert_eq!(local.container(), Some(("my-dev_1.0", None)));
+    assert_eq!(local.ssh_target(), None);
+
+    let host = Target::new("alice@devbox:2222").unwrap();
+    let remote = Target::docker("app-1", Some(&host)).unwrap();
+    assert!(remote.is_container());
+    assert_eq!(remote.as_str(), "docker=app-1@alice@devbox:2222");
+    assert_eq!(remote.container(), Some(("app-1", Some(host.clone()))));
+    assert_eq!(remote.ssh_target(), Some(host));
+
+    // Virtual path round-trip for container targets.
+    let vpath = crate::virtual_path(&remote, b"/workspace/src/main.rs");
+    let loc = crate::locate(&vpath).unwrap();
+    assert_eq!(loc.target, remote);
+    assert_eq!(loc.path, b"/workspace/src/main.rs");
+
+    // Reject invalid container names, nested containers, and invalid hosts.
+    assert_eq!(Target::docker("nested", Some(&local)), None);
+    for text in [
+        "docker=",
+        "docker=-bad",
+        "docker=.bad",
+        "docker=a/b",
+        "docker=a:b",
+        "docker=a+b",
+        "docker=ok@",
+        "docker=ok@-oBad",
+        "docker=ok@docker=nested",
+    ] {
+        assert_eq!(Target::new(text), None, "{text:?}");
+    }
+}

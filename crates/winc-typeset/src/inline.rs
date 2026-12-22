@@ -274,7 +274,7 @@ impl Cx<'_, '_> {
                     paragraph_at: 0,
                     width,
                     run,
-                    brk: true,
+                    brk: can_break_after_last(&atoms),
                     joined: false,
                     space: false,
                     source: source_of(inline, range.start),
@@ -290,7 +290,7 @@ impl Cx<'_, '_> {
                     paragraph_at: 0,
                     width: pad,
                     run,
-                    brk: true,
+                    brk: can_break_after_last(&atoms),
                     joined: false,
                     space: false,
                     source: None,
@@ -314,7 +314,7 @@ impl Cx<'_, '_> {
                             paragraph_at: 0,
                             width: w,
                             run,
-                            brk: true,
+                            brk: can_break_after_last(&atoms),
                             joined: false,
                             space: false,
                             source,
@@ -379,12 +379,13 @@ impl Cx<'_, '_> {
         let paragraph: Arc<str> = paragraph.into();
         self.measure_runs(&mut atoms, &runs, &paragraph);
         mark_word_breaks(&mut atoms);
-        // 图片后面可以换行。
+        // 图片和公式后面可以换行，但紧跟行首禁则标点（如 `，`、`。`、`）`）时不拆开。
         for i in 1..atoms.len() {
             if matches!(
                 atoms[i - 1].kind,
                 AtomKind::Image { .. } | AtomKind::Math { .. }
-            ) {
+            ) && !matches!(atoms[i].kind, AtomKind::Char(c) if no_break_before(c))
+            {
                 atoms[i].brk = true;
             }
         }
@@ -478,7 +479,7 @@ impl Cx<'_, '_> {
         }
         let brk = match prev {
             Some(p) => can_break(p, c),
-            None => !atoms.is_empty(),
+            None => !atoms.is_empty() && !no_break_before(c),
         };
         atoms.push(Atom {
             kind: AtomKind::Char(c),
@@ -977,6 +978,15 @@ fn no_break_before(c: char) -> bool {
     "，。．、；：？！）〕］｝」』】》〉〗〙〟…‥—”’»›,.;:?!)]}%·・".contains(c)
 }
 
+/// 前一个原子是否允许在其后换行（前置开括号等行尾禁则标点后不断行）。
+fn can_break_after_last(atoms: &[Atom]) -> bool {
+    match atoms.last().map(|a| &a.kind) {
+        Some(AtomKind::Char(p)) => !no_break_after(*p),
+        None => false,
+        _ => true,
+    }
+}
+
 /// 标点 `c` 是否不能出现在行尾。
 fn no_break_after(c: char) -> bool {
     "（〔［｛「『【《〈〖〘〝“‘«‹([{".contains(c)
@@ -998,4 +1008,47 @@ fn bounded(width: f32, height: f32) -> (f32, f32) {
     }
     let side = |side: f32| (side * shrink).floor().clamp(1.0, MAX_IMAGE_AREA);
     (side(width), side(height))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn kinsoku_prevents_breaks_around_inline_objects_and_code_padding() {
+        let mut atoms = Vec::new();
+        Cx::push_char(&mut atoms, '（', 0, None);
+        assert!(!can_break_after_last(&atoms));
+
+        // 模拟行内代码首尾留白：前置 `（` 与代码之间不换行，代码与后续 `）` / `。` 之间也不换行。
+        atoms.push(Atom {
+            kind: AtomKind::Pad,
+            paragraph_at: 0,
+            width: 4.0,
+            run: 0,
+            brk: can_break_after_last(&atoms),
+            joined: false,
+            space: false,
+            source: None,
+        });
+        Cx::push_char(&mut atoms, 'x', 0, None);
+        atoms.push(Atom {
+            kind: AtomKind::Pad,
+            paragraph_at: 0,
+            width: 4.0,
+            run: 0,
+            brk: false,
+            joined: false,
+            space: false,
+            source: None,
+        });
+        Cx::push_char(&mut atoms, '）', 0, None);
+        Cx::push_char(&mut atoms, '。', 0, None);
+        Cx::push_char(&mut atoms, '文', 0, None);
+
+        assert!(!atoms[1].brk); // `（` 后紧跟代码前置 Pad 不折行
+        assert!(!atoms[4].brk); // 代码尾 Pad 后紧跟 `）` 不折行
+        assert!(!atoms[5].brk); // `）` 后紧跟 `。` 不折行
+        assert!(atoms[6].brk); // `。` 后正文 `文` 允许折行
+    }
 }

@@ -48,7 +48,7 @@ pub const TYPESCRIPT_NATIVE: &str = "tsc";
 /// 命令。
 ///
 /// 共用服务器的语言列在同一项中。为 Python 保留多个候选，可使用已安装的实现；Ruff 只检查和
-/// 格式化代码、Oxlint 只检查代码，不参与自动选择。TypeScript 7 的 `tsc` 与其他版本同名，只凭程序名
+/// 格式化代码、Oxlint 只检查代码，不参与自动选择。TypeScript 7 的 `tsc` 与旧版本同名，只凭程序名
 /// 无法确认能否作为服务器运行，因此也不参与按顺序的选择（见 [`Server::auto`]）。
 ///
 /// basedpyright、pyright 与 Vue 的服务器入口没有版本参数（前两者未指定通信方式时以非零状态退出，

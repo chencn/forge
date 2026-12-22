@@ -6,7 +6,7 @@
 use std::collections::HashMap;
 use std::fs::File;
 use std::io::{Read, Seek, SeekFrom};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use crate::protocol::{Event, GraphicsEvent, ImageDelete, ImageFormat, ImagePlacement};
 
@@ -319,61 +319,81 @@ fn parse_iterm2_dim(value: &str, cells_total: usize, cell_px: f64) -> Option<u16
     (n > 0).then_some(n)
 }
 
-/// 校验并读取 `t=f` / `t=t` 指定的本地文件；`t=t` 在满足 Kitty 规范路径条件时删除临时文件。
+/// 读取本地文件介质（`t=f`）或临时文件介质（`t=t`）的内容，读取成功后删除临时文件。
+///
+/// 所有读取失败都返回同一个错误，应答不透露本地路径是否存在及其类型。
 fn read_medium_file(
     path_bytes: &[u8],
     offset: u64,
     size: Option<usize>,
     temp: bool,
 ) -> Result<Vec<u8>, &'static str> {
-    let path_str = std::str::from_utf8(path_bytes).map_err(|_| "EINVAL:invalid path")?;
-    let path = Path::new(path_str);
-    let result = (|| -> Result<Vec<u8>, &'static str> {
-        let meta = std::fs::metadata(path).map_err(|_| "ENOENT:cannot stat file")?;
-        if !meta.is_file() {
-            return Err("EINVAL:not a regular file");
-        }
-        let mut file = File::open(path).map_err(|_| "EACCES:cannot open file")?;
-        if offset > 0 {
-            file.seek(SeekFrom::Start(offset))
-                .map_err(|_| "EINVAL:invalid offset")?;
-        }
-        let limit = size.unwrap_or(MAX_IMAGE_BYTES).min(MAX_IMAGE_BYTES);
-        let mut buf = Vec::new();
-        file.take((limit + 1) as u64)
-            .read_to_end(&mut buf)
-            .map_err(|_| "EIO:read failed")?;
-        if buf.len() > MAX_IMAGE_BYTES {
-            return Err("EFBIG:image too large");
-        }
-        if let Some(exact) = size {
-            buf.truncate(exact);
-        }
-        Ok(buf)
-    })();
-    if temp && is_safe_temp_file(path) {
-        let _ = std::fs::remove_file(path);
+    const UNREADABLE: &str = "EBADF:cannot read file";
+    let text = std::str::from_utf8(path_bytes).map_err(|_| UNREADABLE)?;
+    let path = if temp {
+        temp_file(Path::new(text)).ok_or(UNREADABLE)?
+    } else {
+        PathBuf::from(text)
+    };
+    let meta = std::fs::metadata(&path).map_err(|_| UNREADABLE)?;
+    if !meta.is_file() {
+        return Err(UNREADABLE);
     }
-    result
+    let mut file = File::open(&path).map_err(|_| UNREADABLE)?;
+    if offset > 0 {
+        file.seek(SeekFrom::Start(offset)).map_err(|_| UNREADABLE)?;
+    }
+    let limit = size.unwrap_or(MAX_IMAGE_BYTES).min(MAX_IMAGE_BYTES);
+    let mut buf = Vec::new();
+    file.take((limit + 1) as u64)
+        .read_to_end(&mut buf)
+        .map_err(|_| UNREADABLE)?;
+    if buf.len() > MAX_IMAGE_BYTES {
+        return Err(UNREADABLE);
+    }
+    if let Some(exact) = size {
+        buf.truncate(exact);
+    }
+    if temp {
+        let _ = std::fs::remove_file(&path);
+    }
+    Ok(buf)
 }
 
-/// 仅删除位于系统临时目录且路径包含 `tty-graphics-protocol` 的临时文件（符合 Kitty 规范）。
-fn is_safe_temp_file(path: &Path) -> bool {
-    let Some(text) = path.to_str() else {
-        return false;
-    };
-    if !text.contains("tty-graphics-protocol") {
-        return false;
+/// 校验临时文件介质的路径，返回解析后的路径。
+///
+/// 只接受文件名包含 `tty-graphics-protocol`、本身不是链接、所在目录解析后位于系统临时目录
+/// 之内的普通文件。路径中不得有 `.` 或 `..`。
+#[allow(
+    clippy::disallowed_methods,
+    reason = "两边都用同一种解析结果比较，不需要去掉 Windows 的前缀"
+)]
+fn temp_file(path: &Path) -> Option<PathBuf> {
+    use std::path::Component;
+    if !path.is_absolute()
+        || path
+            .components()
+            .any(|part| matches!(part, Component::CurDir | Component::ParentDir))
+    {
+        return None;
     }
-    let temp_dir = std::env::temp_dir();
-    if path.starts_with(&temp_dir) {
-        return true;
+    let name = path.file_name()?;
+    if !name.to_str()?.contains("tty-graphics-protocol") {
+        return None;
     }
-    #[cfg(unix)]
-    if path.starts_with("/tmp/") || path.starts_with("/dev/shm/") {
-        return true;
+    if !std::fs::symlink_metadata(path).ok()?.is_file() {
+        return None;
     }
-    false
+    let dir = std::fs::canonicalize(path.parent()?).ok()?;
+    let mut roots = vec![std::env::temp_dir()];
+    if cfg!(unix) {
+        roots.extend([PathBuf::from("/tmp"), PathBuf::from("/dev/shm")]);
+    }
+    let inside = roots
+        .iter()
+        .filter_map(|root| std::fs::canonicalize(root).ok())
+        .any(|root| dir.starts_with(root));
+    inside.then(|| dir.join(name))
 }
 
 impl Emulator {
@@ -732,16 +752,8 @@ impl Emulator {
             alt: self.alt,
             line,
             col: start_col as u16,
-            cols: if params.cols > 0 {
-                params.cols
-            } else {
-                cols as u16
-            },
-            rows: if params.rows > 0 {
-                params.rows
-            } else {
-                rows as u16
-            },
+            cols: u16::try_from(cols).unwrap_or(u16::MAX),
+            rows: u16::try_from(rows).unwrap_or(u16::MAX),
             fit_cells: params.cols > 0 || params.rows > 0,
             src_x: params.src_x,
             src_y: params.src_y,
@@ -937,5 +949,30 @@ mod tests {
             other => panic!("unexpected event: {other:?}"),
         }
         assert_eq!(events[1], Event::Title("ok".into()));
+    }
+
+    /// 临时文件介质只删除临时目录里名字合规的文件，带 `..` 的路径不得删到目录之外的文件。
+    #[test]
+    fn temp_medium_deletes_only_named_temp_files() {
+        let dir = std::env::temp_dir().join(format!("winc-medium-{}", std::process::id()));
+        std::fs::create_dir_all(dir.join("tty-graphics-protocol")).unwrap();
+        let victim = dir.join("victim.txt");
+        std::fs::write(&victim, b"keep").unwrap();
+        let image = dir.join("x-tty-graphics-protocol.png");
+        std::fs::write(&image, b"data").unwrap();
+
+        let escape = dir
+            .join("tty-graphics-protocol")
+            .join("..")
+            .join("victim.txt");
+        let escape = escape.to_str().unwrap().as_bytes();
+        assert!(read_medium_file(escape, 0, None, true).is_err());
+        assert!(victim.exists());
+
+        let named = image.to_str().unwrap().as_bytes();
+        assert_eq!(read_medium_file(named, 0, None, true).unwrap(), b"data");
+        assert!(!image.exists());
+
+        std::fs::remove_dir_all(dir).unwrap();
     }
 }

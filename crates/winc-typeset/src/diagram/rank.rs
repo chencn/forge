@@ -305,7 +305,7 @@ pub(crate) fn layout(
             } else {
                 (e.from, e.to)
             };
-            (k, a, b, e.span.max(1) * 2)
+            (k, a, b, e.span.clamp(1, 16) * 2)
         })
         .collect();
     // 2. 分层：最长路径；只有出边的节点再往下挪，挨着它连到的节点。
@@ -485,6 +485,7 @@ pub(crate) fn layout(
     let mut best = layers.clone();
     let mut best_crossings = crossings(&layers, &vs, &pos);
     // 24 轮排序（往下、往上交替）：再多交叉数不再下降。
+    let mut key = vec![0.0; vs.len()];
     for round in 0..24 {
         let downward = round % 2 == 0;
         let range: Vec<usize> = if downward {
@@ -493,12 +494,13 @@ pub(crate) fn layout(
             (0..ranks.saturating_sub(1)).rev().collect()
         };
         for r in range {
-            let mut key = pos.clone();
             for &v in &layers[r] {
                 let near = if downward { &vs[v].up } else { &vs[v].down };
-                if !near.is_empty() && !vs[v].border() {
-                    key[v] = near.iter().map(|&u| pos[u]).sum::<f32>() / near.len() as f32;
-                }
+                key[v] = if !near.is_empty() && !vs[v].border() {
+                    near.iter().map(|&u| pos[u]).sum::<f32>() / near.len() as f32
+                } else {
+                    pos[v]
+                };
             }
             layers[r] = arrange(&layers[r], &key, &vs, &tree, None);
             for (k, &v) in layers[r].iter().enumerate() {

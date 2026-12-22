@@ -273,6 +273,24 @@ impl Process {
         ))
     }
 
+    /// 取出三个管道，与进程一起作为已启动的服务器。
+    ///
+    /// # Errors
+    ///
+    /// 进程缺少某个管道时返回错误。
+    pub fn piped(mut self) -> io::Result<Spawned> {
+        let missing = |name: &str| io::Error::other(format!("Missing server {name}"));
+        let stdin = self.0.stdin.take().ok_or_else(|| missing("stdin"))?;
+        let stdout = self.0.stdout.take().ok_or_else(|| missing("stdout"))?;
+        let stderr = self.0.stderr.take().ok_or_else(|| missing("stderr"))?;
+        Ok(Spawned {
+            stdin: Box::new(stdin),
+            stdout: Box::new(stdout),
+            stderr: Box::new(stderr),
+            control: Box::new(self),
+        })
+    }
+
     /// 终止服务器及其派生的进程。服务器已退出时，只结束仍在运行的派生进程。
     ///
     /// 只在首次调用时生效。

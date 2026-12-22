@@ -1,4 +1,4 @@
-//! 连接目标：传给 `ssh` 的主机写法。
+//! 连接目标：传给 `ssh` 的主机写法，或正在运行的 Docker 容器（本机或经 `ssh` 连接的远端主机）。
 
 use std::borrow::Cow;
 
@@ -9,37 +9,70 @@ mod tests;
 /// 取 200 为前缀留出余量；域名最长 253 字节，超过 200 字节的目标需要在 `~/.ssh/config` 中起别名。
 const MAX_LEN: usize = 200;
 
-/// 连接目标：`ssh` 的主机，可以是 `~/.ssh/config` 中的别名、主机名或 `用户@主机`，其后可以有
-/// `:端口`。IPv6 地址写在方括号中，可以带 `%接口名`：`用户@[fe80::1%eth0]:端口`。
+/// Docker 容器目标的前缀。
+const DOCKER_PREFIX: &str = "docker=";
+
+/// 连接目标：`ssh` 的主机，或运行中的 Docker 容器。
 ///
-/// 主机部分只接受字母、数字和 `.`、`_`、`-`、`@`，且不以 `-` 开头（它原样作为 `ssh` 的参数和
-/// 虚拟路径的一段）。端口是 1 到 65535 的十进制数，不带前导的 0；同一主机的不同端口是不同的
-/// 目标。跳板机在 `~/.ssh/config` 中配置。
+/// - `ssh` 主机：可以是 `~/.ssh/config` 中的别名、主机名或 `用户@主机`，其后可以有 `:端口`。
+///   IPv6 地址写在方括号中，可以带 `%接口名`：`用户@[fe80::1%eth0]:端口`。主机部分只接受字母、
+///   数字和 `.`、`_`、`-`、`@`，且不以 `-` 开头；端口是 1 到 65535 的十进制数，不带前导的 0。
+/// - Docker 容器：`docker=<容器名或ID>`（本机）或 `docker=<容器名或ID>@<ssh目标>`（远端主机上的
+///   容器）。容器名首字符为 ASCII 字母或数字，其余为字母、数字、`.`、`_`、`-`。
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct Target(String);
 
 impl Target {
     /// 校验并创建连接目标；`text` 不符合要求时返回 `None`。
     pub fn new(text: &str) -> Option<Self> {
-        let (host, port) = split(text);
-        let allowed = |c: char| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-' | '@');
-        let named =
-            |host: &str| !host.is_empty() && !host.starts_with('-') && host.chars().all(allowed);
-        let host_valid = match host.split_once('[') {
-            Some((user, address)) => {
-                (user.is_empty() || user.ends_with('@') && named(user))
-                    && address.strip_suffix(']').is_some_and(is_ipv6)
+        if text.len() > MAX_LEN {
+            return None;
+        }
+        if let Some(rest) = text.strip_prefix(DOCKER_PREFIX) {
+            let (container, host) = match rest.split_once('@') {
+                Some((container, host)) => (container, Some(host)),
+                None => (rest, None),
+            };
+            let valid = is_container_name(container) && host.is_none_or(is_ssh_target);
+            return valid.then(|| Self(text.to_owned()));
+        }
+        is_ssh_target(text).then(|| Self(text.to_owned()))
+    }
+
+    /// 创建 Docker 容器连接目标：`host` 为 `None` 表示本机容器，为 `Some` 表示远端 `ssh` 主机上的
+    /// 容器（`host` 本身不能再是容器目标）。
+    pub fn docker(container: &str, host: Option<&Self>) -> Option<Self> {
+        let text = match host {
+            Some(host) if !host.is_container() => {
+                format!("{DOCKER_PREFIX}{container}@{}", host.as_str())
             }
-            None => named(host),
+            Some(_) => return None,
+            None => format!("{DOCKER_PREFIX}{container}"),
         };
-        let valid = host_valid
-            && text.len() <= MAX_LEN
-            && port.is_none_or(|port| {
-                // 只有一种写法：不带符号和前导的 0，同一个端口不会成为两个目标。
-                port.parse::<u16>()
-                    .is_ok_and(|n| n != 0 && n.to_string() == port)
-            });
-        valid.then(|| Self(text.to_owned()))
+        Self::new(&text)
+    }
+
+    /// 若为 Docker 容器目标，返回 `(容器名或ID, 所属 ssh 主机)`；否则返回 `None`。
+    pub fn container(&self) -> Option<(&str, Option<Self>)> {
+        let rest = self.0.strip_prefix(DOCKER_PREFIX)?;
+        match rest.split_once('@') {
+            Some((container, host)) => Some((container, Some(Self(host.to_owned())))),
+            None => Some((rest, None)),
+        }
+    }
+
+    /// 是否为 Docker 容器目标。
+    pub fn is_container(&self) -> bool {
+        self.0.starts_with(DOCKER_PREFIX)
+    }
+
+    /// 返回连接底层使用的 `ssh` 目标：普通 `ssh` 目标返回自身，远端容器返回所属宿主机，本机容器
+    /// 返回 `None`。
+    pub fn ssh_target(&self) -> Option<Self> {
+        match self.container() {
+            Some((_, host)) => host,
+            None => Some(self.clone()),
+        }
     }
 
     /// 由主机 `host`（IPv6 地址可以不带方括号）和端口 `port` 创建连接目标；`port` 为 `None` 时
@@ -78,6 +111,37 @@ impl Target {
     pub fn port(&self) -> Option<u16> {
         split(&self.0).1?.parse().ok()
     }
+}
+
+/// `text` 是否是有效的 `ssh` 主机目标（不含容器前缀）。
+fn is_ssh_target(text: &str) -> bool {
+    let (host, port) = split(text);
+    let allowed = |c: char| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-' | '@');
+    let named =
+        |host: &str| !host.is_empty() && !host.starts_with('-') && host.chars().all(allowed);
+    let host_valid = match host.split_once('[') {
+        Some((user, address)) => {
+            (user.is_empty() || user.ends_with('@') && named(user))
+                && address.strip_suffix(']').is_some_and(is_ipv6)
+        }
+        None => named(host),
+    };
+    host_valid
+        && port.is_none_or(|port| {
+            // 只有一种写法：不带符号和前导的 0，同一个端口不会成为两个目标。
+            port.parse::<u16>()
+                .is_ok_and(|n| n != 0 && n.to_string() == port)
+        })
+}
+
+/// `text` 是否是有效的 Docker 容器名或 ID。
+fn is_container_name(text: &str) -> bool {
+    let mut chars = text.chars();
+    let Some(first) = chars.next() else {
+        return false;
+    };
+    first.is_ascii_alphanumeric()
+        && chars.all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-'))
 }
 
 /// 把连接目标的文本 `text` 拆成主机和端口。

@@ -30,6 +30,24 @@ pub(super) fn encode(out: &mut String, id: RequestId, uri: &str, request: &Inter
             );
             return;
         }
+        Q::WorkspaceSymbols(query) => {
+            let _ = write!(
+                out,
+                r#"{{"jsonrpc":"2.0","id":{id},"method":"workspace/symbol","params":{{"query":"#
+            );
+            json::string(out, query);
+            out.push_str("}}");
+            return;
+        }
+        Q::ResolveWorkspaceSymbol(symbol) => {
+            if let Some(original) = &symbol.original {
+                let _ = write!(
+                    out,
+                    r#"{{"jsonrpc":"2.0","id":{id},"method":"workspaceSymbol/resolve","params":{original}}}"#
+                );
+            }
+            return;
+        }
         Q::SwitchSourceHeader => {
             let _ = write!(
                 out,

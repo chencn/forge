@@ -377,7 +377,7 @@ fn only_ssh_shells_offer_winc_and_send_ordered_open_requests() {
         assert_eq!(ssh.run(has_function).exit, Some(0), "SSH {shell}");
         let usage = ssh.run("winc");
         assert_eq!(usage.exit, Some(0));
-        assert_eq!(ssh.output(&usage), "Usage: winc <path[:line[:col]]> ...");
+        assert_eq!(ssh.output(&usage), "Usage: winc <path[:line[:col]]|-> ...");
         assert!(ssh.opens.is_empty());
         let open = |path: PathBuf, directory, line, col| Event::Open {
             path: path.as_os_str().as_bytes().to_vec(),

@@ -69,7 +69,7 @@ pub(super) fn process(
             let process = Process::spawn(command.current_dir(&root)).inspect_err(|_| {
                 lock(&shared.state).failure = Some(Failure::Launch);
             })?;
-            local(process).inspect_err(|_| {
+            process.piped().inspect_err(|_| {
                 lock(&shared.state).failure = Some(Failure::Transport);
             })?
         }
@@ -123,24 +123,6 @@ pub(super) fn process(
         }
         (watch, write) => watch.and(write),
     }
-}
-
-/// 取出本机子进程的三个管道，与进程一起作为已启动的服务器。
-///
-/// # Errors
-///
-/// 进程缺少某个管道时返回错误。
-fn local(mut process: Process) -> io::Result<Spawned> {
-    let missing = |name: &str| io::Error::other(format!("Missing server {name}"));
-    let stdin = process.0.stdin.take().ok_or_else(|| missing("stdin"))?;
-    let stdout = process.0.stdout.take().ok_or_else(|| missing("stdout"))?;
-    let stderr = process.0.stderr.take().ok_or_else(|| missing("stderr"))?;
-    Ok(Spawned {
-        stdin: Box::new(stdin),
-        stdout: Box::new(stdout),
-        stderr: Box::new(stderr),
-        control: Box::new(process),
-    })
 }
 
 /// 阻塞读取服务器的标准错误，保留末尾不超过上限的字节，到达文件末尾后通知监控线程。
@@ -780,6 +762,7 @@ pub(super) fn initialize(
         r#""semanticTokens":{"refreshSupport":true},"inlayHint":{"refreshSupport":true},"diagnostics":{"refreshSupport":true}},"#,
         r#""window":{"workDoneProgress":true,"showDocument":{"support":true}},"#,
         r#""textDocument":{"publishDiagnostics":{"versionSupport":true,"tagSupport":{"valueSet":[1,2]}},"#,
+        r#""inactiveRegionsCapabilities":{"inactiveRegions":true},"#,
         r#""diagnostic":{"dynamicRegistration":false,"relatedDocumentSupport":false},"#,
         r#""definition":{"linkSupport":true},"implementation":{"linkSupport":true},"#,
         r#""declaration":{"linkSupport":true},"typeDefinition":{"linkSupport":true},"typeHierarchy":{"dynamicRegistration":false},"#,
@@ -787,10 +770,12 @@ pub(super) fn initialize(
         r#""rename":{"prepareSupport":true},"documentHighlight":{},"#,
         r#""signatureHelp":{"contextSupport":true,"signatureInformation":{"documentationFormat":["plaintext","markdown"],"parameterInformation":{"labelOffsetSupport":true},"activeParameterSupport":true}},"#,
         r#""codeAction":{"isPreferredSupport":true,"disabledSupport":true,"dataSupport":true,"resolveSupport":{"properties":["edit"]},"codeActionLiteralSupport":{"codeActionKind":{"valueSet":["","quickfix","refactor","refactor.extract","refactor.inline","refactor.rewrite","source","source.organizeImports","source.fixAll"]}}},"#,
-        r#""semanticTokens":{"requests":{"range":true,"full":{"delta":true}},"tokenTypes":["namespace","type","class","enum","interface","struct","typeParameter","parameter","variable","property","enumMember","event","function","method","macro","keyword","modifier","comment","string","number","regexp","operator","decorator","typeAlias","typedef","union","concept","builtinType"],"tokenModifiers":["declaration","definition","readonly","static","deprecated","abstract","async","modification","documentation","defaultLibrary"],"formats":["relative"]},"#,
+        r#""semanticTokens":{"requests":{"range":true,"full":{"delta":true}},"tokenTypes":["namespace","type","class","enum","interface","struct","typeParameter","parameter","variable","property","enumMember","event","function","method","macro","keyword","modifier","comment","string","number","regexp","operator","decorator","label","#,
+        r#""typeAlias","typedef","union","concept","builtinType","field","primitive","attribute","module","templateParameter","macroParameter","character","header","escape","formatSpecifier","directive"],"#,
+        r#""tokenModifiers":["declaration","definition","readonly","static","deprecated","abstract","async","modification","documentation","defaultLibrary","inactive"],"formats":["relative"]},"#,
         r#""hover":{"contentFormat":["markdown","plaintext"]},"#,
         r#""inlayHint":{"resolveSupport":{"properties":["tooltip","label.tooltip","label.location","textEdits"]}},"#,
-        r#""completion":{"contextSupport":true,"completionItem":{"snippetSupport":true,"insertReplaceSupport":true,"labelDetailsSupport":true,"#,
+        r#""completion":{"contextSupport":true,"editsNearCursor":true,"completionItem":{"snippetSupport":true,"insertReplaceSupport":true,"labelDetailsSupport":true,"#,
         r#""documentationFormat":["markdown","plaintext"],"resolveSupport":{"properties":["documentation","detail","additionalTextEdits"]}}}}}}}"#,
     ));
     out

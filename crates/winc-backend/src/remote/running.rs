@@ -13,7 +13,7 @@ use super::{Connection, Exec, Unavailable, connection, finish, unavailable};
 /// 实现了 [`io::Read`]：读到的是标准输出，命令结束且输出读完时返回 0。标准错误另行累积，
 /// 见 [`Running::stderr`]。丢弃时命令若仍在运行，通知对端强制结束它。
 ///
-/// 标准输出按需发送：对端发出 2 MiB（`wire::WINDOW`）之后等这里读走再发，尚未读取的部分不会
+/// 标准输出按需发送：对端发出 256 KiB（`wire::WINDOW`）之后等这里读走再发，尚未读取的部分不会
 /// 在本机的内存中越积越多。全部输出合计不超过 [`Exec::limit`] 设置的上限。
 pub struct Running {
     connection: Arc<Connection>,

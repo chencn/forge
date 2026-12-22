@@ -7,6 +7,15 @@
 #[cfg(test)]
 mod tests;
 
+#[cfg(windows)]
+mod job;
+#[cfg(windows)]
+pub use job::ProcessJob;
+#[cfg(windows)]
+mod pipe;
+#[cfg(windows)]
+pub use pipe::PipeStop;
+
 mod desktop;
 pub(crate) use desktop::is_desktop;
 
@@ -285,4 +294,94 @@ pub fn sync_dir(dir: &Path) {
     }
     #[cfg(any(not(unix), target_vendor = "apple"))]
     let _ = dir;
+}
+
+/// 解码本机工具输出给用户看的文本（如报错或版本号）：优先按 UTF-8 解析；Windows 上在未开启
+/// UTF-8 代码页时，`.cmd` 等控制台程序可能按 OEM/ANSI 代码页（如中文系统上的 CP936）输出，
+/// 按行依次尝试 `CP_OEMCP` 与 `CP_ACP`，仍失败时回退到 `String::from_utf8_lossy`。
+pub fn decode_console_output(bytes: &[u8]) -> std::borrow::Cow<'_, str> {
+    if let Ok(text) = std::str::from_utf8(bytes) {
+        return std::borrow::Cow::Borrowed(text);
+    }
+    #[cfg(windows)]
+    {
+        std::borrow::Cow::Owned(decode_windows_lines(bytes))
+    }
+    #[cfg(not(windows))]
+    {
+        String::from_utf8_lossy(bytes)
+    }
+}
+
+#[cfg(windows)]
+#[allow(unsafe_code)]
+fn decode_windows_lines(bytes: &[u8]) -> String {
+    use windows_sys::Win32::Globalization::{CP_ACP, CP_OEMCP, CP_UTF8, GetACP, GetOEMCP};
+
+    // SAFETY: `GetOEMCP` 和 `GetACP` 不接受指针参数，仅读取系统当前代码页编号。
+    let oem = unsafe { GetOEMCP() };
+    // SAFETY: 同上，`GetACP` 仅返回系统 ANSI 代码页编号。
+    let acp = unsafe { GetACP() };
+    let mut out = String::with_capacity(bytes.len());
+    for chunk in bytes.split_inclusive(|&b| b == b'\n') {
+        if let Ok(text) = std::str::from_utf8(chunk) {
+            out.push_str(text);
+            continue;
+        }
+        let decoded = (oem != CP_UTF8)
+            .then(|| decode_windows_codepage(chunk, CP_OEMCP))
+            .flatten()
+            .or_else(|| {
+                (acp != CP_UTF8 && acp != oem)
+                    .then(|| decode_windows_codepage(chunk, CP_ACP))
+                    .flatten()
+            });
+        match decoded {
+            Some(text) => out.push_str(&text),
+            None => out.push_str(&String::from_utf8_lossy(chunk)),
+        }
+    }
+    out
+}
+
+#[cfg(windows)]
+#[allow(unsafe_code)]
+fn decode_windows_codepage(bytes: &[u8], codepage: u32) -> Option<String> {
+    use windows_sys::Win32::Globalization::{MB_ERR_INVALID_CHARS, MultiByteToWideChar};
+
+    if bytes.is_empty() {
+        return Some(String::new());
+    }
+    let len = i32::try_from(bytes.len()).ok()?;
+    // SAFETY: `bytes.as_ptr()` 指向长度为 `len` 的有效字节切片，输出指针为 null 且长度为 0 时仅查询所需宽字符数。
+    let needed = unsafe {
+        MultiByteToWideChar(
+            codepage,
+            MB_ERR_INVALID_CHARS,
+            bytes.as_ptr(),
+            len,
+            std::ptr::null_mut(),
+            0,
+        )
+    };
+    if needed <= 0 {
+        return None;
+    }
+    let mut wide = vec![0u16; needed as usize];
+    // SAFETY: `bytes` 在 `len` 字节内有效，`wide` 已分配 `needed` 个 `u16` 元素可写入。
+    let written = unsafe {
+        MultiByteToWideChar(
+            codepage,
+            MB_ERR_INVALID_CHARS,
+            bytes.as_ptr(),
+            len,
+            wide.as_mut_ptr(),
+            needed,
+        )
+    };
+    if written <= 0 {
+        return None;
+    }
+    wide.truncate(written as usize);
+    String::from_utf16(&wide).ok()
 }

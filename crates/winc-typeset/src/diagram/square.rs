@@ -184,12 +184,14 @@ pub(super) fn square_routes(
                 centers[i].0 = centers[i - 2].0;
             }
         }
-        // 真节点都在偶数层，奇数层只有连线经过的点：把这些点移到下一点所在的列，连线只在偶数层
-        // 之后的空隙里横向移动，不逐层来回。连线文字跟随所在的点移动。
-        for i in (1..n - 1).step_by(2) {
-            centers[i].0 = centers[i + 1].0;
-        }
         let near = |p: Point, q: Point| (p.0 - q.0).abs() < 0.01 && (p.1 - q.1).abs() < 0.01;
+        // 真节点都在偶数层，奇数层只有连线经过的点：无标签的过路点移到下一点所在的列，避免
+        // 逐层来回；带标签的奇数层点保留布局为并行边预留的列，防止多条并行边标签重叠。
+        for i in (1..n - 1).step_by(2) {
+            if !route.label.is_some_and(|p| near(p, route.points[i])) {
+                centers[i].0 = centers[i + 1].0;
+            }
+        }
         labels[k] = route.label.map(|p| {
             let at = route.points.iter().position(|&q| near(p, q));
             plan.place(at.map_or(p, |i| centers[i]), flow.dir)

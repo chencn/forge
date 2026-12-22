@@ -8,6 +8,7 @@
 //! 命令，见 [`exec`]。
 
 mod deploy;
+mod docker;
 mod files;
 mod forward;
 mod host;
@@ -29,8 +30,9 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 pub use deploy::{Abort, ConnectError, Deploy, Program, Stage, encode_powershell};
+pub use docker::{Container, list_containers};
 pub use forward::{
-    Origin, PortForward, forward_manual, forward_port, is_loopback, port_forwards,
+    Origin, PortForward, forward_manual, forward_port, is_loopback, open_port, port_forwards,
     stop_port_forward, stop_port_forwards,
 };
 pub use host::{Host, Shell, arch, host};

@@ -1,6 +1,7 @@
-//! 按需启动的语言服务器客户端。进程、消息编码与解码均在后台线程运行。
+//! 按需启动的语言服务器客户端和调试器客户端（[`dap`]）。进程、消息编码与解码均在后台线程运行。
 
 mod client;
+pub mod dap;
 mod json;
 mod position;
 mod protocol;
