@@ -98,7 +98,8 @@ struct CatalogEntry {
 #[derive(Debug, Default)]
 pub(super) struct CatalogSnippets {
     entries: Vec<CatalogEntry>,
-    pub(super) inline: BTreeMap<usize, SnippetBody>,
+    /// 按快捷键条目和步骤的下标保存正文，独立片段的步骤下标为零。
+    pub(super) inline: BTreeMap<(usize, usize), SnippetBody>,
 }
 
 impl CatalogSnippets {
@@ -160,16 +161,25 @@ impl CatalogSnippets {
             }
         }
         for (index, binding) in plugin.keybindings.iter().enumerate() {
-            let KeybindingTarget::InlineSnippet(body) = &binding.target else {
-                continue;
+            let steps = match &binding.target {
+                KeybindingTarget::Steps(steps) => steps.as_slice(),
+                target => std::slice::from_ref(target),
             };
-            if let Some(body) = Snippet::parse_checked(body) {
-                out.inline.insert(index, SnippetBody(Arc::new(body)));
-            } else {
-                plugin.problems.push(t!(
-                    "settings-plugin-invalid-inline-snippet",
-                    key = binding.key.as_str()
-                ));
+            for (i, step) in steps.iter().enumerate() {
+                let KeybindingTarget::InlineSnippet(body) = step else {
+                    continue;
+                };
+                if let Some(body) = Snippet::parse_checked(body) {
+                    out.inline.insert((index, i), SnippetBody(Arc::new(body)));
+                } else {
+                    let mut key = binding.key.clone();
+                    if matches!(binding.target, KeybindingTarget::Steps(_)) {
+                        key.push_str(&format!(" steps[{}]", i + 1));
+                    }
+                    plugin
+                        .problems
+                        .push(t!("settings-plugin-invalid-inline-snippet", key = key));
+                }
             }
         }
         out
@@ -310,37 +320,37 @@ impl Bucket {
                 .then_with(|| self.entries[a.1].prefixes[a.2].cmp(&self.entries[b.1].prefixes[b.2]))
                 .then_with(|| a.1.cmp(&b.1))
         });
+        sorted.dedup_by(|a, b| {
+            a.1 == b.1 && self.entries[a.1].prefixes[a.2] == self.entries[b.1].prefixes[b.2]
+        });
         self.prefixes = sorted;
     }
 
     fn matches<'a>(
         &'a self,
         query: &'a str,
+        exact: Option<&'a str>,
     ) -> impl Iterator<Item = (&'a str, &'a Arc<SnippetEntry>)> {
         let from = self
             .prefixes
             .partition_point(|(lower, _, _)| lower.as_str() < query);
         self.prefixes[from..]
             .iter()
-            .take_while(move |(lower, _, _)| lower.starts_with(query))
+            .take_while(move |(lower, _, _)| match exact {
+                Some(_) => lower == query,
+                None => lower.starts_with(query),
+            })
             .map(|&(_, entry, prefix)| {
                 let item = &self.entries[entry];
                 (item.prefixes[prefix].as_str(), item)
             })
+            .filter(move |(prefix, _)| exact.is_none_or(|text| *prefix == text))
     }
 }
 
 impl SnippetIndex {
     pub(super) fn is_empty(&self) -> bool {
         self.languages.is_empty() && self.names.is_empty() && self.merged.is_none()
-    }
-
-    /// 是否有任何语言可用的片段。
-    pub(super) fn has_snippets(&self) -> bool {
-        match &self.merged {
-            Some(merged) => merged.values().any(|bucket| !bucket.entries.is_empty()),
-            None => !self.languages.is_empty(),
-        }
     }
 
     /// 按用户和项目的片段文件重建各语言的片段列表，`layers` 按优先级从低到高排列。
@@ -593,19 +603,10 @@ impl SnippetIndex {
 
 impl App {
     pub(in crate::app) fn snippet_completion_available(&self) -> bool {
-        let Some(active) = self
-            .contributions()
-            .filter(|active| active.snippets.has_snippets())
-        else {
-            return false;
-        };
         self.editor.active().is_some_and(|doc| {
-            doc.readonly_reason().is_none()
+            self.snippets_for_language(doc.highlighter.language().id)
+                && doc.readonly_reason().is_none()
                 && doc.text().rope().is_some()
-                && active
-                    .snippets
-                    .buckets(doc.highlighter.language().id)
-                    .any(|bucket| !bucket.prefixes.is_empty())
         })
     }
 
@@ -622,13 +623,15 @@ impl App {
         Some(snippets.resolve(&named.name, body, language))
     }
 
+    fn snippet_buckets(&self, language: &str) -> impl Iterator<Item = &Bucket> {
+        self.contributions()
+            .into_iter()
+            .flat_map(move |active| active.snippets.buckets(language))
+    }
+
     pub(in crate::app) fn snippets_for_language(&self, language: &str) -> bool {
-        self.contributions().is_some_and(|active| {
-            active
-                .snippets
-                .buckets(language)
-                .any(|bucket| !bucket.prefixes.is_empty())
-        })
+        self.snippet_buckets(language)
+            .any(|bucket| !bucket.prefixes.is_empty())
     }
 
     /// 返回光标 `head` 前能作为片段前缀输入的最长一段的起点，`word` 是标识符的起点。
@@ -673,10 +676,20 @@ impl App {
         language: &str,
         query: &'a str,
     ) -> impl Iterator<Item = (&'a str, &'a Arc<SnippetEntry>)> {
-        self.contributions()
-            .into_iter()
-            .flat_map(move |active| active.snippets.buckets(language))
-            .flat_map(move |bucket| bucket.matches(query))
+        self.snippet_buckets(language)
+            .flat_map(move |bucket| bucket.matches(query, None))
+    }
+
+    /// 精确匹配时只查同一小写键下的原文，避免逐个检查以该缩写开头的较长前缀。
+    pub(in crate::app) fn exact_snippets<'a>(
+        &'a self,
+        language: &str,
+        query: &'a str,
+        prefix: &'a str,
+    ) -> impl Iterator<Item = &'a Arc<SnippetEntry>> {
+        self.snippet_buckets(language)
+            .flat_map(move |bucket| bucket.matches(query, Some(prefix)))
+            .map(|(_, entry)| entry)
     }
 
     /// 返回当前语言列表中的条目。

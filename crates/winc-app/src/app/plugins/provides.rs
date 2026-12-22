@@ -3,7 +3,7 @@
 use winc_config::plugin::{self, KeybindingTarget, Menu, Permission, Platform, Platforms, Tool};
 
 use super::*;
-use crate::keymap::{self, Action, Context, Keys, Os, When};
+use crate::keymap::{Action, Context, Keys, Os, When};
 use crate::layout::ProvidesLine;
 
 /// 确认框中一类贡献最多列出的名称数，其余只给出数目。
@@ -56,8 +56,8 @@ fn replaced_binding(binding: &plugin::Keybinding, user: &[Keys]) -> Option<(Stri
     if !binding.platforms.contains(Platform::LOCAL) {
         return None;
     }
-    let keys = keymap::parse_spec(&binding.key)?;
-    if user.iter().any(|&own| keymap::clashes(keys, own)) {
+    let keys = crate::keymap::parse_spec(&binding.key)?;
+    if user.iter().any(|&own| crate::keymap::clashes(keys, own)) {
         return None;
     }
     let (own, snippet) = match &binding.target {
@@ -67,15 +67,17 @@ fn replaced_binding(binding: &plugin::Keybinding, user: &[Keys]) -> Option<(Stri
         | KeybindingTarget::InlineSnippet(_)
         | KeybindingTarget::Steps(_) => (None, true),
     };
-    let table = keymap::current();
+    let table = crate::keymap::current();
     let taken = table.iter().find(|taken| {
         let scoped = match snippet {
             true => taken.when.covers(Context::Editor),
             false => taken.when.overlaps(When::Global),
         };
-        scoped && keymap::clashes(keys, (taken.first, taken.second)) && Some(taken.action) != own
+        scoped
+            && crate::keymap::clashes(keys, (taken.first, taken.second))
+            && Some(taken.action) != own
     })?;
-    Some((keymap::keys_label(keys, Os::CURRENT), taken.action))
+    Some((crate::keymap::keys_label(keys, Os::CURRENT), taken.action))
 }
 
 /// 返回工具命令启动的程序名，不含目录。
@@ -160,7 +162,14 @@ impl Names<'_> {
                     Some(dialog.title.clone())
                 })
             }
-            KeybindingTarget::InlineSnippet(_) | KeybindingTarget::Steps(_) => None,
+            KeybindingTarget::Steps(steps) => Some(super::key_rows::steps_title(steps, |id| {
+                let id = id.strip_prefix("snippet:").unwrap_or(id);
+                self.owned(id, |_, assets, name| {
+                    assets.snippets.contains(name).then(|| name.to_owned())
+                })
+                .unwrap_or_else(|| id.to_owned())
+            })),
+            KeybindingTarget::InlineSnippet(_) => None,
         }
     }
 
@@ -225,8 +234,8 @@ pub(in crate::app) fn provides(
     push(t!("settings-plugin-provides-menus"), unique(menus));
     // 每个键后写出它运行的目标，内联片段只写键。
     let keys = plugin.keybindings.iter().map(|binding| {
-        let key = match keymap::parse_spec(&binding.key) {
-            Some(keys) => keymap::keys_label(keys, Os::CURRENT),
+        let key = match crate::keymap::parse_spec(&binding.key) {
+            Some(keys) => crate::keymap::keys_label(keys, Os::CURRENT),
             None => binding.key.clone(),
         };
         match lookup.target(&binding.target) {
@@ -450,7 +459,7 @@ impl App {
             .and_then(|plugins| plugins.catalog.as_ref())
             .map_or(&[][..], |catalog| catalog.plugins.as_slice());
         let user: Vec<Keys> = (self.config.shortcuts.values().flatten())
-            .filter_map(|spec| keymap::parse_spec(spec))
+            .filter_map(|spec| crate::keymap::parse_spec(spec))
             .collect();
         match &installed.manifest {
             Ok(plugin) => (

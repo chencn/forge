@@ -8,7 +8,7 @@ use std::collections::BTreeMap;
 use winc_config::plugin::{KeybindingTarget, Platform};
 
 use super::*;
-use crate::keymap::{self, Action, Keys, PluginTargetKind, RowId, Target, When};
+use crate::keymap::{Action, Keys, PluginTargetKind, RowId, Target, When};
 
 /// 用户条目指向的、当前窗口中存在的插件目标。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -43,7 +43,7 @@ impl<'c> UserKeys<'c> {
         let mut out = UserKeys::default();
         for (id, specs) in &config.shortcuts {
             let keys = parse_keys(specs);
-            let target = match keymap::parse_target(id) {
+            let target = match crate::keymap::parse_target(id) {
                 Target::Action(_) => {
                     out.all.extend(keys);
                     continue;
@@ -92,7 +92,7 @@ pub(super) enum Assigned {
     Target(String),
     /// 内置命令，不能在页面中修改，参数是声明快捷键的插件。
     Action(usize, Action),
-    /// 内联片段，不能在页面中修改，参数是声明快捷键的插件和它在 `keybindings` 中的位置。
+    /// 内联片段或多步操作，不能在页面中修改，参数是声明快捷键的插件和它在 `keybindings` 中的位置。
     Inline(usize, usize),
 }
 
@@ -119,7 +119,7 @@ pub(crate) struct KeyRows {
     /// 按插件名称、再按清单顺序排列的行。
     pub(crate) rows: Arc<[PluginKeyRow]>,
     /// 与 `rows` 一一对应的「快捷键」页的行。
-    pub(crate) page: Arc<[keymap::Row]>,
+    pub(crate) page: Arc<[crate::keymap::Row]>,
     /// 已开启并在当前窗口中生效的插件在安装列表中的序号。
     pub(crate) enabled: Vec<usize>,
 }
@@ -132,6 +132,21 @@ fn row_title(name: &str, title: &str) -> Arc<str> {
 /// 插件快捷键指向内联片段时的标题。
 fn inline_title() -> &'static str {
     t!("completion-kind-snippet")
+}
+
+/// 按执行顺序列出各步的标题，命名片段由调用方按可用的插件信息查找。
+pub(super) fn steps_title(steps: &[KeybindingTarget], snippet: impl Fn(&str) -> String) -> String {
+    steps
+        .iter()
+        .map(|step| match step {
+            KeybindingTarget::Command(id) => Action::editor_step(id)
+                .map_or_else(|| id.clone(), |action| action.title().to_owned()),
+            KeybindingTarget::NamedSnippet(id) => snippet(id),
+            KeybindingTarget::InlineSnippet(_) => inline_title().to_owned(),
+            KeybindingTarget::Dialog(_) | KeybindingTarget::Steps(_) => step.id().to_owned(),
+        })
+        .collect::<Vec<_>>()
+        .join(t!("settings-list-separator"))
 }
 
 /// 一个插件的行：先是清单中的命令，其后是快捷键依次指向的片段、对话框和不能修改的键，最后
@@ -207,7 +222,7 @@ pub(super) fn collect<'a>(
     let enabled = plugins.iter().map(|&(index, _)| index).collect();
     plugins.sort_by(|a, b| a.1.name.cmp(&b.1.name).then(a.0.cmp(&b.0)));
     let owner = |target: &str| -> Option<&str> {
-        match keymap::parse_target(target) {
+        match crate::keymap::parse_target(target) {
             Target::Plugin(parsed) => match parsed.kind {
                 PluginTargetKind::Command => (active.command_ids.get(target))
                     .and_then(|indices| indices.first())
@@ -266,8 +281,13 @@ pub(super) fn collect<'a>(
                     let title = row_title(name, action.title());
                     builder.fixed(index, title, action.unbound_scope(), &[*keys], true);
                 }
-                &Assigned::Inline(from, _) if from == index => {
-                    let title = row_title(name, inline_title());
+                &Assigned::Inline(from, row) if from == index => {
+                    let title = match &plugin.keybindings[row].target {
+                        KeybindingTarget::Steps(steps) => {
+                            row_title(name, &steps_title(steps, title_of))
+                        }
+                        _ => row_title(name, inline_title()),
+                    };
                     builder.fixed(index, title, When::Editor, &[*keys], false);
                 }
                 _ => {}
@@ -290,13 +310,13 @@ pub(super) fn collect<'a>(
 }
 
 /// 返回与 `rows` 一一对应的「快捷键」页的行。
-fn page_rows(rows: &[PluginKeyRow]) -> Arc<[keymap::Row]> {
+fn page_rows(rows: &[PluginKeyRow]) -> Arc<[crate::keymap::Row]> {
     (rows.iter().enumerate())
-        .map(|(index, row)| keymap::Row {
+        .map(|(index, row)| crate::keymap::Row {
             id: RowId::Plugin(index),
             when: row.when,
             keys: (row.keys.iter())
-                .map(|&keys| keymap::keys_label(keys, keymap::Os::CURRENT))
+                .map(|&keys| crate::keymap::keys_label(keys, crate::keymap::Os::CURRENT))
                 .collect(),
             title: Some(Arc::clone(&row.title)),
         })
@@ -309,7 +329,7 @@ pub(super) fn manifest_rows(index: usize, plugin: &Plugin, config: &Config) -> V
     let name = plugin.name.as_str();
     let mut user = UserKeys::default();
     for (id, specs) in &config.shortcuts {
-        if let Target::Plugin(parsed) = keymap::parse_target(id)
+        if let Target::Plugin(parsed) = crate::keymap::parse_target(id)
             && parsed.owned_by(&plugin.id)
         {
             user.targets
@@ -330,7 +350,7 @@ pub(super) fn manifest_rows(index: usize, plugin: &Plugin, config: &Config) -> V
             (_, None) => body.to_owned(),
         }
     };
-    let own = |target: &str| match keymap::parse_target(target) {
+    let own = |target: &str| match crate::keymap::parse_target(target) {
         Target::Plugin(parsed) => parsed.owned_by(&plugin.id),
         _ => false,
     };
@@ -344,7 +364,7 @@ pub(super) fn manifest_rows(index: usize, plugin: &Plugin, config: &Config) -> V
     }
     for binding in &plugin.keybindings {
         let Some(keys) = (binding.platforms.contains(Platform::LOCAL))
-            .then(|| keymap::parse_spec(&binding.key))
+            .then(|| crate::keymap::parse_spec(&binding.key))
             .flatten()
         else {
             continue;
@@ -361,6 +381,10 @@ pub(super) fn manifest_rows(index: usize, plugin: &Plugin, config: &Config) -> V
             }
             KeybindingTarget::NamedSnippet(id) | KeybindingTarget::Dialog(id) if own(id) => {
                 builder.target(index, row_title(name, &short(id)), id, &[keys]);
+            }
+            KeybindingTarget::Steps(steps) => {
+                let title = row_title(name, &steps_title(steps, short));
+                builder.fixed(index, title, When::Editor, &[keys], false);
             }
             KeybindingTarget::InlineSnippet(_) => {
                 let title = row_title(name, inline_title());
@@ -384,7 +408,10 @@ pub(super) fn manifest_rows(index: usize, plugin: &Plugin, config: &Config) -> V
 /// 解析一个条目中的按键写法，去掉写法不对和重复的键。
 fn parse_keys(specs: &[String]) -> Vec<Keys> {
     let mut keys: Vec<Keys> = Vec::new();
-    for parsed in specs.iter().filter_map(|spec| keymap::parse_spec(spec)) {
+    for parsed in specs
+        .iter()
+        .filter_map(|spec| crate::keymap::parse_spec(spec))
+    {
         if !keys.contains(&parsed) {
             keys.push(parsed);
         }
