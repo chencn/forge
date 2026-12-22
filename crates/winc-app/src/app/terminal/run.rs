@@ -475,7 +475,7 @@ fn load_folders(folders: &[PathBuf]) -> (Vec<RunEntry>, Vec<ConfigProblem>) {
     let mut entries = Vec::new();
     let mut messages = Vec::new();
     for folder in folders {
-        let (mut list, problems) = load_run_configs(folder);
+        let (mut list, _, problems) = load_run_configs(folder);
         // 配置文件优先；没有文件时列出识别到的命令。文件存在但为空时尊重用户的选择。
         let detected = !winc_backend::fs::exists(run_configs_path(folder));
         if detected {

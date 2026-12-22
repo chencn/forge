@@ -65,6 +65,9 @@ pub struct Config {
     pub editor_font_weight: Option<u16>,
     /// 字体支持时把 `->`、`===` 等相邻的符号画成连写的字形，默认为否。
     pub editor_font_ligatures: Option<bool>,
+    /// 编辑区等宽文字启用的 OpenType 字体特性（如 `ss01, zero, -calt, cv01=2`）；
+    /// 终端未设置 `terminal.fontFeatures` 时同样继承此设置。
+    pub editor_font_features: Option<String>,
     /// 代码注释是否使用斜体，默认为是。
     pub editor_italic_comments: Option<bool>,
     /// 按住 Ctrl（macOS 为 ⌘）滚动滚轮时是否缩放编辑区、终端、Markdown 预览、PDF 和图片，
@@ -384,6 +387,9 @@ pub struct Config {
     ///
     /// 可用范围见 [`Config::FONT_WEIGHT_RANGE`]。
     pub terminal_font_weight: Option<u16>,
+    /// 终端文字启用的 OpenType 字体特性（写法同 [`Config::editor_font_features`]）；
+    /// 未设置时跟随编辑区字体特性。
+    pub terminal_font_features: Option<String>,
     /// 程序未指定时使用的终端光标形状，默认为方块。
     pub terminal_cursor_style: Option<CursorStyle>,
     /// 终端的外观配色（`auto` 跟随主题、`light` 浅色、`dark` 深色），默认跟随主题。
@@ -601,6 +607,8 @@ pub struct Config {
     pub lsp_select: BTreeMap<String, String>,
     /// 各语言服务器的设置，键是服务器的程序名（不含扩展名，如 `rust-analyzer`）。
     pub lsp_servers: BTreeMap<String, LspServer>,
+    /// 窗口的标识色（`window.color`，只在项目配置中读取），用 `0xRRGGBB` 保存。
+    pub window_color: Option<u32>,
 }
 
 /// 一个语言服务器的设置（`lsp.servers` 中的一项）。内容按服务器自己的文档书写，原样交给服务器。

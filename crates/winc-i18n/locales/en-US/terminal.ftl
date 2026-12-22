@@ -147,3 +147,6 @@ terminal-split-group = { $count ->
    *[other] { $count } terminals
 }
 terminal-git-editor-new-only = Open terminals keep their previous git editor
+
+# 上游新增（同步合入，功能未启用前休眠）
+terminal-tab-remote = { $name } ({ $host })

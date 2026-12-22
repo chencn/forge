@@ -93,3 +93,10 @@ net-network = 连不上服务器
 net-server = 服务器返回了错误
 net-rate-limited = 请求过于频繁，请稍后再试
 net-invalid = 收到的内容无效
+
+# 上游新增（同步合入，功能未启用前休眠）
+common-dialog-error-title = 错误详情
+common-dialog-error-details = 详情
+common-dialog-copy-error = 复制错误信息
+
+## 移到「应用程序」文件夹

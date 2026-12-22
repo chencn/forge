@@ -23,6 +23,7 @@ impl Session {
             Tab::Untitled(_) => None,
         }));
         paths.extend(self.bookmarks.iter_mut().map(|(path, _)| path));
+        paths.extend(self.breakpoints.iter_mut().map(|(path, _)| path));
         paths.extend(self.outline.iter_mut().map(|(path, _)| path));
         paths.extend(self.folds.iter_mut().map(|(path, _)| path));
         // 终端标签的空路径表示打开的目录，不必改。

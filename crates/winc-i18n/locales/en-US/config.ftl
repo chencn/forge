@@ -9,7 +9,7 @@ config-lsp-server-suggest = { $message }. Did you mean “{ $suggestion }”?
 config-lsp-server-unknown-key = Unknown server setting { $key }, ignored. The server’s own options belong in { $settings }
 config-lsp-server-unknown-key-section = Unknown server setting { $key }, ignored. The server’s own options belong in settings. Put it in { $path }
 config-project-read-failed = Couldn’t read ({ $error }); ignored
-config-project-unsupported-key = Project settings support only format, files, plugins.active, lsp.servers and lsp.select. Ignored { $key }
+config-project-unsupported-key = Project settings support only format, files, plugins.active, lsp.servers, lsp.select and window.color. Ignored { $key }
 
 ## 用户主题（themes/*.json）。
 
@@ -291,3 +291,15 @@ config-lsp-command-item = Each entry in { $name } must be a command string or ob
 config-lsp-edit-conflict = “{ $field }” changed on disk. Reload the configuration and try the edit again.
 config-project-user-only = Set { $key } in your user config.json. Projects cannot set server commands, arguments or environment variables
 config-move-options = Move server options
+
+# 上游新增（同步合入，功能未启用前休眠）
+config-debug-template-note = Debug entries require name and type. Remove the slashes to use this example.
+config-debug-draft-build = <command that builds the program with debug information>
+config-debug-draft-program = <path of the built program>
+config-debug-draft-invalid = .winc/run.json has errors. Fix them and try again
+
+## Problems with setting values.
+config-window-color-invalid = { $name } must be a #RRGGBB color and was ignored
+config-plugin-uncovered-debugger = { $key } starts a debug adapter, which only the "process" permission covers
+config-plugin-step-target = { $key } is { $value }, expected an editor command or "snippet:<plugin id>.<name>"
+config-debug-request = { $name } must be “launch” or “attach”

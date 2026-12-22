@@ -714,3 +714,51 @@ project-picker-running = Background tasks or terminals running
 project-picker-dirty = Has unsaved changes
 project-picker-more = More project actions…
 
+
+# 上游新增（同步合入，功能未启用前休眠）
+workspace-move-untitled = { $count ->
+        [one] Do you want to move the untitled document into “{ $name }”?
+       *[other] Do you want to move the { $count } untitled documents into “{ $name }”?
+    }
+workspace-move-untitled-detail = If you don’t move them, “{ $name }” opens in a new window and they stay in this window.
+workspace-move-untitled-move = Move
+
+## Start page
+workspace-picker-remote-containers-placeholder = Filter containers by name or image…
+workspace-picker-remote-terminal-placeholder = Select a host, or type user@host
+workspace-remote-dialog-downloading = Downloading Server ({ $percent }%)…
+workspace-remote-connection-failed = SSH connection failed
+workspace-remote-key-permissions = SSH ignored the key due to open permissions.
+workspace-remote-publickey-failed = Public key rejected. Check username and key.
+workspace-remote-auth-failed = SSH authentication failed.
+workspace-remote-host-key-changed = Host key changed. Verify the host first.
+workspace-remote-host-key-failed = Host key verification failed.
+workspace-picker-remote-containers = Docker Containers…
+workspace-picker-remote-containers-on = Containers on { $host }…
+workspace-picker-remote-no-containers = No running containers
+workspace-picker-remote-no-matching-containers = No matching containers
+workspace-remote-container-connected = Docker: { $host }
+workspace-remote-container-lost = Docker: { $host } (disconnected)
+workspace-remote-container-stalled = Docker: { $host } (not responding)
+workspace-remote-downloading = Downloading the server for { $host } ({ $percent }%)…
+workspace-remote-download-notice = Couldn’t download remote server: { $reason }
+workspace-remote-error-proxy = Unable to connect to proxy
+workspace-remote-error-proxy-auth = Proxy authentication failed
+workspace-remote-error-timeout = Download timed out
+workspace-remote-error-network = Unable to reach download server
+workspace-remote-error-certificate = TLS certificate verification failed
+workspace-remote-error-not-found = Server package not found (HTTP 404)
+workspace-remote-error-rate-limited = Download request rate-limited (HTTP 403/429)
+workspace-remote-error-checksum = SHA-256 verification failed
+workspace-remote-import-action = Import…
+workspace-remote-import-choose = Select Remote Server Binary
+workspace-remote-import-ok = Imported { $system } remote server. Reconnecting…
+workspace-remote-import-mismatch = File doesn’t match the { $system } remote server (check version and architecture)
+workspace-remote-import-read-failed = Couldn’t read file: { $error }
+workspace-remote-import-write-failed = Couldn’t save to cache: { $error }
+workspace-picker-no-workspace-symbols = No running language server offers workspace symbols
+workspace-project-icon-images = Image Files
+workspace-project-icon-change-failed = Couldn’t change the project icon: { $error }
+workspace-move-already-open = The other window already has { $names } open. These tabs stayed here.
+workspace-close-keep-untitled = Keep Untitled
+workspace-close-keep-detail = Keep Untitled leaves the untitled documents open outside the folder.

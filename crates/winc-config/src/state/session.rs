@@ -1,5 +1,6 @@
 //! 现场在状态文件中的写法和读法。
 
+use std::collections::BTreeMap;
 use std::path::PathBuf;
 
 use super::aux_layout::{aux_json, read_aux};
@@ -26,12 +27,17 @@ pub(super) fn session_json(session: &Session) -> Json {
     if let Some(active) = session.active {
         items.push(("active", Json::Number(active as f64)));
     }
-    if !session.bookmarks.is_empty() {
-        let files = session.bookmarks.iter().map(|(file, lines)| {
-            let lines = lines.iter().map(|&l| Json::Number(l as f64)).collect();
-            (file.to_string_lossy().into_owned(), Json::Array(lines))
-        });
-        items.push(("bookmarks", Json::Object(files.collect())));
+    for (key, files) in [
+        ("bookmarks", &session.bookmarks),
+        ("breakpoints", &session.breakpoints),
+    ] {
+        if !files.is_empty() {
+            let files = files.iter().map(|(file, lines)| {
+                let lines = lines.iter().map(|&l| Json::Number(l as f64)).collect();
+                (file.to_string_lossy().into_owned(), Json::Array(lines))
+            });
+            items.push((key, Json::Object(files.collect())));
+        }
     }
     if !session.folds.is_empty() {
         let files = session.folds.iter().map(|(file, blocks)| {
@@ -181,28 +187,6 @@ pub(super) fn read_session(
         .filter(|n| *n >= 0.0 && n.fract() == 0.0)
         .map(|n| n as usize)
         .filter(|&i| i < tabs.len());
-    let bookmarks = s
-        .get("bookmarks")
-        .and_then(Json::as_object)
-        .map(|files| {
-            files
-                .iter()
-                .filter(|(path, _)| !path.is_empty())
-                .map(|(path, lines)| {
-                    let lines = lines
-                        .as_array()
-                        .unwrap_or_default()
-                        .iter()
-                        .filter_map(Json::as_number)
-                        .filter(|n| *n >= 0.0 && n.fract() == 0.0)
-                        .map(|n| n as usize)
-                        .collect();
-                    (PathBuf::from(path), lines)
-                })
-                .filter(|(_, lines): &(PathBuf, Vec<usize>)| !lines.is_empty())
-                .collect()
-        })
-        .unwrap_or_default();
     let folds = s
         .get("folds")
         .and_then(Json::as_object)
@@ -331,7 +315,8 @@ pub(super) fn read_session(
         folder,
         tabs,
         active,
-        bookmarks,
+        bookmarks: marked_lines(s, "bookmarks"),
+        breakpoints: marked_lines(s, "breakpoints"),
         outline,
         folds,
         terminal,
@@ -367,4 +352,20 @@ fn read_tab(value: &Json) -> Option<Tab> {
     }
     let name = value.as_object()?.get("untitled")?.as_str()?;
     (!name.is_empty()).then(|| Tab::Untitled(name.to_owned()))
+}
+
+/// 读取现场 `s` 中名为 `key` 的各文件标记的行（行号从 0 起），略过没有行的文件。
+fn marked_lines(s: &BTreeMap<String, Json>, key: &str) -> Vec<(PathBuf, Vec<usize>)> {
+    (s.get(key).and_then(Json::as_object).into_iter().flatten())
+        .filter(|(path, _)| !path.is_empty())
+        .map(|(path, lines)| {
+            let lines = (lines.as_array().unwrap_or_default().iter())
+                .filter_map(Json::as_number)
+                .filter(|n| *n >= 0.0 && n.fract() == 0.0)
+                .map(|n| n as usize)
+                .collect();
+            (PathBuf::from(path), lines)
+        })
+        .filter(|(_, lines): &(PathBuf, Vec<usize>)| !lines.is_empty())
+        .collect()
 }

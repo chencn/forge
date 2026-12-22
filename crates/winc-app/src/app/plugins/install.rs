@@ -449,6 +449,7 @@ pub(super) fn prepare_from_git(
         .find(|(name, _)| path.as_ref() == Some(name))
         .map(|(_, tree)| tree.clone());
     prepared.git_source = Some(PluginSource {
+        registry: None,
         url: url.to_owned(),
         commit: commit.to_owned(),
         path,

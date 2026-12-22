@@ -99,3 +99,10 @@ net-network = Couldn’t reach the server
 net-server = The server returned an error
 net-rate-limited = Too many requests. Try again later
 net-invalid = The response wasn’t valid
+
+# 上游新增（同步合入，功能未启用前休眠）
+common-dialog-error-title = Error Details
+common-dialog-error-details = Details
+common-dialog-copy-error = Copy Error
+
+## Move to the Applications folder

@@ -43,7 +43,7 @@ impl Snapshot {
                 (config, problems)
             }
             Kind::Project => (None, Config::parse_at(&path, &text, true).1),
-            Kind::Run => (None, winc_config::parse_run_configs(&path, &text).1),
+            Kind::Run => (None, winc_config::parse_run_configs(&path, &text).2),
         };
         Box::new(Checked {
             path,

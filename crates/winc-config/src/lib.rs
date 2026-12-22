@@ -28,23 +28,24 @@ pub use config::{
     VimMapping, WorktreeOpen, config_path, export_config, import_config, move_server_options,
     plugins_dir, project_config_path, server_settings_span, set_settings_sections, themes_dir,
 };
-pub use font::{FontRequest, font_list, resolve_font, resolve_font_list};
+pub use font::{FontRequest, font_list, parse_font_features, resolve_font, resolve_font_list};
 pub use json::Json;
 pub use project::{
     PROJECT_EXTENSION, PROJECT_EXTENSIONS, ProjectError, ProjectFolder, ProjectKind, idea_folders,
     is_project_file, parse_project, project_kind, read_project, write_project,
 };
 pub use run::{
-    RunConfig, affects_detected_configs, create_run_configs, detected_run_configs,
-    load_run_configs, parse_run_configs, python_tool, run_configs_path,
+    DebugConfig, DebugDraft, LoadedConfigs, RunConfig, add_debug_config, affects_detected_configs,
+    create_run_configs, debug_draft, detected_run_configs, drafts_debug, load_run_configs,
+    parse_run_configs, python_tool, run_configs_path,
 };
 pub use state::writer as state_writer;
 pub use state::{
     ApprovalKey, AuxKind, AuxPanel, AuxSearch, AuxSession, BADGE_COLORS, Changelist,
     ChangelistNameError, DEFAULT_BOTTOM_PANEL_HEIGHT, FilePlace, LspState, MAX_COMMIT_MESSAGES, MAX_PLACES,
     MAX_PLUGIN_INPUT_PROJECTS, MAX_RECENT, MAX_RECENT_FILES, MAX_SESSIONS, PaneNode, PluginSource,
-    PluginUpdate, RECENT_IN_MENU, RepoChangelists, Session, SessionPane, SessionPanes,
-    SessionRepositories, State, Tab, TerminalEditor, TerminalGroup, TerminalSession, WindowFrame,
-    state_path, terminal_outputs_dir,
+    PluginUpdate, RECENT_IN_MENU, RegistrySource, RegistryStatus, RepoChangelists, Session,
+    SessionPane, SessionPanes, SessionRepositories, State, Tab, TerminalEditor, TerminalGroup,
+    TerminalSession, WindowFrame, state_path, terminal_outputs_dir,
 };
 pub use version::compare_versions;

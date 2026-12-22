@@ -9,7 +9,7 @@ config-lsp-server-suggest = { $message }。是否应为「{ $suggestion }」？
 config-lsp-server-unknown-key = 无法识别 { $key }，已忽略。服务器自己的选项应写在 { $settings } 中
 config-lsp-server-unknown-key-section = 无法识别 { $key }，已忽略。服务器自己的选项应写在 settings 中，请写在 { $path } 中
 config-project-read-failed = 无法读取（{ $error }），已忽略
-config-project-unsupported-key = 项目设置仅支持 format、files、plugins.active、lsp.servers 和 lsp.select，已忽略 { $key }
+config-project-unsupported-key = 项目设置仅支持 format、files、plugins.active、lsp.servers、lsp.select 和 window.color，已忽略 { $key }
 
 ## 用户主题（themes/*.json）。
 
@@ -291,3 +291,15 @@ config-lsp-command-item = { $name } 中的每一项应为命令字符串或命�
 config-lsp-edit-conflict = 「{ $field }」已在磁盘上更改。请重新读取配置后再编辑。
 config-project-user-only = 请在用户配置文件 config.json 中设置 { $key }。项目配置不能设置服务器的命令、参数或环境变量
 config-move-options = 移动服务器选项
+
+# 上游新增（同步合入，功能未启用前休眠）
+config-debug-template-note = 调试配置的每项需要 name 和 type。去掉行首的斜杠即可使用这个示例。
+config-debug-draft-build = <构建带调试信息的程序的命令>
+config-debug-draft-program = <构建出的程序的路径>
+config-debug-draft-invalid = .winc/run.json 的内容有误，请改正后重试
+
+## 各项设置的值不符合要求时。
+config-window-color-invalid = { $name } 的值只能是 #RRGGBB 形式的颜色，已忽略
+config-plugin-uncovered-debugger = { $key }启动调试适配器，只有 "process" 权限能覆盖
+config-plugin-step-target = { $key }的值 { $value } 无效，须为编辑器命令或 "snippet:<插件标识>.<名称>"
+config-debug-request = { $name } 必须是 “launch” 或 “attach”

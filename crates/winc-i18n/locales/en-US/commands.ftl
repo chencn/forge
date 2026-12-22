@@ -582,3 +582,7 @@ cmd-step-into = Step Into
 cmd-step-out = Step Out
 cmd-toggle-breakpoint = Toggle Breakpoint
 cmd-show-debug-panel = Show Debug Panel
+
+# 上游新增（同步合入，功能未启用前休眠）
+cmd-change-project-icon = Change Project Icon…
+cmd-reset-project-icon = Reset Project Icon

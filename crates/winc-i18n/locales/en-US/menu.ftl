@@ -316,3 +316,8 @@ menu-md-block-callout-tip = Tip
 menu-md-block-callout-important = Important
 menu-md-block-callout-warning = Warning
 menu-md-block-callout-caution = Caution
+
+# 上游新增（同步合入，功能未启用前休眠）
+menu-copy-markdown = Copy as Markdown
+menu-search-language = Search Language…
+menu-log-restore-file = Restore This Version

@@ -854,3 +854,27 @@ git-combined-expand-files = 展开所有文件
 git-generate-prompt-failed = 无法访问提交信息提示词：{ $error }
 git-tab-commit = 提交
 git-tab-stash = 贮藏
+
+# 上游新增（同步合入，功能未启用前休眠）
+git-tag-new-title = 新建标签
+git-tag-new-message = 说明
+git-tag-new-message-placeholder = 可不填，留空时创建轻量标签
+git-tag-new-invalid = 标签名不含空白，也不以「-」开头
+git-tag-new-exists = 已存在同名的标签
+git-log-file-restored = 已从 { $rev } 恢复「{ $name }」
+git-log-file-restore-failed = 无法恢复文件：{ $error }
+git-force-push-to-confirm = 要强制推送到「{ $remote }/{ $target }」吗？
+git-force-push-to-confirm-detail =
+    将用「{ $source }」覆盖远程分支，可能丢失远程独有的提交。
+    若远程分支与预览不符，Git 将拒绝推送。
+git-force-push-create-detail =
+    将从「{ $source }」创建远程分支。
+    若分支已存在，Git 将拒绝推送。
+git-push-form-force = 强制推送
+git-push-form-force-hint = --force-with-lease
+git-log-select-hint = 切换选择
+git-log-select-clear = 清除
+git-log-select-apply = 应用
+git-log-select-empty = 无匹配项
+git-log-repositories-all = 全部仓库
+git-log-repositories-count = { $count } 个仓库

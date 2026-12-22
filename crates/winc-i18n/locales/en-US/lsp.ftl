@@ -115,3 +115,6 @@ lsp-install-requires = Requires { $tool } to run “{ $command }”
 lsp-install-typescript-guide = For TypeScript 7, select “tsc --lsp --stdio”. For the legacy server, use TypeScript 5 or 6 in the project, then run “{ $command }”.
 lsp-install-path = The installer finished, but Winc could not find “{ $server }”. Check that its directory is on PATH.
 lsp-install-with-terminal = Enable Terminal and install
+
+# 上游新增（同步合入，功能未启用前休眠）
+lsp-problems-title = Problems

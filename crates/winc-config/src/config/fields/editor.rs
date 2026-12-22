@@ -27,6 +27,7 @@ pub(super) const EDITOR: &[Field] = &[
     },
     weight_field!(editor_font_weight),
     bool_field!("fontLigatures", editor_font_ligatures),
+    string_field!("fontFeatures", editor_font_features),
     bool_field!("italicComments", editor_italic_comments),
     bool_field!("wheelZoom", wheel_zoom),
     bool_field!("httpResponseBeside", http_split_response),

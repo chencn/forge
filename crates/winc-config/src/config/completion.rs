@@ -132,9 +132,14 @@ impl ConfigFile {
         if let Some((members, skip, colon)) = cursor.object {
             let mut options = Vec::new();
             let keys = match path {
-                [] if run => &[run::CONFIGURATIONS][..],
+                [] if run => &[run::CONFIGURATIONS, run::DEBUG][..],
                 [run::CONFIGURATIONS, "[]"] if run => {
                     options.extend(run::FIELDS.iter().map(|&k| (k, Some(command_hint(k)))));
+                    &[]
+                }
+                [run::DEBUG, "[]"] if run => {
+                    let fields = run::DEBUG_FIELDS.iter();
+                    options.extend(fields.map(|&k| (k, Some(command_hint(k)))));
                     &[]
                 }
                 _ if run => return None,

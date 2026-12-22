@@ -126,3 +126,6 @@ terminal-run-foot-edit = 编辑程序配置
 terminal-run-foot-rescan = 重新识别
 terminal-split-group = { $count } 个终端
 terminal-git-editor-new-only = 已打开的终端仍使用原来的 git 编辑器
+
+# 上游新增（同步合入，功能未启用前休眠）
+terminal-tab-remote = { $name } ({ $host })

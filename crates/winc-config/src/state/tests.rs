@@ -150,6 +150,7 @@ fn plugin_sources_ignore_invalid_urls_and_commits() {
     assert_eq!(
         state.plugin_source("acme.ok"),
         Some(&PluginSource {
+            registry: None,
             url: "https://example.com/plugin.git".into(),
             commit: "0123456789abcdef0123456789abcdef01234567".into(),
             path: None,
@@ -167,6 +168,7 @@ fn plugin_sources_ignore_invalid_urls_and_commits() {
     assert!(!state.has_plugin_source_url("https://example.com/其他插件"));
     // GitHub 的所有者和仓库名不区分大小写，其他主机的路径区分。
     let source = |url: &str| PluginSource {
+        registry: None,
         url: url.into(),
         commit: "0123456789abcdef0123456789abcdef01234567".into(),
         path: None,
@@ -360,4 +362,25 @@ fn favorite_branches_round_trip_per_repository() {
     );
     let parsed = State::parse(&state.to_json());
     assert_eq!(parsed.favorite_branches, state.favorite_branches);
+}
+
+#[test]
+fn registry_rename_preserves_origin_but_transfer_does_not() {
+    let mut a = PluginSource {
+        url: "https://github.com/acme/tool".into(),
+        commit: "1".repeat(40),
+        path: None,
+        registry: Some(Box::new(crate::RegistrySource {
+            identity: Some((10, 20)),
+            ..Default::default()
+        })),
+    };
+    let old = a.clone();
+    a.url = "https://github.com/company/tools".into();
+    assert!(a.same_origin(&old));
+    a.url.clone_from(&old.url);
+    a.registry.as_mut().unwrap().identity = Some((30, 20));
+    assert!(!a.same_origin(&old));
+    a.registry.as_mut().unwrap().identity = Some((10, 21));
+    assert!(!a.same_origin(&old));
 }

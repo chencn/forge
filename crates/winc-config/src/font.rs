@@ -63,3 +63,91 @@ pub enum FontRequest {
     /// 字体文件路径，直接加载该文件。
     Path(PathBuf),
 }
+
+/// 解析用户填写的 OpenType 字体特性列表（如 `ss01, zero, -calt, cv01=2` 或 `'ss01', 'cv01' 2`）。
+///
+/// 以英文逗号分隔，支持以下写法：
+/// - `ss01`、`+ss01`、`'ss01'`：开启特性（值为 1）；
+/// - `-calt`、`!calt`：关闭特性（值为 0）；
+/// - `cv01=2`、`'cv01' 2`、`'ss01' on`、`'calt' off`：显式指定特性值。
+///
+/// 无效的标签（非 4 字节可打印 ASCII）或非法数值会被跳过。
+pub fn parse_font_features(raw: Option<&str>) -> Vec<([u8; 4], u32)> {
+    let Some(raw) = raw else {
+        return Vec::new();
+    };
+    raw.split(',').filter_map(parse_font_feature_item).collect()
+}
+
+/// 解析单个 OpenType 字体特性条目。
+fn parse_font_feature_item(item: &str) -> Option<([u8; 4], u32)> {
+    let item = item.trim();
+    if item.is_empty() {
+        return None;
+    }
+    if let Some(rest) = item.strip_prefix('+') {
+        return Some((parse_feature_tag(rest)?, 1));
+    }
+    if let Some(rest) = item.strip_prefix('-').or_else(|| item.strip_prefix('!')) {
+        return Some((parse_feature_tag(rest)?, 0));
+    }
+    if let Some((tag, val)) = item
+        .split_once('=')
+        .or_else(|| item.split_once(char::is_whitespace))
+    {
+        return Some((parse_feature_tag(tag)?, parse_feature_value(val)?));
+    }
+    Some((parse_feature_tag(item)?, 1))
+}
+
+/// 把带引号或裸写的 4 字符 OpenType 标签转为 `[u8; 4]`。
+fn parse_feature_tag(raw: &str) -> Option<[u8; 4]> {
+    let tag = unquote(raw);
+    let bytes = tag.as_bytes();
+    if bytes.len() != 4
+        || !bytes.iter().all(|b| (0x20..=0x7e).contains(b))
+        || bytes.iter().all(|&b| b == b' ')
+    {
+        return None;
+    }
+    bytes.try_into().ok()
+}
+
+/// 解析特性开关值：`on`/`true` 为 1，`off`/`false` 为 0，或非负整数。
+fn parse_feature_value(raw: &str) -> Option<u32> {
+    let raw = raw.trim();
+    if raw.eq_ignore_ascii_case("on") || raw.eq_ignore_ascii_case("true") {
+        Some(1)
+    } else if raw.eq_ignore_ascii_case("off") || raw.eq_ignore_ascii_case("false") {
+        Some(0)
+    } else {
+        raw.parse::<u32>().ok()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::parse_font_features;
+
+    #[test]
+    fn parses_shorthand_and_css_opentype_features() {
+        assert_eq!(
+            parse_font_features(Some("ss01, +zero, -calt, !liga, cv01=2")),
+            vec![
+                (*b"ss01", 1),
+                (*b"zero", 1),
+                (*b"calt", 0),
+                (*b"liga", 0),
+                (*b"cv01", 2),
+            ]
+        );
+        assert_eq!(
+            parse_font_features(Some("'ss02', \"cv03\" 3, 'calt' off, 'zero' on")),
+            vec![(*b"ss02", 1), (*b"cv03", 3), (*b"calt", 0), (*b"zero", 1),]
+        );
+        assert_eq!(
+            parse_font_features(Some("bad, too_long, , ss01=abc, zero")),
+            vec![(*b"zero", 1)]
+        );
+    }
+}

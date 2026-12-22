@@ -35,6 +35,7 @@ const LOOKUP_ENV: &[&str] = &[
     "GCONV_PATH",
     "NODE_OPTIONS",
     "NODE_PATH",
+    "VSCODE_INSPECTOR_OPTIONS",
     "PYTHONPATH",
     "PYTHONHOME",
     "PYTHONSTARTUP",

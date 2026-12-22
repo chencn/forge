@@ -1059,3 +1059,27 @@ git-combined-expand-files = Expand All Files
 git-generate-prompt-failed = Cannot access the commit message prompt: { $error }
 git-tab-commit = Commit
 git-tab-stash = Stash
+
+# 上游新增（同步合入，功能未启用前休眠）
+git-tag-new-title = New Tag
+git-tag-new-message = Message
+git-tag-new-message-placeholder = Optional. Leave empty for a lightweight tag
+git-tag-new-invalid = Tag names contain no spaces and don’t start with “-”
+git-tag-new-exists = A tag with this name already exists
+git-log-file-restored = Restored “{ $name }” from { $rev }
+git-log-file-restore-failed = Couldn’t restore the file: { $error }
+git-force-push-to-confirm = Force push to “{ $remote }/{ $target }”?
+git-force-push-to-confirm-detail =
+    Replacing the remote branch with “{ $source }” may discard remote-only commits.
+    Git will reject the push if the branch differs from the preview.
+git-force-push-create-detail =
+    Git will create the remote branch from “{ $source }”.
+    If the branch already exists, Git will reject the push.
+git-push-form-force = Force push
+git-push-form-force-hint = --force-with-lease
+git-log-select-hint = to toggle
+git-log-select-clear = Clear
+git-log-select-apply = Apply
+git-log-select-empty = No matches
+git-log-repositories-all = All repositories
+git-log-repositories-count = { $count } repositories

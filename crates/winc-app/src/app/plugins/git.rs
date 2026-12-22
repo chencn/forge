@@ -162,6 +162,7 @@ const OFFICIAL_PLUGINS_URL: &str = "https://github.com/DEEIX-AI/winc-plugins";
 /// 仓库地址 `url` 是否为官方插件仓库。
 pub(super) fn official_plugins(url: &str) -> bool {
     let source = winc_config::PluginSource {
+        registry: None,
         url: url.to_owned(),
         commit: String::new(),
         path: None,

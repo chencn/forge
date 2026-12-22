@@ -608,3 +608,48 @@ project-picker-running = 后台任务或终端运行中
 project-picker-dirty = 有未保存的修改
 project-picker-more = 更多项目操作…
 
+
+# 上游新增（同步合入，功能未启用前休眠）
+workspace-move-untitled = 要把 { $count } 个未命名文档移入「{ $name }」吗？
+workspace-move-untitled-detail = 不移入时，「{ $name }」将在新窗口中打开，这些文档留在此窗口。
+workspace-move-untitled-move = 移入
+
+## 开始页
+workspace-picker-remote-containers-placeholder = 筛选容器名或镜像…
+workspace-picker-remote-terminal-placeholder = 选择主机，或输入 用户@主机
+workspace-remote-dialog-downloading = 正在下载服务程序（{ $percent }%）…
+workspace-remote-connection-failed = SSH 连接失败
+workspace-remote-key-permissions = 私钥文件权限过宽，SSH 已忽略该密钥。
+workspace-remote-publickey-failed = 公钥认证失败，请检查用户名和密钥。
+workspace-remote-auth-failed = SSH 身份验证失败。
+workspace-remote-host-key-changed = 主机密钥已更改，请核实主机身份后再连接。
+workspace-remote-host-key-failed = 主机密钥验证失败。
+workspace-picker-remote-containers = Docker 容器…
+workspace-picker-remote-containers-on = { $host } 上的容器…
+workspace-picker-remote-no-containers = 无运行中的容器
+workspace-picker-remote-no-matching-containers = 无匹配的容器
+workspace-remote-container-connected = Docker：{ $host }
+workspace-remote-container-lost = Docker：{ $host }（已断开）
+workspace-remote-container-stalled = Docker：{ $host }（无响应）
+workspace-remote-downloading = 正在为 { $host } 下载服务程序（{ $percent }%）…
+workspace-remote-download-notice = 无法下载远端服务程序：{ $reason }
+workspace-remote-error-proxy = 无法连接代理服务器
+workspace-remote-error-proxy-auth = 代理服务器认证失败
+workspace-remote-error-timeout = 下载超时
+workspace-remote-error-network = 无法连接下载服务器
+workspace-remote-error-certificate = TLS 证书验证失败
+workspace-remote-error-not-found = 未找到对应的服务程序（HTTP 404）
+workspace-remote-error-rate-limited = 下载请求受限（HTTP 403/429）
+workspace-remote-error-checksum = 文件 SHA-256 校验失败
+workspace-remote-import-action = 手动导入…
+workspace-remote-import-choose = 选择远端服务程序
+workspace-remote-import-ok = 已导入 { $system } 远端服务程序，正在重新连接…
+workspace-remote-import-mismatch = 所选文件与 { $system } 远端服务程序不匹配，请核对版本与架构
+workspace-remote-import-read-failed = 无法读取文件：{ $error }
+workspace-remote-import-write-failed = 无法写入缓存：{ $error }
+workspace-picker-no-workspace-symbols = 没有运行中的语言服务器提供工作区符号
+workspace-project-icon-images = 图片文件
+workspace-project-icon-change-failed = 无法更改项目图标：{ $error }
+workspace-move-already-open = { $names } 已在目标窗口打开，仍保留在此窗口
+workspace-close-keep-untitled = 保留为未命名
+workspace-close-keep-detail = 选择「保留为未命名」将让未命名文档留在目录之外，继续在此窗口中打开。

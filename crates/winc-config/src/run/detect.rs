@@ -617,6 +617,21 @@ fn python_program(root: &Path, windows: bool) -> String {
     if windows { "python" } else { "python3" }.to_string()
 }
 
+/// 名字能否不加引号拼进命令行：只含字母、数字和常见的分隔符，且不以 `-` 开头。
+pub(super) fn safe_name(name: &str) -> bool {
+    let allowed = |c: char| c.is_ascii_alphanumeric() || "_-:.+/@".contains(c);
+    !name.is_empty() && !name.starts_with('-') && name.chars().all(allowed)
+}
+
+/// 返回 `[package]` 一节里的 `name`。
+pub(super) fn package_name(text: &str) -> Option<String> {
+    let section = text.split_once("[package]")?.1;
+    let line = section.lines().find(|line| {
+        let name = line.trim_start().strip_prefix("name");
+        name.is_some_and(|name| name.trim_start().starts_with('='))
+    })?;
+    line.split('"').nth(1).map(str::to_owned)
+}
 
 /// 返回项目 `root` 管理 Python 环境的工具运行解释器的命令。
 pub fn python_tool(root: &Path) -> Option<&'static str> {

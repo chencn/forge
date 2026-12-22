@@ -561,3 +561,7 @@ cmd-step-into = 单步进入
 cmd-step-out = 单步跳出
 cmd-toggle-breakpoint = 切换断点
 cmd-show-debug-panel = 显示调试面板
+
+# 上游新增（同步合入，功能未启用前休眠）
+cmd-change-project-icon = 更改项目图标…
+cmd-reset-project-icon = 重置项目图标

@@ -9,7 +9,7 @@ config-lsp-server-suggest = { $message }。是否應為「{ $suggestion }」？
 config-lsp-server-unknown-key = 無法識別 { $key }，已忽略。伺服器自己的選項應寫在 { $settings } 中
 config-lsp-server-unknown-key-section = 無法識別 { $key }，已忽略。伺服器自己的選項應寫在 settings 中，請寫在 { $path } 中
 config-project-read-failed = 無法讀取（{ $error }），已忽略
-config-project-unsupported-key = 專案設定僅支援 format、files、plugins.active、lsp.servers 和 lsp.select，已忽略 { $key }
+config-project-unsupported-key = 專案設定僅支援 format、files、plugins.active、lsp.servers、lsp.select 和 window.color，已忽略 { $key }
 
 ## 使用者主題（themes/*.json）。
 

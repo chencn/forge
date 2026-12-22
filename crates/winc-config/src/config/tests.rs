@@ -101,7 +101,7 @@ fn project_configs_accept_format_and_file_settings_and_reject_editor_settings() 
     assert_eq!(config.editor_size, None, "项目改不了编辑器的字号");
     let expected = [
         "files.exclude 中的项应为字符串，已忽略。实际值为 3",
-        "项目设置仅支持 format、files、plugins.active、lsp.servers 和 lsp.select，已忽略 editor",
+        "项目设置仅支持 format、files、plugins.active、lsp.servers、lsp.select 和 window.color，已忽略 editor",
     ];
     assert_eq!(
         problems

@@ -97,6 +97,29 @@ impl PluginApprovals {
     }
 }
 
+/// 已安装的市场插件在最近一次成功读取索引时的状态。
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub enum RegistryStatus {
+    /// 正常提供安装和更新。
+    #[default]
+    Active,
+    /// 已弃用，可选替代插件 ID。
+    Deprecated(Option<String>),
+    /// 已停止分发，但不影响本地使用。
+    Unlisted,
+    /// 当前安装的提交已被撤销。
+    Blocked,
+}
+
+/// 市场安装时固定的 GitHub 数字身份，仓库更名不影响匹配。
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub struct RegistrySource {
+    /// 所有者和仓库的数字 ID。旧记录仅能按原 URL 匹配。
+    pub identity: Option<(u64, u64)>,
+    /// 已安装提交的状态，断网时保留。
+    pub status: RegistryStatus,
+}
+
 /// 从 Git 仓库安装的插件来源信息。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PluginSource {
@@ -105,11 +128,29 @@ pub struct PluginSource {
     /// 已安装的插件内容对应的提交号：克隆时的 `HEAD`。之后的检查发现插件目录在远端更新的提交
     /// 中没有变化时，改为该提交。
     pub commit: String,
-    /// 插件在仓库中的第一层子目录名，插件位于仓库根目录时为 `None`。
+    /// 从市场安装时只允许更新到索引指定的提交。
+    pub registry: Option<Box<RegistrySource>>,
+    /// 插件在仓库中的相对目录，插件位于仓库根目录时为 `None`。
     pub path: Option<String>,
 }
 
 impl PluginSource {
+    /// 两条安装记录是否共享权限和机密设置。
+    pub fn same_origin(&self, other: &Self) -> bool {
+        match (&self.registry, &other.registry) {
+            (Some(a), Some(b)) if a.identity.is_some() && b.identity.is_some() => {
+                a.identity == b.identity
+            }
+            (None, None) | (Some(_), Some(_)) => self.same_repository(&other.url),
+            _ => false,
+        }
+    }
+
+    /// 来自市场时，返回最近一次成功核验的状态。
+    pub fn registry_status(&self) -> Option<&RegistryStatus> {
+        self.registry.as_ref().map(|record| &record.status)
+    }
+
     /// 返回用于比较仓库是否相同的地址：去掉末尾的 `/` 与 `.git`，主机名转为小写。GitHub 的所有者
     /// 和仓库名不区分大小写，主机为 `github.com` 时路径同样转为小写。
     pub fn repository(&self) -> String {
@@ -122,9 +163,10 @@ impl PluginSource {
     }
 }
 
-/// 判断 `path` 能否作为插件在仓库中的子目录名：合规的单段路径，且不以点号开头。
+/// 判断 `path` 能否作为插件在仓库中的子目录名：单段目录名或 plugins 下的一级目录。
 fn valid_source_path(path: &str) -> bool {
-    !path.starts_with('.') && !path.contains('/') && crate::plugin::relative_path(path).is_some()
+    let name = path.strip_prefix("plugins/").unwrap_or(path);
+    !name.starts_with('.') && !name.contains('/') && crate::plugin::relative_path(path).is_some()
 }
 
 fn valid_commit(commit: &str) -> bool {
@@ -260,6 +302,32 @@ pub(super) fn read_plugin_sources(root: &BTreeMap<String, Json>) -> BTreeMap<Str
             Some((
                 id.clone(),
                 PluginSource {
+                    registry: (item.get("registry").and_then(Json::as_bool) == Some(true)).then(
+                        || {
+                            let number = |name| {
+                                item.get(name)?
+                                    .as_str()?
+                                    .parse::<u64>()
+                                    .ok()
+                                    .filter(|n| *n > 0)
+                            };
+                            let status = match item.get("status").and_then(Json::as_str) {
+                                Some("blocked") => RegistryStatus::Blocked,
+                                Some("unlisted") => RegistryStatus::Unlisted,
+                                Some("deprecated") => RegistryStatus::Deprecated(
+                                    item.get("replacement")
+                                        .and_then(Json::as_str)
+                                        .filter(|s| crate::plugin::valid_id(s))
+                                        .map(str::to_owned),
+                                ),
+                                _ => RegistryStatus::Active,
+                            };
+                            Box::new(RegistrySource {
+                                identity: number("ownerId").zip(number("repositoryId")),
+                                status,
+                            })
+                        },
+                    ),
                     url: url.to_owned(),
                     commit: commit.to_owned(),
                     path,
@@ -324,6 +392,24 @@ pub(super) fn plugin_sources_json(
             ("url", Json::String(source.url.clone())),
             ("commit", Json::String(source.commit.clone())),
         ];
+        if let Some(registry) = &source.registry {
+            item.push(("registry", Json::Bool(true)));
+            if let Some((owner, repo)) = registry.identity {
+                item.push(("ownerId", Json::String(owner.to_string())));
+                item.push(("repositoryId", Json::String(repo.to_string())));
+            }
+            match &registry.status {
+                RegistryStatus::Active => {}
+                RegistryStatus::Deprecated(replacement) => {
+                    item.push(("status", Json::String("deprecated".into())));
+                    if let Some(id) = replacement {
+                        item.push(("replacement", Json::String(id.clone())));
+                    }
+                }
+                RegistryStatus::Unlisted => item.push(("status", Json::String("unlisted".into()))),
+                RegistryStatus::Blocked => item.push(("status", Json::String("blocked".into()))),
+            }
+        }
         if let Some(path) = &source.path {
             item.push(("path", Json::String(path.clone())));
         }
@@ -458,20 +544,25 @@ impl State {
 
     /// 记录插件的 Git 安装来源、提交号与插件在仓库中的子目录名，原有的树对象号一并删除。
     pub fn set_plugin_source(&mut self, id: &str, url: &str, commit: &str, path: Option<&str>) {
-        if !crate::plugin::valid_id(id) || url.is_empty() || !valid_commit(commit) {
-            return;
-        }
-        self.plugin_trees.remove(id);
-        self.plugin_sources.insert(
-            id.to_owned(),
+        self.record_plugin_source(
+            id,
             PluginSource {
                 url: url.to_owned(),
                 commit: commit.to_owned(),
-                path: path
-                    .filter(|path| valid_source_path(path))
-                    .map(str::to_owned),
+                path: path.map(str::to_owned),
+                registry: None,
             },
         );
+    }
+
+    /// 保存已安装的来源，保留市场固定版本与手动 Git 安装的区别。
+    pub fn record_plugin_source(&mut self, id: &str, mut source: PluginSource) {
+        if !crate::plugin::valid_id(id) || source.url.is_empty() || !valid_commit(&source.commit) {
+            return;
+        }
+        source.path = source.path.filter(|path| valid_source_path(path));
+        self.plugin_trees.remove(id);
+        self.plugin_sources.insert(id.to_owned(), source);
     }
 
     /// 删除插件的 Git 安装来源记录。
@@ -499,6 +590,7 @@ impl State {
     /// 插件目录在远端的新提交 `to` 中没有变化：已记录的提交号仍为 `from` 时改为 `to`。
     pub fn advance_plugin_source(&mut self, id: &str, from: &str, to: &str) {
         if let Some(source) = self.plugin_sources.get_mut(id)
+            && source.registry.is_none()
             && source.commit == from
             && valid_commit(to)
         {

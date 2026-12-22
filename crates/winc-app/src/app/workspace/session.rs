@@ -709,6 +709,8 @@ impl App {
             // 选择的 Python 解释器在选择时已写入（`App::choose_python`），同样沿用。
             let previous = state.session_for(&folder);
             let python = previous.and_then(|s| s.python.clone());
+            // 断点暂未在界面中编辑，沿用状态文件中的记录。
+            let breakpoints = previous.map(|s| s.breakpoints.clone()).unwrap_or_default();
             // 组名在起名时已写入（`State::set_recent_alias`），同样沿用；只剩一个目录或有项目
             // 文件时不再是组名。
             let grouped = project.is_none() && !folders.is_empty();
@@ -718,6 +720,7 @@ impl App {
                 tabs,
                 active,
                 bookmarks,
+                breakpoints,
                 outline,
                 folds,
                 terminal,
