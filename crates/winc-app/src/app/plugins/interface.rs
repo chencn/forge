@@ -75,7 +75,7 @@ impl Target {
                 .contains_key(id)
                 .then(|| Self::Snippet(id.clone())),
             KeybindingTarget::Dialog(id) => all.dialog_ids.get(id).copied().map(Self::Dialog),
-            KeybindingTarget::InlineSnippet(_) => None,
+            KeybindingTarget::InlineSnippet(_) | KeybindingTarget::Steps(_) => None,
         }
     }
 }
@@ -448,7 +448,7 @@ fn union(a: Platforms, b: Platforms) -> Platforms {
 fn uses_selection(command: &PluginCommand) -> bool {
     command.needs_selection
         || command.command.stdin == winc_config::plugin::CommandStdin::Selection
-        || command.command.output == winc_config::plugin::CommandOutput::ReplaceSelection
+        || command.command.output.replaces_selection()
 }
 
 impl App {

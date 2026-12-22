@@ -138,7 +138,7 @@ pub(super) const EDITOR: &[Field] = &[
                 Json::String(view) if view == "startPage" => Some(StartupView::StartPage),
                 Json::String(view) if view == "newFile" => Some(StartupView::NewFile),
                 Json::String(view) if view == "terminal" => Some(StartupView::Terminal),
-                // 布尔开关值：true 对应新建文件，false 对应开始页。
+                // 旧键 `newFileOnStartup` 的开关值。
                 Json::Bool(true) => Some(StartupView::NewFile),
                 Json::Bool(false) => Some(StartupView::StartPage),
                 _ => {

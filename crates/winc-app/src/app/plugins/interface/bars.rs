@@ -312,6 +312,8 @@ impl App {
                 .plugins
                 .as_ref()
                 .map_or(&[], |plugins| plugins.interface.toolbar_rects.as_slice()),
+            // 侧栏插件按钮的绘制与命中尚未接线。
+            ButtonLocation::Sidebar => &[],
         }
     }
 

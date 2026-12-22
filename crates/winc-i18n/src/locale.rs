@@ -98,6 +98,24 @@ impl Locale {
         Some(format!("{}_{}", langid.language, langid.region?))
     }
 
+    /// 规范化 BCP 47 语言标签 `tag`（如 `pt_br` → `pt-BR`）；标签不合法时返回 `None`。
+    pub fn normalize_tag(tag: &str) -> Option<String> {
+        let tag = tag.trim();
+        if tag.is_empty() {
+            return None;
+        }
+        let cleaned = tag.split('@').next().unwrap_or(tag).replace('_', "-");
+        let langid: LanguageIdentifier = cleaned.parse().ok()?;
+        Some(langid.to_string())
+    }
+
+    /// 返回系统首选语言列表（已规范化的 BCP 47 标签），用于自动匹配插件提供的语言包。
+    pub fn system_tags() -> Vec<String> {
+        sys_locale::get_locales()
+            .filter_map(|tag| Self::normalize_tag(&tag))
+            .collect()
+    }
+
     /// 按系统的首选语言顺序，返回第一种受支持的语言；都不受支持时返回 [`Locale::FALLBACK`]。
     pub fn system() -> Locale {
         sys_locale::get_locales()

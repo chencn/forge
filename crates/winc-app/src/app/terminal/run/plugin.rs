@@ -559,7 +559,7 @@ impl<'a> PluginCommandContext<'a> {
                 command.command.stdin != CommandStdin::Document || document()
             }),
             (Need::Selection, &|| {
-                command.command.output != CommandOutput::ReplaceSelection || selected()
+                !command.command.output.replaces_selection() || selected()
             }),
             (Need::Document, &|| match command.command.output {
                 CommandOutput::Insert | CommandOutput::ReplaceDocument => document(),

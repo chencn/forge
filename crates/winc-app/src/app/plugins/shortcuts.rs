@@ -183,6 +183,8 @@ impl Shortcuts {
                             t!("completion-kind-snippet"),
                         )
                     }
+                    // 多步骤快捷键的执行尚未接线，先跳过该条目。
+                    KeybindingTarget::Steps(_) => continue,
                     KeybindingTarget::Dialog(id) => {
                         let target = active.dialog_ids.get(id).copied().map(PluginKey::Dialog);
                         (target, id.as_str())

@@ -4,8 +4,11 @@ use std::ops::RangeInclusive;
 
 use crate::{Config, Json};
 
+use regex::Regex;
+
+use crate::plugin::constraints::regex_error;
 use crate::plugin::issue::{Expected, Issue, Reason, unknown_keys};
-use crate::plugin::keys::EDITOR_FIELDS;
+use crate::plugin::keys::{EDITOR_FIELDS, FOLDING_FIELDS};
 
 /// `tabWidth` 的取值范围。
 const TAB_WIDTH_RANGE: RangeInclusive<usize> = 1..=16;
@@ -13,6 +16,8 @@ const TAB_WIDTH_RANGE: RangeInclusive<usize> = 1..=16;
 const RULER_RANGE: RangeInclusive<usize> = 1..=400;
 /// `rulers` 最多的项数。
 const MAX_RULERS: usize = 4;
+/// `folding.imports` 表达式的最大字节数。
+const MAX_IMPORT_PATTERN: usize = 1024;
 
 /// 插件为一种语言给出的编辑器默认值，未给出的项为 `None`。
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -27,6 +32,8 @@ pub struct EditorDefaults {
     pub rulers: Option<Vec<usize>>,
     /// 保存时是否先格式化（`formatOnSave`）。
     pub format_on_save: Option<bool>,
+    /// 识别导入声明的正则表达式，匹配整行（`folding.imports`）。
+    pub fold_imports: Option<String>,
 }
 
 impl EditorDefaults {
@@ -72,25 +79,36 @@ impl EditorDefaults {
         Ok(out)
     }
 
+    /// 解析 `folding` 对象，把 `imports` 记入 `fold_imports`。
+    ///
+    /// 取值无效时只忽略 `folding`，原因记入 `notes`，位置相对于该对象。
+    pub(in crate::plugin) fn parse_folding(&mut self, value: &Json, notes: &mut Vec<Issue>) {
+        match folding_imports(value, notes) {
+            Ok(imports) => self.fold_imports = imports,
+            Err(issue) => notes.push(issue),
+        }
+    }
+
     /// 是否没有给出任何一项。
     pub fn is_empty(&self) -> bool {
         *self == Self::default()
     }
 
-    /// 返回给出了值的各项在清单中的键名，按固定顺序排列。
+    /// 返回给出了值的各项在清单中的键名（含所在的对象），按固定顺序排列。
     pub fn keys(&self) -> impl Iterator<Item = &'static str> {
         [
-            ("tabWidth", self.tab_width.is_some()),
-            ("insertSpaces", self.insert_spaces.is_some()),
-            ("wordWrap", self.word_wrap.is_some()),
-            ("rulers", self.rulers.is_some()),
-            ("formatOnSave", self.format_on_save.is_some()),
+            ("editor.tabWidth", self.tab_width.is_some()),
+            ("editor.insertSpaces", self.insert_spaces.is_some()),
+            ("editor.wordWrap", self.word_wrap.is_some()),
+            ("editor.rulers", self.rulers.is_some()),
+            ("editor.formatOnSave", self.format_on_save.is_some()),
+            ("folding.imports", self.fold_imports.is_some()),
         ]
         .into_iter()
         .filter_map(|(key, given)| given.then_some(key))
     }
 
-    /// 用 `other` 中给出的项补上本对象未给出的项，返回 `other` 中因本对象已给出而未采用的键名。
+    /// 用 `other` 中给出的项补上本对象未给出的项，返回 `other` 中因本对象已给出而未采用的键名（含所在的对象）。
     pub fn merge(&mut self, other: &Self) -> Vec<&'static str> {
         let mut taken = Vec::new();
         macro_rules! fill {
@@ -104,11 +122,12 @@ impl EditorDefaults {
                 }
             };
         }
-        fill!(tab_width, "tabWidth");
-        fill!(insert_spaces, "insertSpaces");
-        fill!(word_wrap, "wordWrap");
-        fill!(rulers, "rulers");
-        fill!(format_on_save, "formatOnSave");
+        fill!(tab_width, "editor.tabWidth");
+        fill!(insert_spaces, "editor.insertSpaces");
+        fill!(word_wrap, "editor.wordWrap");
+        fill!(rulers, "editor.rulers");
+        fill!(format_on_save, "editor.formatOnSave");
+        fill!(fold_imports, "folding.imports");
         taken
     }
 
@@ -128,8 +147,29 @@ impl EditorDefaults {
             format_on_save: self
                 .format_on_save
                 .filter(|_| config.format_on_save.is_none()),
+            fold_imports: self.fold_imports.clone(),
         }
     }
+}
+
+/// 读取 `folding` 对象中的 `imports`：长度受限且能编译的正则表达式。
+fn folding_imports(value: &Json, notes: &mut Vec<Issue>) -> Result<Option<String>, Issue> {
+    let fields = value
+        .as_object()
+        .ok_or_else(|| Issue::from(Reason::Type(Expected::Object)))?;
+    notes.extend(unknown_keys(value, FOLDING_FIELDS));
+    let at = |reason: Reason| Issue::from(reason).at("imports");
+    let Some(pattern) = fields.get("imports") else {
+        return Ok(None);
+    };
+    let pattern = pattern
+        .as_str()
+        .ok_or_else(|| at(Reason::Type(Expected::String)))?;
+    if pattern.len() > MAX_IMPORT_PATTERN {
+        return Err(at(Reason::TooLong(MAX_IMPORT_PATTERN)));
+    }
+    Regex::new(pattern).map_err(|error| at(Reason::BadRegex(regex_error(&error))))?;
+    Ok(Some(pattern.to_owned()))
 }
 
 /// 读取 `range` 范围内的整数，问题的位置为 `key`。带小数部分的数不算整数。

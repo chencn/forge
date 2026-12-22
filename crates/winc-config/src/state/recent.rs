@@ -5,7 +5,7 @@ use super::{BTreeMap, Json, MAX_RECENT_FILES, Path, PathBuf, State};
 /// 最近列表的附加状态。
 #[derive(Debug, Clone, PartialEq, Default)]
 pub(super) struct RecentDetails {
-    /// 最近目录的打开时间（Unix 时间，微秒）；记录中没有时间时按 0 处理。
+    /// 最近目录的打开时间（Unix 时间，微秒）；旧版本写入的记录没有。
     folder_times: BTreeMap<PathBuf, u64>,
     /// 最近文件的打开时间，同上。
     file_times: BTreeMap<PathBuf, u64>,
@@ -114,7 +114,7 @@ impl State {
         session.name.as_deref().filter(|_| group)
     }
 
-    /// 把目录 `folder` 的别名设为 `name`，空白时清除；目录组的名字同时保存在该目录的现场中。
+    /// 把目录 `folder` 的别名设为 `name`，空白时清除；目录组的名字记在现场中，旧版本也能读到。
     ///
     /// 只给最近列表中或有现场的目录起名，打开过的目录都有现场。
     pub fn set_recent_alias(&mut self, folder: &Path, name: &str) {

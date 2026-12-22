@@ -76,6 +76,8 @@ pub enum CommandOutput {
     Popup,
     /// 替换主选区。
     ReplaceSelection,
+    /// 替换主选区，沿用原方向选中替换后的文字。
+    ReplaceSelectionAndKeep,
     /// 在主光标处插入。
     Insert,
     /// 替换整个文档。
@@ -373,6 +375,7 @@ impl Command {
             CommandOutput::Notify | CommandOutput::NotifyPlain => "notify",
             CommandOutput::Popup => "popup",
             CommandOutput::ReplaceSelection => "replaceSelection",
+            CommandOutput::ReplaceSelectionAndKeep => "replaceSelectionAndKeep",
             CommandOutput::Insert => "insert",
             CommandOutput::ReplaceDocument => "replaceDocument",
             CommandOutput::NewDocument { .. } => "newDocument",
@@ -430,6 +433,11 @@ pub(super) fn environment(item: &Json) -> Result<Vec<(String, String)>, Issue> {
 }
 
 impl CommandOutput {
+    /// 是否需要非空主选区作为替换目标。
+    pub fn replaces_selection(&self) -> bool {
+        matches!(self, Self::ReplaceSelection | Self::ReplaceSelectionAndKeep)
+    }
+
     /// 读取 `output`，问题的位置相对于该字段。
     fn parse(value: &Json, notes: &mut Vec<Issue>) -> Result<Self, Issue> {
         let target = match value {
@@ -463,6 +471,7 @@ impl CommandOutput {
             },
             "popup" => Self::Popup,
             "replaceSelection" => Self::ReplaceSelection,
+            "replaceSelectionAndKeep" => Self::ReplaceSelectionAndKeep,
             "insert" => Self::Insert,
             "replaceDocument" => Self::ReplaceDocument,
             "newDocument" => Self::NewDocument {

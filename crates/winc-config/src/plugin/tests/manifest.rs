@@ -32,7 +32,7 @@ fn bare_targets_name_commands_of_the_same_plugin() {
     let builtin = |id: &str| ["copy", "paste"].contains(&id);
     // 与内置命令同名的本插件命令遮住内置命令，不带点号的这类目标报告为警告。`install` 须是
     // 本插件的命令，对话框的标识不算。
-    let problems: Vec<_> = check_with(&text, "0.2.500", &builtin)
+    let problems: Vec<_> = check_with(&text, "0.2.500", &builtin, &builtin)
         .iter()
         .map(|problem| (problem.start.line + 1, problem.error))
         .collect();
@@ -59,7 +59,7 @@ fn a_language_extends_a_built_in_language() {
     let parse = |entry: &str| {
         let text = manifest(&format!(r#"{{"languages":[{entry}]}}"#));
         let plugin = Plugin::parse(&text, "0.2.500").unwrap();
-        let problems = check_with(&text, "0.2.500", &|_| false);
+        let problems = check_with(&text, "0.2.500", &|_| false, &|_| false);
         (plugin, problems)
     };
     let (plugin, problems) = parse(

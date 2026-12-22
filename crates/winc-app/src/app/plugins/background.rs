@@ -47,8 +47,15 @@ pub(in crate::app) struct Edit {
     id: DocumentId,
     revision: u64,
     range: Range<usize>,
-    caret: Option<(usize, usize)>,
+    caret: EditCaret,
     trim_break: bool,
+}
+
+/// 命令启动时记录替换后的选区方向，或整篇替换时要恢复的行列。
+enum EditCaret {
+    End,
+    Select { backward: bool },
+    Restore { line: usize, column: usize },
 }
 
 pub(in crate::app) struct BackgroundCommand {
@@ -167,23 +174,34 @@ impl Destination {
                 return Err(reason);
             }
             let (range, caret, trim_break) = match output {
-                CommandOutput::ReplaceSelection => {
+                CommandOutput::ReplaceSelection | CommandOutput::ReplaceSelectionAndKeep => {
                     let range = doc.selection.range();
                     if range.is_empty() {
                         return Err(t!("settings-plugin-command-selection-required"));
                     }
                     let last = doc.text().substring(range.end - 1, range.end);
-                    (range, None, trailing_break(&last).is_none())
+                    let caret = if matches!(output, CommandOutput::ReplaceSelectionAndKeep) {
+                        EditCaret::Select {
+                            backward: doc.selection.head == range.start,
+                        }
+                    } else {
+                        EditCaret::End
+                    };
+                    (range, caret, trailing_break(&last).is_none())
                 }
                 CommandOutput::Insert => {
                     let at = doc.selection.head;
-                    (at..at, None, true)
+                    (at..at, EditCaret::End, true)
                 }
                 _ => {
                     let head = doc.selection.head;
                     let line = doc.text().line_of(head);
                     let column = head - doc.text().line_start(line);
-                    (0..doc.text().end_pos(), Some((line, column)), false)
+                    (
+                        0..doc.text().end_pos(),
+                        EditCaret::Restore { line, column },
+                        false,
+                    )
                 }
             };
             Ok(Self::Edit(Edit {
@@ -219,6 +237,7 @@ impl Destination {
                 }
             }
             CommandOutput::ReplaceSelection
+            | CommandOutput::ReplaceSelectionAndKeep
             | CommandOutput::Insert
             | CommandOutput::ReplaceDocument => {
                 return edit(doc);
@@ -353,13 +372,17 @@ fn replace_text(
     doc: &mut winc_editor::Document,
     range: Range<usize>,
     text: String,
-    caret: Option<(usize, usize)>,
+    caret: EditCaret,
 ) -> bool {
-    let after = if let Some((line, column)) = caret {
-        let next = ropey::Rope::from_str(&text);
-        Selection::point(next.line_col_to_pos(line.min(next.line_count() - 1), column))
-    } else {
-        Selection::point(range.start + text.chars().count())
+    let end = || range.start + text.chars().count();
+    let after = match caret {
+        EditCaret::End => Selection::point(end()),
+        EditCaret::Select { backward: false } => Selection::new(range.start, end()),
+        EditCaret::Select { backward: true } => Selection::new(end(), range.start),
+        EditCaret::Restore { line, column } => {
+            let next = ropey::Rope::from_str(&text);
+            Selection::point(next.line_col_to_pos(line.min(next.line_count() - 1), column))
+        }
     };
     doc.replace_text_range(range, text, after)
 }

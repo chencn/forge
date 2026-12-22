@@ -73,7 +73,7 @@ impl Document {
             .cloned()
             .unwrap_or_default();
         let changed = found != self.defaults.current;
-        let imports = builtin_imports(id); // 插件 folding 配置未移植，先用内置规则
+        let imports = (found.fold_imports.as_deref()).or_else(|| builtin_imports(id));
         if imports != self.import_rule.as_ref().map(ImportRule::pattern) {
             self.import_rule = imports.and_then(ImportRule::new);
             self.fold_cache = None;

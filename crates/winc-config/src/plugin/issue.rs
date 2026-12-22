@@ -280,6 +280,7 @@ fn entry_name(field: &str, item: &Json) -> Option<String> {
         "commands" | "dialogs" => "id",
         "languages" if object.contains_key("id") => "id",
         "languages" | "languageServers" | "formatters" | "fixers" => "language",
+        "debuggers" => "type",
         "settings" | "inputs" | "keybindings" => "key",
         "snippets" => "path",
         "requires" => "program",
@@ -442,6 +443,8 @@ pub(crate) enum Reason {
     Uncovered(String),
     /// 命令行不是单个程序调用，只有 `process` 权限能覆盖。
     UncoveredLine,
+    /// 调试适配器只能由 `process` 权限覆盖。
+    UncoveredDebugger,
     /// 交给 shell 的命令启动的程序只有限定参数的权限，它只覆盖 `"shell": false` 的命令。
     InvocationOnlyDirect(String),
     /// 直接启动的程序只有限定参数的权限，参数开头与它要求的不同，另附要求的参数。
@@ -512,6 +515,8 @@ pub(crate) enum Reason {
     NotBuiltInLanguage(String),
     /// 执行目标的写法无效。
     BadTarget(String),
+    /// 快捷键的步骤只能使用编辑器命令或片段。
+    StepTarget(String),
     /// 目标既不是内置命令，也不是本插件的命令。
     UnknownCommand(String),
     /// `install` 不是本插件的命令。
@@ -971,6 +976,7 @@ impl Reason {
                 }
             }
             Self::UncoveredLine => t!("config-plugin-uncovered-line", key = key),
+            Self::UncoveredDebugger => t!("config-plugin-uncovered-debugger", key = key),
             Self::InvocationOnlyDirect(program) => t!(
                 "config-plugin-invocation-shell",
                 key = key,
@@ -1132,6 +1138,13 @@ impl Reason {
             }
             Self::BadTarget(value) => {
                 t!("config-plugin-bad-target", key = key, value = quoted(value))
+            }
+            Self::StepTarget(value) => {
+                t!(
+                    "config-plugin-step-target",
+                    key = key,
+                    value = quoted(value)
+                )
             }
             Self::UnknownCommand(value) => {
                 t!(

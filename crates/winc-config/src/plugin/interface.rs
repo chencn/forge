@@ -67,11 +67,13 @@ pub enum ButtonLocation {
     StatusBar,
     /// 标签栏下方的插件工具栏。
     Toolbar,
+    /// 侧栏文件视图的标题行，位于文件树工具按钮左侧。
+    Sidebar,
 }
 
 impl ButtonLocation {
     /// 插件按钮栏的数量。
-    pub const COUNT: usize = Self::Toolbar as usize + 1;
+    pub const COUNT: usize = Self::Sidebar as usize + 1;
 }
 
 /// 插件菜单项及其显示条件。
@@ -201,6 +203,7 @@ impl Button {
         let location = match required_choice(item, "where", BUTTON_LOCATIONS)? {
             "tabBar" => ButtonLocation::TabBar,
             "statusBar" => ButtonLocation::StatusBar,
+            "sidebar" => ButtonLocation::Sidebar,
             _ => ButtonLocation::Toolbar,
         };
         let icon = match item.get("icon") {

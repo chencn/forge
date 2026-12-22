@@ -9,7 +9,7 @@ use completion::Hint;
 mod display;
 mod edit;
 mod fields;
-pub use edit::{move_server_options, server_settings_span};
+pub use edit::{Backup, Saved, move_server_options, server_settings_span};
 mod plugins;
 mod proxy;
 mod remote_host;
@@ -161,7 +161,7 @@ pub struct Config {
     /// 已经打开了目录的窗口里再打开另一个目录时，`true` 在新窗口打开，`false` 在此窗口打开
     /// （替换当前目录）；没写时每次询问。
     ///
-    /// 提示框上勾选「不再询问」后写入当时的选择。
+    /// 提示框上勾选「不再询问」后写入当时的选择，可在设置中修改或恢复为每次询问。
     pub open_folder_in_new_window: Option<bool>,
     /// 从窗口外（系统、命令行、「打开」面板）打开不在任何窗口目录中的文件时，是否不加入当前
     /// 窗口，改在没有打开目录的窗口或新窗口中打开，默认为否。在某个窗口目录中的文件总是在该窗口
@@ -239,7 +239,7 @@ pub struct Config {
     pub full_tab_names: Option<bool>,
     /// 双击编辑器的标签时关闭该标签，不再用于保留预览标签，默认为否。
     pub close_tab_on_double_click: Option<bool>,
-    /// 单击当前标签时开始重命名其文件，默认为是。
+    /// 单击当前标签时开始重命名其文件，默认为是，关闭后仍可在标签菜单中选择「重命名…」。
     pub rename_on_tab_click: Option<bool>,
     /// 双击标签栏的空白处时新建未命名文件，默认为否；为否时与标题栏的其余空白处一样，按系统
     /// 设置缩放或最小化窗口。
@@ -314,7 +314,7 @@ pub struct Config {
     pub update_auto_check: Option<bool>,
     /// 在文件树里拖动文件或目录时是否先确认，默认为是。
     ///
-    /// 提示框上勾选「不再询问」后写成 `false`。
+    /// 提示框上勾选「不再询问」后写成 `false`，可在设置中重新打开。
     pub confirm_drag_and_drop: Option<bool>,
     /// 文件树、Git 改动列表和历史提交的文件列表是否把连续的单子目录合并显示为一行；未设置时
     /// 合并。
@@ -481,7 +481,7 @@ pub struct Config {
     pub system_proxy: Option<bool>,
     /// 联网命令使用的自定义代理地址。无效地址只保留供修改，不用于联网。
     pub network_proxy: Option<String>,
-    /// 用户自己的 `git` 命令是否使用代理设置，默认为是。
+    /// 用户自己的 `git` 命令是否使用代理设置，默认为是，关闭时这些命令不设代理。
     pub network_proxy_git: Option<bool>,
     /// 提交信息的 AI 请求是否使用代理设置，默认为是。
     pub network_proxy_ai: Option<bool>,
@@ -983,12 +983,7 @@ pub enum AppIcon {
 
 impl AppIcon {
     /// 全部取值，按设置页中的顺序排列。
-    pub const ALL: [Self; 4] = [
-        Self::Blue,
-        Self::Black,
-        Self::WhiteBlack,
-        Self::WhiteBlue,
-    ];
+    pub const ALL: [Self; 4] = [Self::Blue, Self::Black, Self::WhiteBlack, Self::WhiteBlue];
 
     /// 配置中的写法。
     pub fn key(self) -> &'static str {
@@ -1479,26 +1474,6 @@ impl Config {
         }
         Ok(Saved { config, backup })
     }
-}
-
-/// [`Config::save_to`] 的结果。
-#[derive(Debug, PartialEq)]
-pub struct Saved {
-    /// 写入后文件中的配置：修改过的项是新值，其余项取自文件，可能刚在其他位置被手动修改过。
-    ///
-    /// 调用方改用写入后的配置，并以它作为下次写回时的 `base`。
-    pub config: Config,
-    /// 写入前另存的原文件：位置和原因；没有另存时为 `None`。
-    pub backup: Option<Backup>,
-}
-
-/// 写回之前另存的原文件（同目录下的 `config.json.bak`）。
-#[derive(Debug, PartialEq)]
-pub struct Backup {
-    /// 另存的位置。
-    pub path: PathBuf,
-    /// 原文件可以解析且含有注释时为真，普通保存会丢失注释。原文件无法解析时为假。
-    pub comments: bool,
 }
 
 /// 返回用户级配置文件的路径；无法确定用户目录时返回 `None`。

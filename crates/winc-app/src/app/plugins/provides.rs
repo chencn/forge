@@ -63,7 +63,9 @@ fn replaced_binding(binding: &plugin::Keybinding, user: &[Keys]) -> Option<(Stri
     let (own, snippet) = match &binding.target {
         KeybindingTarget::Command(id) => (Action::from_id(id), false),
         KeybindingTarget::Dialog(_) => (None, false),
-        KeybindingTarget::NamedSnippet(_) | KeybindingTarget::InlineSnippet(_) => (None, true),
+        KeybindingTarget::NamedSnippet(_)
+        | KeybindingTarget::InlineSnippet(_)
+        | KeybindingTarget::Steps(_) => (None, true),
     };
     let table = keymap::current();
     let taken = table.iter().find(|taken| {
@@ -158,7 +160,7 @@ impl Names<'_> {
                     Some(dialog.title.clone())
                 })
             }
-            KeybindingTarget::InlineSnippet(_) => None,
+            KeybindingTarget::InlineSnippet(_) | KeybindingTarget::Steps(_) => None,
         }
     }
 

@@ -1,4 +1,5 @@
-//! 按语言给出命令的设置：格式化与修复命令（每种语言一条），语言服务器命令（每种语言一条或多条）。
+//! 按语言给出命令的设置：格式化与修复命令（每种语言一条），语言服务器命令（每种语言一条或多条），
+//! 以及调试适配器命令（每个适配器一条）。
 
 use super::*;
 
@@ -23,7 +24,6 @@ pub(super) const DEBUG: &[Field] = &[
         write: |config| commands_json(&config.debug_adapters),
     },
 ];
-
 
 /// 把「语言 → 命令」的对象（`format.commands`、`format.fixCommands`）读入 `out`，无法理解的地方
 /// 记入 `problems`，文案中用 `name` 指代这一项。

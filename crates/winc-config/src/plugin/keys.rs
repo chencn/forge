@@ -5,6 +5,9 @@
 /// 清单顶层的键。`$schema` 只供编辑器查找结构说明，解析时不读取。
 pub const ROOT_FIELDS: &[&str] = &[
     "$schema",
+    "manifestVersion",
+    "type",
+    "license",
     "id",
     "name",
     "version",
@@ -29,11 +32,13 @@ pub const PERMISSION_KINDS: &[&str] = &["process"];
 /// `contributes` 的键，出现其他键时报告问题。
 pub const CONTRIBUTION_FIELDS: &[&str] = &[
     "themes",
+    "localizations",
     "languages",
     "grammarFragments",
     "settings",
     "inputs",
     "languageServers",
+    "debuggers",
     "formatters",
     "fixers",
     "snippets",
@@ -44,8 +49,12 @@ pub const CONTRIBUTION_FIELDS: &[&str] = &[
     "dialogs",
 ];
 
+/// 界面语言包条目的键。
+pub const LOCALIZATION_FIELDS: &[&str] = &["id", "name", "path"];
+
 /// 为已有语言增加文件类型的语言条目的键。
-pub const LANGUAGE_FILE_FIELDS: &[&str] = &["language", "extensions", "fileNames", "editor"];
+pub const LANGUAGE_FILE_FIELDS: &[&str] =
+    &["language", "extensions", "fileNames", "editor", "folding"];
 
 /// 声明新语言的语言条目的键。
 pub const LANGUAGE_DEFINITION_FIELDS: &[&str] = &[
@@ -54,6 +63,7 @@ pub const LANGUAGE_DEFINITION_FIELDS: &[&str] = &[
     "extensions",
     "fileNames",
     "editor",
+    "folding",
     "grammar",
     "extends",
     "lineComments",
@@ -77,6 +87,24 @@ pub const EDITOR_FIELDS: &[&str] = &[
     "formatOnSave",
 ];
 
+/// 语言条目中 `folding` 对象的键。
+pub const FOLDING_FIELDS: &[&str] = &["imports"];
+
+/// 调试适配器条目的键。
+pub const DEBUGGER_FIELDS: &[&str] = &[
+    "type",
+    "language",
+    "command",
+    "args",
+    "env",
+    "port",
+    "arguments",
+    "program",
+    "platforms",
+    "localBin",
+    "when",
+];
+
 /// 语言服务器与修复命令条目的键。
 pub const TOOL_FIELDS: &[&str] = &["language", "command", "platforms", "localBin", "when"];
 
@@ -97,8 +125,18 @@ pub const SNIPPET_FILE_FIELDS: &[&str] = &["language", "path"];
 pub const SNIPPET_ANY_LANGUAGE: &[&str] = &["*"];
 
 /// 快捷键条目的键。
-pub const KEYBINDING_FIELDS: &[&str] =
-    &["command", "snippet", "language", "key", "platforms", "when"];
+pub const KEYBINDING_FIELDS: &[&str] = &[
+    "command",
+    "snippet",
+    "steps",
+    "language",
+    "key",
+    "platforms",
+    "when",
+];
+
+/// 快捷键中单个步骤可用的键。
+pub const STEP_FIELDS: &[&str] = &["command", "snippet"];
 
 /// 命令条目的键。
 pub const COMMAND_FIELDS: &[&str] = &[
@@ -137,6 +175,7 @@ pub const OUTPUT_FIELDS: &[&str] = &["to", "path", "language", "title"];
 pub const OUTPUT_TARGETS: &[&str] = &[
     "notify",
     "replaceSelection",
+    "replaceSelectionAndKeep",
     "insert",
     "replaceDocument",
     "newDocument",
@@ -197,7 +236,7 @@ pub const MENU_LOCATIONS: &[&str] = &["file", "folder", "tab", "editor", "select
 pub const BUTTON_FIELDS: &[&str] = &["command", "where", "title", "icon", "when"];
 
 /// 按钮 `where` 的取值。
-pub const BUTTON_LOCATIONS: &[&str] = &["tabBar", "statusBar", "toolbar"];
+pub const BUTTON_LOCATIONS: &[&str] = &["tabBar", "statusBar", "toolbar", "sidebar"];
 
 /// 设置条目的键。
 pub const SETTING_FIELDS: &[&str] = &[

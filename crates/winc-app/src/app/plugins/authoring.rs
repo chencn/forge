@@ -12,6 +12,17 @@ mod new;
 mod pack;
 mod vscode;
 
+/// 清单诊断和命令行检查使用相同的内置命令及编辑区作用范围。
+pub(in crate::app) fn check_manifest(text: &str) -> Vec<winc_config::plugin::authoring::Problem> {
+    use winc_keymap::Action;
+    winc_config::plugin::authoring::check_with(
+        text,
+        winc_version::VERSION,
+        &|id| Action::from_id(id).is_some(),
+        &|id| Action::editor_step(id).is_some(),
+    )
+}
+
 /// 没有错误时的退出码。
 const EXIT_OK: i32 = 0;
 /// 插件有错误或无法写出结果时的退出码。

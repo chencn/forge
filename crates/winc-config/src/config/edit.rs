@@ -3,6 +3,7 @@
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::io;
 use std::ops::Range;
+use std::path::PathBuf;
 
 use winc_i18n::t;
 
@@ -11,6 +12,26 @@ use crate::LspCommand;
 use crate::plugin::authoring::tree::{self, Node};
 
 type Edit = (Range<usize>, String);
+
+/// [`Config::save_to`] 的结果。
+#[derive(Debug, PartialEq)]
+pub struct Saved {
+    /// 写入后文件中的配置：修改过的项是新值，其余项取自文件，可能刚在其他位置被手动修改过。
+    ///
+    /// 调用方改用写入后的配置，并以它作为下次写回时的 `base`。
+    pub config: Config,
+    /// 写入前另存的原文件：位置和原因；没有另存时为 `None`。
+    pub backup: Option<Backup>,
+}
+
+/// 写回之前另存的原文件（同目录下的 `config.json.bak`）。
+#[derive(Debug, PartialEq)]
+pub struct Backup {
+    /// 另存的位置。
+    pub path: PathBuf,
+    /// 原文件可以解析且含有注释时为真，普通保存会丢失注释。原文件无法解析时为假。
+    pub comments: bool,
+}
 
 fn quoted(key: &str) -> String {
     Json::String(key.to_owned()).compact()

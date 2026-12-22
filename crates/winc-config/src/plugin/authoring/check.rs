@@ -14,19 +14,25 @@ pub fn check(text: &str, winc_version: &str) -> Vec<Problem> {
     check_targets(text, winc_version, None)
 }
 
-/// 检查清单文字，返回按位置排序的问题。`builtin` 判断名称是否为内置命令。
+/// 检查清单文字，返回按位置排序的问题。`builtin` 判断名称是否为内置命令，`editor_command` 判断
+/// 内置命令能否用作快捷键的步骤。
 ///
 /// 每个解析问题对应一项，位于问题所指的键或值。路径中途缺少的部分无法定位时，问题位于已找到的
 /// 最深一层的开头。菜单、按钮、快捷键与对话框按钮指向不存在的命令或对话框时另报告一项。
-pub fn check_with(text: &str, winc_version: &str, builtin: &dyn Fn(&str) -> bool) -> Vec<Problem> {
-    check_targets(text, winc_version, Some(builtin))
+pub fn check_with(
+    text: &str,
+    winc_version: &str,
+    builtin: &dyn Fn(&str) -> bool,
+    editor_command: &dyn Fn(&str) -> bool,
+) -> Vec<Problem> {
+    check_targets(text, winc_version, Some((builtin, editor_command)))
 }
 
-/// 与 [`check_with`] 相同。`builtin` 为 `None` 时不知道内置命令，不带点号的命令名都当作内置命令。
+/// 与 [`check_with`] 相同。`commands` 为 `None` 时不知道内置命令，不带点号的命令名都当作内置命令。
 fn check_targets(
     text: &str,
     winc_version: &str,
-    builtin: Option<&dyn Fn(&str) -> bool>,
+    commands: Option<(super::targets::Check<'_>, super::targets::Check<'_>)>,
 ) -> Vec<Problem> {
     let lines = Lines::new(text);
     let found = match Plugin::parse_located(text, winc_version) {
@@ -34,7 +40,7 @@ fn check_targets(
             let invalid = report.invalid_names();
             let mut found = report.found;
             if let Ok((root, _)) = crate::Json::parse_jsonc_detailed(text) {
-                found.extend(super::targets::unknown(&root, &plugin, &invalid, builtin));
+                found.extend(super::targets::unknown(&root, &plugin, &invalid, commands));
             }
             found
         }
@@ -91,6 +97,7 @@ pub fn missing_files(text: &str, missing: &dyn Fn(&str) -> bool) -> Vec<(String,
     let contributes = tree.get("contributes");
     for (field, key) in [
         ("themes", None),
+        ("localizations", Some("path")),
         ("grammarFragments", None),
         ("languages", Some("grammar")),
         ("snippets", Some("path")),

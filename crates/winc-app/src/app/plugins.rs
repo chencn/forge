@@ -50,6 +50,7 @@ mod syntax;
 mod updates;
 mod user_snippets;
 
+pub(in crate::app) use authoring::check_manifest;
 pub(crate) use authoring::run_command;
 pub(in crate::app) use candidates::CandidateMatches;
 pub use community::CommunityOutcome;
