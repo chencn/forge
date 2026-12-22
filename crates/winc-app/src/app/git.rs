@@ -1024,6 +1024,7 @@ impl App {
             git,
             repository,
             git_config,
+            git_index_only: _,
         } = *changes;
         // 没有当前仓库时，只有 `.git` 本身出现或重新扫描才可能多出仓库；其余的 `git` 变化来自
         // 查找范围之外的仓库（依赖目录中的仓库等），不重新查找。更深的仓库由后台查找加入。

@@ -102,6 +102,8 @@ pub(crate) struct Wrap {
     ///
     /// 文本修改、末尾追加时只重算受影响的行，并同步记录新的版本。
     pub revision: u64,
+    /// 计算时对应的断行布局计数（见 [`Document::wrap_epoch`]）。
+    pub epoch: u64,
 }
 
 impl Wrap {
@@ -586,13 +588,13 @@ impl Folds {
     /// 开启、关闭自动换行或更换宽度：按 `text` 整体重新计算。
     ///
     /// `wrap` 是（断行宽度，列宽规则），`None` 表示关闭；`limits` 是各行参与断行的字符数上限，
-    /// `revision` 是此时的文档版本号。
+    /// `(revision, epoch)` 是此时的文档版本号与断行布局计数。
     pub(crate) fn set_wrap(
         &mut self,
         text: &impl Lines,
         wrap: Option<(usize, CellRule)>,
         limits: Limits<'_>,
-        revision: u64,
+        (revision, epoch): (u64, u64),
     ) {
         self.wrap = wrap.map(|(width, rule)| {
             let rows = wrapped_lines(text, 0..usize::MAX, width, rule, limits);
@@ -604,6 +606,7 @@ impl Folds {
                 long: rows.long,
                 partial: false,
                 revision,
+                epoch,
             }
         });
         self.rebuild();

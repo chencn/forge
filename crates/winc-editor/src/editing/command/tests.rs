@@ -70,3 +70,46 @@ fn readonly_rejects_edits_but_moves() {
     assert_eq!(text(&d), "abc");
     assert_eq!(d.selection, Selection::point(1));
 }
+
+/// 完整折叠和行号栏使用同一组边界。缩进、外层括号和注释后的语句不属于导入。
+#[test]
+fn import_folds_stop_at_the_last_complete_declaration() {
+    for (file, source, start, end) in [
+        (
+            "x.cpp",
+            "namespace x {\n#include <a>\n#include <b>\n}\n",
+            1,
+            2,
+        ),
+        (
+            "x.ts",
+            "import {\na,\nb,\n} from 'a';\nimport 'b';\n  run();",
+            0,
+            4,
+        ),
+        (
+            "x.ts",
+            "import 'a';\n/* note */\nimport 'b';\n/* end */ run();\nimport 'c';",
+            0,
+            2,
+        ),
+        (
+            "x.go",
+            "import (\n  \"a\"\n  \"b\"\n)\nimport \"c\"\nimport \"d\"",
+            0,
+            5,
+        ),
+    ] {
+        let mut doc = doc(file, source, 0);
+        let ranges = doc.fold_ranges(4);
+        let [range] = ranges.as_ref() else {
+            panic!("{source}: {ranges:?}")
+        };
+        assert_eq!((range.start, range.end), (start, end), "{source}");
+        assert_eq!(
+            doc.block_starts(0..source.lines().count(), 4),
+            [start],
+            "{source}"
+        );
+    }
+}

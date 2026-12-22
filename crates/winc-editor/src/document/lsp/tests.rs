@@ -95,7 +95,7 @@ fn full_sync_and_crlf_boundary_fallback_use_current_snapshot() {
     assert!(doc.drain_lsp_changes(SERVER).is_none());
 }
 
-/// 验证重读磁盘内容后以全文替换待发送的改动，并清除先前版本的诊断。
+/// 验证重读磁盘内容后以全文替换待发送的改动，并清除旧版本的诊断。
 #[test]
 fn reload_supersedes_pending_edits_and_diagnostics() {
     let dir = crate::test_util::scratch("lsp-reload");

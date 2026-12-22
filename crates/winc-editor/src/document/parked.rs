@@ -75,6 +75,13 @@ impl Parked {
         self.views.iter().find_map(|(_, v)| v.wrap_wanted)
     }
 
+    /// 清除所有停靠窗格中尚未完成的后台断行请求。
+    pub(crate) fn clear_wrap_wanted(&mut self) {
+        for (_, view) in &mut self.views {
+            view.wrap_wanted = None;
+        }
+    }
+
     /// 把 `key` 对应的完整断行结果安装到所有匹配该设置的停靠窗格中。
     pub(crate) fn install_parked_wrap(&mut self, key: WrapKey, wrap: Wrap) -> bool {
         let mut applied = false;

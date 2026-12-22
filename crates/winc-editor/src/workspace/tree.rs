@@ -183,6 +183,8 @@ pub struct Workspace {
     filter: String,
     /// 过滤时为展示匹配项临时展开的目录，不计入 `expanded`；不过滤时为空。
     revealed: HashSet<PathBuf>,
+    /// 当前筛选词下手动指定的目录展开状态，不改动普通文件树的展开状态。
+    filter_folds: HashMap<PathBuf, bool>,
 }
 
 /// 尚未读取的目录：拍平时遇到的记入 `wanted`，交给后台读取后移入 `requested`，读好后移除。
@@ -292,6 +294,7 @@ impl Workspace {
             rows: Vec::new(),
             filter: String::new(),
             revealed: HashSet::new(),
+            filter_folds: HashMap::new(),
         };
         workspace.rebuild();
         Ok(workspace)
@@ -310,6 +313,7 @@ impl Workspace {
     pub fn set_filter(&mut self, text: &str) {
         let text = text.to_lowercase();
         if self.filter != text {
+            self.filter_folds.clear();
             if text.is_empty() {
                 self.revealed.clear();
             }
@@ -428,9 +432,8 @@ impl Workspace {
 
         let path = entry.path.clone();
 
-        // 过滤时临时展开的目录收起即可，原有的展开状态一并去掉。
-        if self.revealed.remove(&path) {
-            self.expanded.remove(&path);
+        if !self.filter.is_empty() {
+            self.filter_folds.insert(path, !entry.expanded);
         } else if !self.expanded.remove(&path) {
             self.expand_chain(path);
         }
@@ -465,9 +468,22 @@ impl Workspace {
         let Some(entry) = self.rows.get(index).filter(|e| e.kind == EntryKind::Dir) else {
             return;
         };
-        let path = entry.path.clone();
-        self.expanded.retain(|p| !p.starts_with(&path));
+        if self.filter.is_empty() {
+            self.expanded.retain(|p| !p.starts_with(&entry.path));
+        } else {
+            self.collapse_filtered(index..entry.end);
+        }
         self.rebuild();
+    }
+
+    /// 仅收起过滤结果中的目录，保留过滤前的展开状态。
+    fn collapse_filtered(&mut self, range: std::ops::Range<usize>) {
+        self.filter_folds.extend(
+            self.rows[range]
+                .iter()
+                .filter(|row| row.expanded)
+                .map(|row| (row.path.clone(), false)),
+        );
     }
 
     /// 展开目录 `path`；合并显示时，连同它下面连续的单子目录一起展开，一次就能看到最下一级的内容。
@@ -497,6 +513,8 @@ impl Workspace {
             return;
         };
         // 文件夹自己的一行收起着时先展开。
+        self.filter_folds
+            .retain(|dir, open| *open || !path.starts_with(dir));
         self.expanded.insert(folder.clone());
         let mut current = folder;
 
@@ -549,13 +567,13 @@ impl Workspace {
 
     /// 折叠全部目录；单目录工作区保留根目录展开，多目录工作区连同顶层目录一并折叠。
     pub fn collapse_all(&mut self) {
-        if self.extra.is_empty() {
+        if !self.filter.is_empty() {
+            self.collapse_filtered(0..self.rows.len());
+        } else if self.extra.is_empty() {
             let root = &self.root;
             self.expanded.retain(|p| p == root);
-            self.revealed.retain(|p| p == root);
         } else {
             self.expanded.clear();
-            self.revealed.clear();
         }
         self.rebuild();
     }
@@ -867,12 +885,19 @@ impl Workspace {
                 (children, self.compact)
             }
         };
-        let revealed = (!self.revealed.is_empty())
-            .then(|| self.expanded.union(&self.revealed).cloned().collect());
+        // 索引已确认这些目录下有匹配项，收起时可以跳过整棵子树。
+        // 仅在已展开部分找到的匹配项仍由 filtered 判断，避免遗漏未被索引的路径。
+        let expanded = |path: &Path| {
+            if self.revealed.contains(path) {
+                self.filter_folds.get(path) != Some(&false)
+            } else {
+                self.expanded.contains(path) || self.filter_folds.contains_key(path)
+            }
+        };
         flatten(
             &mut self.children,
             &mut self.missing,
-            revealed.as_ref().unwrap_or(&self.expanded),
+            &expanded,
             self.listing,
             (self.compact, top.1),
             top.0,
@@ -881,7 +906,7 @@ impl Workspace {
         );
         self.rows = match self.filter.as_str() {
             "" => rows,
-            text => filtered(rows, text),
+            text => filtered(rows, text, &self.filter_folds),
         };
         self.selected = selected.as_ref().and_then(|path| {
             self.rows.iter().rposition(|e| {
@@ -903,10 +928,13 @@ impl Workspace {
 
 /// 返回 `rows` 中名字含有 `text`（小写）的行和它们的上级目录，各行的 `parent`、`end` 改为过滤后
 /// 的下标。
-fn filtered(rows: Vec<Entry>, text: &str) -> Vec<Entry> {
+fn filtered(rows: Vec<Entry>, text: &str, folds: &HashMap<PathBuf, bool>) -> Vec<Entry> {
     let mut kept = vec![false; rows.len()];
     for (i, row) in rows.iter().enumerate() {
-        if kept[i] || !row.label().to_lowercase().contains(text) {
+        // 拍平时跳过了已知有匹配项的子树，保留收起的目录及其上级目录。
+        let folded =
+            row.kind == EntryKind::Dir && !row.expanded && folds.get(&row.path) == Some(&false);
+        if !folded && !row.label().to_lowercase().contains(text) {
             continue;
         }
         let mut at = Some(i);
@@ -917,9 +945,15 @@ fn filtered(rows: Vec<Entry>, text: &str) -> Vec<Entry> {
     }
     let mut moved = vec![0; rows.len()];
     let mut out: Vec<Entry> = Vec::new();
+    let mut hidden_until = 0;
     for (i, mut row) in rows.into_iter().enumerate() {
-        if !kept[i] {
+        if i < hidden_until || !kept[i] {
             continue;
+        }
+        // 先按匹配项保留上级目录，再跳过收起目录的子行，目录本身仍可再次展开。
+        if row.expanded && folds.get(&row.path) == Some(&false) {
+            hidden_until = row.end;
+            row.expanded = false;
         }
         moved[i] = out.len();
         // 上级目录总在前面且一并保留，已有新的下标。
@@ -994,7 +1028,7 @@ fn sole_folder(children: &[DirEntry]) -> Option<&DirEntry> {
 fn flatten(
     cache: &mut HashMap<PathBuf, Rc<[DirEntry]>>,
     missing: &mut Missing,
-    expanded: &HashSet<PathBuf>,
+    expanded: &impl Fn(&Path) -> bool,
     listing: Listing,
     (compact, merge): (bool, bool),
     children: Rc<[DirEntry]>,
@@ -1006,8 +1040,7 @@ fn flatten(
     for index in 0..children.len() {
         let (mut siblings, mut at) = (Rc::clone(&children), index);
         let mut chain = vec![];
-        while merge && siblings[at].kind == EntryKind::Dir && expanded.contains(&siblings[at].path)
-        {
+        while merge && siblings[at].kind == EntryKind::Dir && expanded(&siblings[at].path) {
             let inner = cached_children(cache, missing, &siblings[at].path, listing);
             if sole_folder(&inner).is_none() {
                 break;
@@ -1021,7 +1054,7 @@ fn flatten(
             chain.push(tail.clone());
             Rc::from(chain)
         });
-        let open = kind == EntryKind::Dir && expanded.contains(&tail);
+        let open = kind == EntryKind::Dir && expanded(&tail);
         let row = rows.len();
         rows.push(Entry {
             siblings,

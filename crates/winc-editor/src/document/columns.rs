@@ -247,7 +247,7 @@ impl Document {
         self.inlay_epoch += 1;
         self.clear_horizontal_goals();
         self.whole.forget();
-        self.refresh_advance_wrap();
+        self.refresh_wrap();
     }
 
     /// 返回行内指定列之前的定点位置。

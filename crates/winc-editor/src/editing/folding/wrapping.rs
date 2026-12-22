@@ -182,7 +182,7 @@ fn wrapped_lines_with(
     rows
 }
 
-/// 大文件后台断行的设置：结果只在文档仍按同一设置换行、版本也未变时采用。
+/// 后台断行的设置：结果只在文档仍按同一设置换行、版本与布局计数也未变时采用。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct WrapKey {
     /// 断行宽度（显示列）。
@@ -191,6 +191,8 @@ pub struct WrapKey {
     rule: CellRule,
     /// 开始计算时的文档版本号。
     revision: u64,
+    /// 开始计算时的断行布局计数（见 [`Document::wrap_epoch`]）。
+    epoch: u64,
 }
 
 /// 后台断行取消令牌：被替换或文档关闭时自动通知后台任务尽快中止。
@@ -202,14 +204,78 @@ impl Drop for WrapCancel {
     }
 }
 
-/// 全局串行锁：同一时刻最多运行一个大文件后台断行任务，避免多文件/分栏同时打满 CPU。
+/// 全局串行锁：同一时刻最多运行一个后台断行任务，避免多文件/分栏同时打满 CPU。
 static WRAP_RUN: Mutex<()> = Mutex::new(());
 
-/// 大文件的断行任务：在后台把全文逐行断开（[`WrapJob::run`]），完成后交给
+/// 后台断行的只读文本来源：大文件复用文件句柄，大行数 `Rope` 复用 O(1) 克隆的持久化树。
+enum WrapSource {
+    Large(LargeText),
+    Rope {
+        rope: ropey::Rope,
+        limit: usize,
+        whole: WholeLines,
+        inlays: Inlays,
+    },
+}
+
+impl WrapSource {
+    fn split_bounds(&self, threads: usize) -> Vec<usize> {
+        match self {
+            Self::Large(text) => split_bounds(text, threads),
+            Self::Rope { rope, .. } => split_bounds(rope, threads),
+        }
+    }
+
+    fn wrap_range(
+        &self,
+        range: std::ops::Range<usize>,
+        width: usize,
+        rule: CellRule,
+        cancel: &AtomicBool,
+    ) -> WrapRows {
+        match self {
+            Self::Large(text) => {
+                wrapped_lines_with(text, range, width, rule, WHOLE, false, Some(cancel))
+            }
+            Self::Rope {
+                rope,
+                limit,
+                whole,
+                inlays,
+            } => {
+                let limits = Limits {
+                    base: *limit,
+                    whole: Some(whole),
+                    inlays: Some(inlays),
+                };
+                wrapped_lines_with(rope, range, width, rule, limits, false, Some(cancel))
+            }
+        }
+    }
+}
+
+/// 按字符位置把 `text` 切成若干连续的行范围边界，使各份文字量相近。
+fn split_bounds(text: &impl Lines, threads: usize) -> Vec<usize> {
+    let lines = text.line_count();
+    // 份数多于线程数，线程完成一份后再取下一份：性能核与能效核速度不同，
+    // 每个线程只分配一份时总耗时取决于最慢的核心。
+    let parts = (threads * WRAP_JOB_SHARES).min(lines.div_ceil(WRAP_JOB_LINES).max(1));
+    // 按字符位置等分，使各段的文字量相近：超长行可达数 MB，按行数等分会使各段相差悬殊。
+    let total = text.end_pos();
+    let mut bounds: Vec<usize> = (0..parts)
+        .map(|k| text.line_of(total / parts * k))
+        .collect();
+    bounds[0] = 0;
+    bounds.push(lines);
+    bounds.dedup();
+    bounds
+}
+
+/// 后台断行任务：在后台把全文逐行断开（[`WrapJob::run`]），完成后交给
 /// [`Document::finish_wrap`]。
 pub struct WrapJob {
-    /// 文本的副本（[`LargeText::try_clone`]），与文档共用文件句柄；后台读取不影响界面上的编辑。
-    text: LargeText,
+    /// 只读文本快照，后台读取不影响界面上的编辑。
+    source: WrapSource,
     key: WrapKey,
     cancel: Arc<AtomicBool>,
 }
@@ -250,29 +316,18 @@ impl WrapJob {
             return cancelled();
         }
         let WrapKey { width, rule, .. } = self.key;
-        let lines = self.text.line_count();
         let cores = std::thread::available_parallelism().map_or(1, |n| n.get());
         let threads = (cores / 2).clamp(1, 4);
-        // 份数多于线程数，线程完成一份后再取下一份：性能核与能效核速度不同，
-        // 每个线程只分配一份时总耗时取决于最慢的核心。
-        let parts = (threads * WRAP_JOB_SHARES).min(lines.div_ceil(WRAP_JOB_LINES).max(1));
-        // 按字符位置等分，使各段的文字量相近：超长行可达数 MB，按行数等分会使各段相差悬殊。
-        let total = self.text.end_pos();
-        let mut bounds: Vec<usize> = (0..parts)
-            .map(|k| self.text.line_of(total / parts * k))
-            .collect();
-        bounds[0] = 0;
-        bounds.push(lines);
-        bounds.dedup();
+        let bounds = self.source.split_bounds(threads);
         let count = bounds.len() - 1;
-        let text = Arc::new(self.text);
+        let source = Arc::new(self.source);
         let cancel = Arc::clone(&self.cancel);
         let pieces = crate::background::split(count, threads, move |i| {
             if cancel.load(Ordering::Relaxed) {
                 return WrapRows::default();
             }
             let range = bounds[i]..bounds[i + 1];
-            wrapped_lines_with(&*text, range, width, rule, WHOLE, false, Some(&cancel))
+            source.wrap_range(range, width, rule, &cancel)
         });
         if self.cancel.load(Ordering::Relaxed) {
             return cancelled();
@@ -296,6 +351,10 @@ const WHOLE: Limits<'static> = Limits {
     whole: None,
     inlays: None,
 };
+
+/// `Rope` 文档启用后台断行的行数阈值（行）：达到该行数时改走并行 [`WrapJob`] + 视口预断行，
+/// 避免打开或调整窗口宽度时在界面线程上同步扫描全文件造成掉帧。
+const WRAP_ASYNC_LINES: usize = 16_384;
 
 /// 后台断行时每个线程平均分到的份数（份）。
 ///
@@ -360,13 +419,18 @@ impl LineWindow {
 pub(crate) type WindowKey = (usize, u64, usize, CellRule, usize, usize);
 
 impl Document {
+    /// 当前文档的全文断行是否改走后台任务（大文件或行数达到 [`WRAP_ASYNC_LINES`] 的 `Rope` 文档）。
+    fn wraps_in_background(&self) -> bool {
+        self.is_large() || self.text.line_count() >= WRAP_ASYNC_LINES
+    }
+
     /// 设置自动换行并在需要时重新计算，返回设置后是否换行。
     ///
     /// `width` 是一行可容纳的显示列数，`None` 表示不换行。宽度、Tab 宽度、控制字符显示开关变化，
     /// 或重新读取文件、改名后整体重新计算。按列对齐的 CSV 不换行。
     ///
-    /// 大文件的全文断行在后台计算（[`Document::take_wrap_job`]）：计算完成之前沿用原有的断行结果，
-    /// 原先未换行时暂不换行，可由 [`Document::preview_wrap`] 预先断开屏幕上的行。
+    /// 大文件及大行数文档的全文断行在后台计算（[`Document::take_wrap_job`]）：计算完成之前沿用原有的
+    /// 断行结果，原先未换行时暂不换行，可由 [`Document::preview_wrap`] 预先断开屏幕上的行。
     pub fn ensure_wrap(&mut self, width: Option<usize>, tab_width: usize) -> bool {
         let width = width.filter(|_| self.shows_text() && self.columns(tab_width).is_none());
         let rule = self.cell_rule(tab_width);
@@ -374,31 +438,59 @@ impl Document {
             (None, None) => true,
             (Some(w), Some(width)) => {
                 let same = w.width == width && w.rule == rule;
-                !w.partial && same && w.revision == self.revision
+                !w.partial && same && w.revision == self.revision && w.epoch == self.wrap_epoch
             }
             _ => false,
         };
         if fresh {
             self.wrap_wanted = None;
-        } else if let (Some(width), true) = (width, self.is_large()) {
+        } else if let (Some(width), true) = (width, self.wraps_in_background()) {
             self.wrap_wanted = Some(WrapKey {
                 width,
                 rule,
                 revision: self.revision,
+                epoch: self.wrap_epoch,
             });
         } else {
             self.wrap_wanted = None;
             let revision = self.revision;
+            let epoch = self.wrap_epoch;
             let limits = Limits {
                 base: self.wrap_limit(),
                 whole: Some(&self.whole),
                 inlays: Some(&self.inlays),
             };
-            self.folds
-                .set_wrap(&self.text, width.map(|w| (w, rule)), limits, revision);
+            self.folds.set_wrap(
+                &self.text,
+                width.map(|w| (w, rule)),
+                limits,
+                (revision, epoch),
+            );
         }
         self.cancel_obsolete_wrap();
         self.is_wrapping()
+    }
+
+    /// 若存在正在进行或待启动的后台断行，递增 `wrap_epoch` 并取消已过时的后台任务，
+    /// 使下一次 [`Document::take_wrap_job`] 使用最新的整行展开与内联提示快照。
+    pub(crate) fn invalidate_pending_wrap(&mut self) {
+        if self.wrap_wanted.is_none()
+            && self.wrap_pending.is_none()
+            && self.parked.next_wrap_wanted().is_none()
+        {
+            return;
+        }
+        self.wrap_epoch += 1;
+        if let Some(wrap) = self.folds.wrap_mut()
+            && !wrap.partial
+        {
+            wrap.epoch = self.wrap_epoch;
+        }
+        if let Some(key) = &mut self.wrap_wanted {
+            key.epoch = self.wrap_epoch;
+        }
+        self.parked.clear_wrap_wanted();
+        self.cancel_obsolete_wrap();
     }
 
     /// 如果正在运行的后台断行任务已不再被当前窗格或任何停靠窗格需要，立即取消它。
@@ -414,8 +506,8 @@ impl Document {
         }
     }
 
-    /// 更换宽字符步进时同步更新尚未完成的断行请求。
-    pub(crate) fn refresh_advance_wrap(&mut self) {
+    /// 更换宽字符步进或整行显示开关时同步更新当前的断行结果或后台请求。
+    pub(crate) fn refresh_wrap(&mut self) {
         let wanted = self.wrap_wanted.map(|key| (key.width, key.rule.tab_width));
         if let Some((width, tab)) = wanted.or_else(|| self.wrap_width()) {
             self.ensure_wrap(Some(width), tab);
@@ -434,14 +526,23 @@ impl Document {
         let key = self
             .wrap_wanted
             .or_else(|| self.parked.next_wrap_wanted())?;
-        let Content::Large(large) = &self.text else {
-            return None;
+        let source = match &self.text {
+            Content::Large(large) => WrapSource::Large(large.try_clone().ok()?),
+            Content::Rope(rope) => WrapSource::Rope {
+                rope: rope.clone(),
+                limit: self.wrap_limit(),
+                whole: self.whole.snapshot_for_wrap(),
+                inlays: self.inlays.snapshot_for_wrap(),
+            },
         };
-        let text = large.try_clone().ok()?;
         let cancel = Arc::new(AtomicBool::new(false));
         self.wrap_pending = Some(key);
         self.wrap_cancel = Some(WrapCancel(Arc::clone(&cancel)));
-        Some(WrapJob { text, key, cancel })
+        Some(WrapJob {
+            source,
+            key,
+            cancel,
+        })
     }
 
     /// 采用后台计算完成的断行结果：按匹配的窗格安装到前台或后台停靠窗格。
@@ -452,7 +553,10 @@ impl Document {
             self.wrap_pending = None;
             self.wrap_cancel = None;
         }
-        if result.cancelled || result.key.revision != self.revision {
+        if result.cancelled
+            || result.key.revision != self.revision
+            || result.key.epoch != self.wrap_epoch
+        {
             return FinishWrap::Ignored;
         }
         let make_wrap = |limit| Wrap {
@@ -463,6 +567,7 @@ impl Document {
             long: result.rows.long,
             partial: false,
             revision: result.key.revision,
+            epoch: result.key.epoch,
         };
         if self.wrap_wanted == Some(result.key) {
             self.wrap_wanted = None;
@@ -491,7 +596,9 @@ impl Document {
         let Some(key) = self.wrap_wanted else {
             return false;
         };
-        let same = |w: &Wrap| (w.width, w.rule, w.revision) == (key.width, key.rule, key.revision);
+        let same = |w: &Wrap| {
+            (w.width, w.rule, w.revision, w.epoch) == (key.width, key.rule, key.revision, key.epoch)
+        };
         if self
             .folds
             .wrap()
@@ -511,10 +618,11 @@ impl Document {
                 .saturating_mul(key.width.max(1))
                 .saturating_mul(2)
                 .clamp(4096, PREVIEW_MAX_CHARS);
+            let line_limit = self.wrap_limit_of(line);
             let limits = Limits {
-                base: cap,
+                base: cap.min(line_limit),
                 whole: None,
-                inlays: None,
+                inlays: Some(&self.inlays),
             };
             let part = wrapped_lines_with(
                 &self.text,
@@ -522,7 +630,7 @@ impl Document {
                 key.width,
                 key.rule,
                 limits,
-                true,
+                line_limit == usize::MAX,
                 None,
             );
             shown += 1 + part.extra.first().map_or(0, |&(_, extra)| extra);
@@ -537,6 +645,7 @@ impl Document {
             long: preview.long,
             partial: true,
             revision: key.revision,
+            epoch: key.epoch,
         });
         true
     }
@@ -1033,5 +1142,82 @@ mod tests {
         assert!(doc.take_wrap_job().is_none());
 
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn high_line_count_rope_uses_async_wrap_job_matching_sync_results() {
+        let long = "x".repeat(120);
+        let short = "short line";
+        let mut body = String::with_capacity(WRAP_ASYNC_LINES * 16);
+        for i in 0..WRAP_ASYNC_LINES {
+            if i % 64 == 0 {
+                body.push_str(&long);
+            } else {
+                body.push_str(short);
+            }
+            body.push('\n');
+        }
+        let mut doc = Document::from_text(DocumentId(1), &body);
+        assert!(!doc.is_large());
+
+        // 达到阈值后 ensure_wrap 走后台任务，preview_wrap 立即断开可见区。
+        doc.ensure_wrap(Some(40), 4);
+        assert!(doc.wrap_pending());
+        assert!(doc.preview_wrap(0, 40));
+        assert_eq!(doc.rows_of(0), 3);
+        assert_eq!(doc.rows_of(WRAP_ASYNC_LINES - 64), 1);
+
+        let job = doc.take_wrap_job().expect("async rope wrap job");
+        let res = job.run();
+        assert!(!res.cancelled);
+        assert_eq!(doc.finish_wrap(res), FinishWrap::Live);
+        assert!(!doc.wrap_pending());
+
+        // 与同步 wrapped_lines 的断行结果完全一致。
+        let expected = wrapped_lines(
+            &doc.text,
+            0..usize::MAX,
+            40,
+            doc.cell_rule(4),
+            Limits {
+                base: doc.wrap_limit(),
+                whole: Some(&doc.whole),
+                inlays: Some(&doc.inlays),
+            },
+        );
+        let installed = doc.folds.wrap().expect("installed wrap");
+        assert!(!installed.partial);
+        assert_eq!(installed.extra, expected.extra);
+        assert_eq!(doc.rows_of(WRAP_ASYNC_LINES - 64), 3);
+    }
+
+    #[test]
+    fn async_rope_wrap_cancels_on_edit_and_whole_lines_toggle() {
+        let over_limit = "w".repeat(MAX_LINE_CHARS + 200);
+        let mut body = format!("{over_limit}\n");
+        body.push_str(&"a\n".repeat(WRAP_ASYNC_LINES));
+        let mut doc = Document::from_text(DocumentId(1), &body);
+
+        // 1. 编辑取消过时任务并忽略其结果。
+        doc.ensure_wrap(Some(40), 4);
+        let stale_job = doc.take_wrap_job().expect("initial rope wrap job");
+        doc.selection = Selection::point(0);
+        doc.execute(crate::Command::Insert("z".into()), 40, 4);
+        doc.ensure_wrap(Some(40), 4);
+        let stale_res = stale_job.run();
+        assert!(stale_res.cancelled);
+        assert_eq!(doc.finish_wrap(stale_res), FinishWrap::Ignored);
+
+        let job = doc.take_wrap_job().expect("refreshed rope wrap job");
+        assert_eq!(doc.finish_wrap(job.run()), FinishWrap::Live);
+        let rows_truncated = doc.rows_of(0);
+
+        // 2. 切换 show_whole_lines(true) 也走后台任务，完成后第 0 行按整行断开。
+        assert!(doc.show_whole_lines(true));
+        assert!(doc.wrap_pending());
+        let whole_job = doc.take_wrap_job().expect("whole-lines rope wrap job");
+        assert_eq!(doc.finish_wrap(whole_job.run()), FinishWrap::Live);
+        assert!(!doc.wrap_pending());
+        assert!(doc.rows_of(0) > rows_truncated);
     }
 }

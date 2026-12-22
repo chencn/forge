@@ -214,9 +214,15 @@ impl Workspace {
         let Some(entry) = self.rows.get(index).filter(|e| e.kind == EntryKind::Dir) else {
             return;
         };
-        match dirs.is_empty() {
-            true => self.expand_chain(entry.path.clone()),
-            false => self.expanded.extend(dirs),
+        if !self.filter.is_empty() {
+            self.filter_folds.retain(|p, _| !p.starts_with(&entry.path));
+            self.filter_folds.insert(entry.path.clone(), true);
+            self.filter_folds
+                .extend(dirs.into_iter().map(|p| (p, true)));
+        } else if dirs.is_empty() {
+            self.expand_chain(entry.path.clone());
+        } else {
+            self.expanded.extend(dirs);
         }
         self.rebuild();
     }

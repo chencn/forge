@@ -1079,7 +1079,7 @@ impl LargeText {
                 let (byte, line) = self.original.locate_char(p.orig_char + c);
                 (
                     byte.saturating_sub(p.start).min(p.bytes),
-                    line.saturating_sub(p.orig_line),
+                    line.saturating_sub(p.orig_line).min(p.newlines),
                 )
             }
             Source::Added => {

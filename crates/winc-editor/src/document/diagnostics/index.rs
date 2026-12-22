@@ -1,28 +1,37 @@
-//! 文档诊断的位置索引，在编辑后批量移动相邻端点，并查询与可见范围相交的诊断。各来源的诊断
-//! 合在同一个索引中，按来源的标识整体替换。
+//! 文档的字符范围索引，在编辑后批量移动相邻端点，并查询与可见范围相交的条目。
+//! 诊断与未启用代码范围各用一个索引，分别按来源标识整体替换。
 
 use std::ops::Range;
 
-use winc_lsp::Diagnostic;
-
-/// 诊断按起点排序。端点各自按位置建索引，同一段端点可以整体移动或合并。
-#[derive(Default)]
-pub(crate) struct Diagnostics {
-    /// 按起点排列的诊断、其终点在 `ends` 中的序号，以及发布它的来源。
-    items: Vec<(Diagnostic, usize, u64)>,
-    /// 诊断的起点索引，顺序与 `items` 一致。
+/// 条目按起点排序。端点各自按位置建索引，同一段端点可以整体移动或合并。
+pub(crate) struct RangeIndex<T> {
+    /// 按起点排列的条目、其终点在 `ends` 中的序号，以及发布它的来源。
+    items: Vec<(T, usize, u64)>,
+    /// 起点索引，顺序与 `items` 一致。
     starts: Endpoints,
     /// 按终点位置排列的索引。
     ends: Endpoints,
-    /// 按起点划分的各子树中最大的终点序号，用于跳过范围之前已结束的诊断。
+    /// 按起点划分的各子树中最大的终点序号，用于跳过范围之前已结束的条目。
     max_end: Vec<usize>,
     /// 叶子数，补齐为 2 的幂。
     size: usize,
 }
 
-impl Diagnostics {
-    /// 接收字符范围、诊断内容和发布它的来源，建立起点、终点及区间查询的索引。
-    pub fn new(items: impl Iterator<Item = (Range<usize>, Diagnostic, u64)>) -> Self {
+impl<T> Default for RangeIndex<T> {
+    fn default() -> Self {
+        Self {
+            items: Vec::new(),
+            starts: Endpoints::default(),
+            ends: Endpoints::default(),
+            max_end: Vec::new(),
+            size: 0,
+        }
+    }
+}
+
+impl<T> RangeIndex<T> {
+    /// 接收字符范围、条目内容和发布它的来源，建立起点、终点及区间查询的索引。
+    pub fn new(items: impl Iterator<Item = (Range<usize>, T, u64)>) -> Self {
         let mut items: Vec<_> = items.collect();
         items.sort_by_key(|(range, ..)| range.start);
         let mut by_end: Vec<_> = (0..items.len()).collect();
@@ -48,11 +57,10 @@ impl Diagnostics {
         }
     }
 
-    /// 以 `items`（当前文本中的字符范围及诊断）替换来源 `server` 的诊断，其他来源的诊断按
-    /// 当前位置保留。返回诊断是否有变化。
+    /// 以 `items` 替换来源 `server` 的条目，其他来源的条目按当前位置保留。返回是否有变化。
     ///
-    /// 重建整个索引，耗时与诊断总数成正比，只在来源发布诊断时调用。
-    pub fn replace(&mut self, server: u64, items: Vec<(Range<usize>, Diagnostic)>) -> bool {
+    /// 仅在来源更新时重建整个索引。
+    pub fn replace(&mut self, server: u64, items: Vec<(Range<usize>, T)>) -> bool {
         if items.is_empty() && !self.items.iter().any(|(.., from)| *from == server) {
             return false;
         }
@@ -70,7 +78,7 @@ impl Diagnostics {
         true
     }
 
-    /// 丢弃起点在字符范围 `span` 内、来源满足 `dropped` 的诊断，返回是否有变化。没有这样的诊断
+    /// 丢弃起点在字符范围 `span` 内、来源满足 `dropped` 的条目，返回是否有变化。没有这样的条目
     /// 时不重建索引。
     pub fn remove_starting_in(
         &mut self,
@@ -97,7 +105,7 @@ impl Diagnostics {
         true
     }
 
-    /// 是否没有任何诊断。
+    /// 是否没有任何条目。
     pub fn is_empty(&self) -> bool {
         self.items.is_empty()
     }
@@ -111,7 +119,7 @@ impl Diagnostics {
         }
     }
 
-    /// 按起点顺序返回与 `start..end` 相交的诊断及当前字符范围。
+    /// 按起点顺序返回与 `start..end` 相交的条目及当前字符范围。
     ///
     /// `eof` 为真时，另外包含正好位于文档末尾的空范围。
     pub fn intersect(
@@ -119,17 +127,17 @@ impl Diagnostics {
         start: usize,
         end: usize,
         eof: bool,
-    ) -> impl Iterator<Item = (Range<usize>, &Diagnostic)> {
+    ) -> impl Iterator<Item = (Range<usize>, &T)> {
         (self.intersect_sources(start, end, eof)).map(|(range, item, _)| (range, item))
     }
 
-    /// 同 [`Diagnostics::intersect`]，另外给出各诊断的来源。
+    /// 同 [`Self::intersect`]，另外给出各条目的来源。
     pub fn intersect_sources(
         &self,
         start: usize,
         end: usize,
         eof: bool,
-    ) -> impl Iterator<Item = (Range<usize>, &Diagnostic, u64)> {
+    ) -> impl Iterator<Item = (Range<usize>, &T, u64)> {
         let mut next = 0;
         let limit = self.starts.bound(end, eof).min(self.items.len());
         let first_inside = self.starts.bound(start, false).min(limit);
@@ -150,7 +158,7 @@ impl Diagnostics {
         })
     }
 
-    /// 从 `node` 开始，查找 `wanted` 中第一个终点序号不小于 `min_end` 的诊断。
+    /// 从 `node` 开始，查找 `wanted` 中第一个终点序号不小于 `min_end` 的条目。
     ///
     /// `span` 是该子树覆盖的起点序号范围。
     fn find(

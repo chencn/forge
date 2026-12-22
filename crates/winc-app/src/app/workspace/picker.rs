@@ -902,6 +902,7 @@ impl App {
             git: false,
             repository: false,
             git_config: false,
+            git_index_only: false,
         });
     }
 

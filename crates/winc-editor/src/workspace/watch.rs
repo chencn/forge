@@ -36,10 +36,11 @@ pub struct Changes {
     ///
     /// 这些路径不在 `paths` 里。
     pub git: bool,
+    /// 本批 Git 通知中只有索引变化，无需重读分支、储藏和标签。
+    pub git_index_only: bool,
     /// 某个 `.git` 本身是否变了（新建、删除仓库）；为 `true` 时 `git` 同样为 `true`。
     ///
-    /// 只有这类变化和 `rescan` 会使打开的目录中的仓库增加或减少，其余的 `git` 变化只涉及已有
-    /// 仓库的状态。
+    /// 移动仓库或其上级目录时，监视可能只在 `paths` 中报告目录路径。
     pub repository: bool,
     /// `.git/config` 或 `.git` 本身是否变了：远程列表、推送/变基配置、提交模板等低频元数据
     /// 仅在此类变化或首次刷新时重新读取。
@@ -59,9 +60,8 @@ struct Pending {
     root_entries_changed: bool,
     paths: HashSet<PathBuf>,
     rescan: bool,
-    git: bool,
+    git: Option<GitChange>,
     repository: bool,
-    git_config: bool,
     /// 是否超出了系统允许的监视数量且尚未告知用户。
     limit: bool,
     /// 在打开的目录之外另外监视的公共 Git 目录。
@@ -85,11 +85,9 @@ impl Pending {
             let outside_config = (self.git_dir.as_deref())
                 .is_some_and(|dir| path.parent() == Some(dir) && path.ends_with("config"));
             if outside_config {
-                self.git = true;
-                self.git_config = true;
-            } else if let Some(is_config) = git_state(&path, self.own_git_dir.as_deref()) {
-                self.git = true;
-                self.git_config |= is_config;
+                self.git = Some(GitChange::Config);
+            } else if let Some(change) = git_state(&path, self.own_git_dir.as_deref()) {
+                self.git = self.git.max(Some(change));
                 self.repository |= path.file_name() == Some(std::ffi::OsStr::new(".git"));
             } else if (self.git_dir.as_ref()).is_some_and(|dir| path.starts_with(dir)) {
                 // 公共 Git 目录里的其他文件不是打开的目录里的东西。
@@ -107,7 +105,7 @@ impl Pending {
     fn wake_due(&mut self) -> bool {
         let due = !self.woken
             && (self.rescan
-                || self.git
+                || self.git.is_some()
                 || self.limit
                 || self.root_entries_changed
                 || !self.paths.is_empty());
@@ -365,45 +363,52 @@ impl Watcher {
         let mut paths: Vec<PathBuf> = pending.paths.drain().collect();
         paths.sort();
         let rescan = std::mem::take(&mut pending.rescan);
-        let git = std::mem::take(&mut pending.git);
+        let git = pending.git.take();
         let repository = std::mem::take(&mut pending.repository);
-        let git_config = std::mem::take(&mut pending.git_config);
         let root_entries_changed = std::mem::take(&mut pending.root_entries_changed);
         pending.woken = false;
         (
             Changes {
                 paths,
                 rescan,
-                git,
+                git: git.is_some(),
+                git_index_only: git == Some(GitChange::Index),
                 repository,
-                git_config,
+                git_config: git == Some(GitChange::Config),
             },
             root_entries_changed,
         )
     }
 }
 
+/// 按刷新范围从小到大排列，一批通知取覆盖范围最大的一项。
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum GitChange {
+    Index,
+    Refs,
+    Config,
+}
+
 /// `path` 是不是某个 `.git` 目录（打开的目录里可能有多个仓库）里记录仓库状态的文件：`HEAD`、
 /// `index`、`packed-refs`、`config`、`refs/` 下的文件，以及当前工作树自己的 `HEAD`、`index`，
-/// 或者是 `.git` 本身。返回 `Some(is_config)`，`is_config` 表示是否为 `.git/config` 或 `.git`
-/// 本身的变化。
+/// 或者是 `.git` 本身。索引变化单独记录，同批还有引用或配置变化时按完整的范围刷新。
 ///
 /// 已知 `own_git_dir` 时，同一共享 `.git` 下属于**其他工作树**的 `worktrees/<other>/index`
 /// 以及（当前为附属工作树时）主工作树的 `index` 直接忽略，防止多 Agent 并发操作多个工作树时
 /// 触发无意义的全量刷新风暴；各工作树的 `HEAD` 仍保留，以便及时更新分支占用状态。
-fn git_state(path: &Path, own_git_dir: Option<&Path>) -> Option<bool> {
+fn git_state(path: &Path, own_git_dir: Option<&Path>) -> Option<GitChange> {
     // `.git` 本身也是隐藏路径，在这里认出才不会被调用方的 `hidden` 丢弃。
     if path.file_name() == Some(std::ffi::OsStr::new(".git")) {
-        return Some(true);
+        return Some(GitChange::Config);
     }
     let git_dir = path.ancestors().find(|dir| dir.ends_with(".git"))?;
     let relative = path.strip_prefix(git_dir).ok()?;
     let own_in_same_repo = own_git_dir.filter(|own| own.starts_with(git_dir));
     let mut parts = relative.components().map(|c| c.as_os_str());
     match parts.next().and_then(|c| c.to_str()) {
-        Some("config") if parts.next().is_none() => Some(true),
-        Some("packed-refs") if parts.next().is_none() => Some(false),
-        Some("HEAD") if parts.next().is_none() => Some(false),
+        Some("config") if parts.next().is_none() => Some(GitChange::Config),
+        Some("packed-refs") if parts.next().is_none() => Some(GitChange::Refs),
+        Some("HEAD") if parts.next().is_none() => Some(GitChange::Refs),
         Some("index") if parts.next().is_none() => {
             // 当前处于附属工作树时，主工作树自己的 `index` 暂存变化不影响当前工作树。
             if let Some(own) = own_in_same_repo
@@ -411,7 +416,7 @@ fn git_state(path: &Path, own_git_dir: Option<&Path>) -> Option<bool> {
             {
                 return None;
             }
-            Some(false)
+            Some(GitChange::Index)
         }
         Some("worktrees") => {
             let file = parts.nth(1).and_then(|c| c.to_str());
@@ -426,9 +431,13 @@ fn git_state(path: &Path, own_git_dir: Option<&Path>) -> Option<bool> {
             {
                 return None;
             }
-            Some(false)
+            Some(if file == Some("index") {
+                GitChange::Index
+            } else {
+                GitChange::Refs
+            })
         }
-        Some("refs") => (!relative.to_string_lossy().ends_with(".lock")).then_some(false),
+        Some("refs") => (!relative.to_string_lossy().ends_with(".lock")).then_some(GitChange::Refs),
         _ => None,
     }
 }

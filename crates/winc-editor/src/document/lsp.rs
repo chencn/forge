@@ -1,4 +1,4 @@
-//! 文档的语言服务器状态，在同一处捕获编辑和移动诊断。
+//! 文档的语言服务器状态，在同一处捕获编辑并移动诊断和未启用代码范围。
 
 mod inlays;
 
@@ -11,7 +11,7 @@ use winc_core::text::Gaps;
 use winc_lsp::{Change, Diagnostic, DocumentChanges, PositionEncoding, SyncKind};
 
 use super::Document;
-use super::diagnostics::{Diagnostics, ProblemLines, char_span, lines_changed};
+use super::diagnostics::{Diagnostics, ProblemLines, RangeIndex, char_span, lines_changed};
 use super::edits::ByteEdit;
 pub use inlays::Inlay;
 pub(crate) use inlays::Inlays;
@@ -19,12 +19,14 @@ pub(crate) use inlays::Inlays;
 /// 拉取的诊断在索引中与同一服务器发布的诊断分开存放，其来源标识为服务器标识加上这一位。
 const PULLED: u64 = 1 << 63;
 
-/// 已接入语言服务器的文档状态：各服务器的同步进度与合并后的诊断。未接入的文档不分配此状态。
+/// 已接入语言服务器的文档状态。未接入的文档不分配此状态。
 pub(crate) struct Attached {
     /// 各服务器的同步状态，按接入顺序排列，至少有一项。
     links: Vec<Link>,
     /// 各服务器的诊断，按当前文本中的字符位置查询。
     diagnostics: Diagnostics,
+    /// 各服务器报告的未启用代码范围，仅用于文字淡化。
+    inactive: RangeIndex<()>,
     /// 错误和警告起点所在的行，首次查询时由 `diagnostics` 计算；诊断更新或行的划分改变时清空。
     problems: OnceCell<ProblemLines>,
 }
@@ -79,7 +81,7 @@ impl Link {
 }
 
 impl Attached {
-    /// 按修改前的文本为各服务器记录一处改动，并调整诊断端点。
+    /// 按修改前的文本为各服务器记录一处改动，并调整诊断和未启用代码范围的端点。
     pub(crate) fn edit(
         &mut self,
         text: Option<&Rope>,
@@ -98,10 +100,12 @@ impl Attached {
             self.problems.take();
         }
         self.diagnostics.edit(start, end, inserted);
+        self.inactive.edit(start, end, inserted);
     }
 
-    /// 清除服务器 `server` 发布和拉取的诊断。
-    fn forget_diagnostics(&mut self, server: u64) {
+    /// 清除服务器 `server` 发布和拉取的诊断以及未启用代码范围。
+    fn forget_ranges(&mut self, server: u64) {
+        self.inactive.replace(server, Vec::new());
         let published = self.diagnostics.replace(server, Vec::new());
         let pulled = self.diagnostics.replace(server | PULLED, Vec::new());
         if published || pulled {
@@ -165,13 +169,14 @@ impl Document {
             Some(lsp) => {
                 lsp.links.retain(|link| link.server != server);
                 lsp.links.push(link);
-                lsp.forget_diagnostics(server);
+                lsp.forget_ranges(server);
                 self.recount_run_problems();
             }
             None => {
                 self.lsp = Some(Box::new(Attached {
                     links: vec![link],
                     diagnostics: Diagnostics::default(),
+                    inactive: RangeIndex::default(),
                     problems: OnceCell::new(),
                 }));
             }
@@ -187,7 +192,7 @@ impl Document {
             self.detach_all_lsp();
             return;
         }
-        lsp.forget_diagnostics(server);
+        lsp.forget_ranges(server);
         let removed = (self.text.rope()).and_then(|rope| self.inlays.remove(rope, Some(server)));
         if let Some(lines) = removed {
             self.inlays_changed(lines);
@@ -230,8 +235,8 @@ impl Document {
         }
     }
 
-    /// 文本从磁盘重读或追加后，清除旧诊断、增量改动、内联提示和颜色色块，按各服务器的同步方式
-    /// 安排全文。
+    /// 文本从磁盘重读或追加后，清除旧诊断、未启用代码范围、增量改动、内联提示和颜色色块，
+    /// 按各服务器的同步方式安排全文。
     ///
     /// 换入的内容不再符合接入条件时解除跟踪。
     pub(super) fn reset_lsp_text(&mut self) {
@@ -249,9 +254,43 @@ impl Document {
                 link.result_id = None;
             }
             lsp.diagnostics = Diagnostics::default();
+            lsp.inactive = RangeIndex::default();
             lsp.problems.take();
             self.recount_run_problems();
         }
+    }
+
+    /// 替换服务器 `server` 报告的未启用代码范围。版本不符或服务器未跟踪此文档时返回 `false`。
+    pub fn set_inactive_regions(
+        &mut self,
+        server: u64,
+        revision: u64,
+        regions: Vec<winc_lsp::Range>,
+    ) -> bool {
+        if revision != self.revision {
+            return false;
+        }
+        let (Some(lsp), Some(text)) = (&mut self.lsp, self.text.rope()) else {
+            return false;
+        };
+        let Some(encoding) = lsp.link_mut(server).map(|link| link.encoding) else {
+            return false;
+        };
+        let items = regions.into_iter().filter_map(|region| {
+            let range = encoding.char_range(text, region)?;
+            (!range.is_empty()).then_some((range, ()))
+        });
+        lsp.inactive.replace(server, items.collect());
+        true
+    }
+
+    /// 按起点升序返回与字符范围 `span` 相交的未启用代码范围。
+    pub fn inactive_regions(&self, span: Range<usize>) -> impl Iterator<Item = Range<usize>> {
+        self.lsp.iter().flat_map(move |lsp| {
+            lsp.inactive
+                .intersect(span.start, span.end, false)
+                .map(|(range, ())| range)
+        })
     }
 
     /// 安装服务器 `server` 发布的、与指定编辑器版本对应的诊断，替换它此前发布的诊断，拉取的诊断和
@@ -390,6 +429,7 @@ impl Document {
         let last = lines.end.saturating_sub(1).max(lines.start);
         (self.parked).edit_wraps(&self.text, (lines.start, last, last), (&self.whole, inlays));
         (self.folds).rewrap_lines(&self.text, lines, &self.whole, inlays);
+        self.invalidate_pending_wrap();
         self.inlay_epoch += 1;
     }
 

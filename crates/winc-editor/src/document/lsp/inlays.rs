@@ -283,6 +283,18 @@ impl Inlays {
         Gaps(&self.gaps[from..to])
     }
 
+    /// 复制后台断行所需的只读快照（仅保留按行合并的虚拟宽度索引）。
+    pub(crate) fn snapshot_for_wrap(&self) -> Self {
+        if self.stale || self.lines.is_empty() {
+            return Self::default();
+        }
+        Self {
+            lines: self.lines.clone(),
+            gaps: self.gaps.clone(),
+            ..Self::default()
+        }
+    }
+
     /// 按位置依次返回第 `lines` 行范围内的提示及其（行号，行内列）；索引待重建时没有。
     pub fn within(&self, lines: Range<usize>) -> impl Iterator<Item = (&Inlay, (usize, usize))> {
         let spots = if self.stale { &[][..] } else { &self.spots[..] };

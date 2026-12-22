@@ -9,6 +9,7 @@ use std::sync::Arc;
 use winc_config::plugin::EditorDefaults;
 
 use super::Document;
+use crate::editing::scopes::{ImportRule, builtin_imports};
 
 /// 窗口内各语言的编辑器默认值，键为语言标识。
 pub type LanguageDefaults = Arc<BTreeMap<String, EditorDefaults>>;
@@ -72,6 +73,11 @@ impl Document {
             .cloned()
             .unwrap_or_default();
         let changed = found != self.defaults.current;
+        let imports = builtin_imports(id); // 插件 folding 配置未移植，先用内置规则
+        if imports != self.import_rule.as_ref().map(ImportRule::pattern) {
+            self.import_rule = imports.and_then(ImportRule::new);
+            self.fold_cache = None;
+        }
         self.defaults.current = found;
         changed
     }

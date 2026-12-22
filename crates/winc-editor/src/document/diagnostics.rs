@@ -12,7 +12,10 @@ use ropey::Rope;
 use winc_lsp::{Diagnostic, PositionEncoding, Severity};
 
 use super::Document;
-pub(crate) use index::Diagnostics;
+pub(crate) use index::RangeIndex;
+
+/// 各来源的诊断及其当前字符范围。
+pub(crate) type Diagnostics = RangeIndex<Diagnostic>;
 
 /// 插件报告的诊断在运行命令诊断的索引中的来源标识为插件给出的标识加上这一位，与各次运行的标识
 /// 分开。

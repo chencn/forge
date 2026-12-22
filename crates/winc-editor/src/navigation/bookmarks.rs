@@ -1,4 +1,5 @@
-//! 书签：标记文档中的若干行，并在这些行之间来回跳转。
+//! 书签：标记文档中的若干行，并在这些行之间来回跳转。调试的断点也是标记的行，与书签一起保存和
+//! 移动。
 //!
 //! 书签按文件保存：关闭标签、退出程序后再次打开该文件，书签仍然存在。一个工作区目录的书签
 //! 随该目录的会话状态保存，未打开文件的书签保存在 [`crate::Editor::bookmarks`]。
@@ -10,19 +11,20 @@ use winc_core::Lines;
 
 use crate::document::Document;
 
-/// 一个文档的书签集合：行号从小到大排列且不重复，编辑文本时随之移动。
+/// 一个文档的书签和断点：行号各自从小到大排列且不重复，编辑文本时随之移动。
 ///
-/// 行号从 0 起，与文档的行号相同。编辑落在书签所在行内时，书签保留在该行；该行被整行删除时，
-/// 书签一并删除。
+/// 行号从 0 起，与文档的行号相同。编辑落在标记所在行内时，标记保留在该行。该行被整行删除时，
+/// 标记一并删除。
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Bookmarks {
     lines: Vec<usize>,
+    breakpoints: Vec<usize>,
 }
 
 impl Bookmarks {
-    /// 是否没有任何书签。
+    /// 是否既没有书签也没有断点。
     pub fn is_empty(&self) -> bool {
-        self.lines.is_empty()
+        self.lines.is_empty() && self.breakpoints.is_empty()
     }
 
     /// 返回书签所在的行号，从小到大排列。
@@ -37,16 +39,17 @@ impl Bookmarks {
 
     /// 在第 `line` 行（从 0 起）切换书签：没有则添加，已有则移除，返回切换后该行是否有书签。
     pub fn toggle(&mut self, line: usize) -> bool {
-        match self.lines.binary_search(&line) {
-            Ok(at) => {
-                self.lines.remove(at);
-                false
-            }
-            Err(at) => {
-                self.lines.insert(at, line);
-                true
-            }
-        }
+        toggle(&mut self.lines, line)
+    }
+
+    /// 返回断点所在的行号，从小到大排列。
+    pub fn breakpoints(&self) -> &[usize] {
+        &self.breakpoints
+    }
+
+    /// 在第 `line` 行（从 0 起）切换断点：没有则添加，已有则移除。
+    pub fn toggle_breakpoint(&mut self, line: usize) {
+        toggle(&mut self.breakpoints, line);
     }
 
     /// 清空全部书签。
@@ -75,9 +78,9 @@ impl Bookmarks {
             .or_else(|| self.lines.last().copied())
     }
 
-    /// 文本编辑后调整书签的行号。
+    /// 文本编辑后调整书签和断点的行号。
     ///
-    /// 被删除的行上的书签一并删除，编辑点之后的书签整体上移或下移，编辑落在其上的行保留书签。
+    /// 被删除的行上的标记一并删除，编辑点之后的标记整体上移或下移，编辑落在其上的行保留标记。
     /// 行号均取编辑之前的值，从 0 起：`start_line`、`end_line` 是被替换范围的起止行，`delta`
     /// 是文档总行数的变化，`whole_lines` 表示删除范围从行首到下一行行首（例如 ⇧⌘K 删除行）。
     pub(crate) fn edit(
@@ -87,7 +90,7 @@ impl Bookmarks {
         delta: isize,
         whole_lines: bool,
     ) {
-        if self.lines.is_empty() {
+        if self.is_empty() {
             return;
         }
         // `first..=last` 是被删除的行。通常从 `start_line` 的下一行起；整行删除时从 `start_line`
@@ -98,31 +101,58 @@ impl Bookmarks {
             start_line + 1
         };
         // 整行删除时 `end_line` 是范围之后的那一行（范围止于行首），该行本身仍然存在，其上的
-        // 书签必须保留，因此 `last` 取 `end_line - 1`。
+        // 标记必须保留，因此 `last` 取 `end_line - 1`。
         let last = if whole_lines {
             end_line.saturating_sub(1)
         } else {
             end_line
         };
-        self.lines.retain(|&line| line < first || line > last);
-        for line in &mut self.lines {
-            if *line > last {
-                *line = line.saturating_add_signed(delta);
+        for lines in [&mut self.lines, &mut self.breakpoints] {
+            lines.retain(|&line| line < first || line > last);
+            for line in lines.iter_mut() {
+                if *line > last {
+                    *line = line.saturating_add_signed(delta);
+                }
             }
+            lines.dedup();
         }
-        self.lines.dedup();
     }
 
     /// 由一组行号创建书签集合，行号排序并去重。
     pub fn from_lines(mut lines: Vec<usize>) -> Bookmarks {
         lines.sort_unstable();
         lines.dedup();
-        Bookmarks { lines }
+        Bookmarks {
+            lines,
+            breakpoints: Vec::new(),
+        }
     }
 
-    /// 移除行号不小于 `line_count` 的书签，用于文档行数减少之后。
+    /// 以一组行号替换断点，行号排序并去重。
+    pub fn set_breakpoints(&mut self, mut lines: Vec<usize>) {
+        lines.sort_unstable();
+        lines.dedup();
+        self.breakpoints = lines;
+    }
+
+    /// 移除行号不小于 `line_count` 的书签和断点，用于文档行数减少之后。
     pub fn clamp(&mut self, line_count: usize) {
         self.lines.retain(|&l| l < line_count);
+        self.breakpoints.retain(|&l| l < line_count);
+    }
+}
+
+/// 在从小到大排列的 `lines` 中切换 `line`：没有则加入，已有则移除，返回切换后是否在其中。
+fn toggle(lines: &mut Vec<usize>, line: usize) -> bool {
+    match lines.binary_search(&line) {
+        Ok(at) => {
+            lines.remove(at);
+            false
+        }
+        Err(at) => {
+            lines.insert(at, line);
+            true
+        }
     }
 }
 
@@ -138,12 +168,17 @@ impl Document {
         self.bookmarks.toggle(line)
     }
 
+    /// 切换第 `line` 行（从 0 起）的断点：没有则添加，已有则移除。
+    pub fn toggle_breakpoint(&mut self, line: usize) {
+        self.bookmarks.toggle_breakpoint(line);
+    }
+
     /// 移除文档的所有书签。
     pub fn clear_bookmarks(&mut self) {
         self.bookmarks.clear();
     }
 
-    /// 用 `marks` 替换文档的书签（打开文件时恢复），行号超出文档行数的书签被丢弃。
+    /// 用 `marks` 替换文档的书签和断点（打开文件时恢复），行号超出文档行数的被丢弃。
     pub fn set_bookmarks(&mut self, mut marks: Bookmarks) {
         marks.clamp(self.text.line_count());
         self.bookmarks = marks;
@@ -173,5 +208,5 @@ impl Document {
     }
 }
 
-/// 各文件的书签；键为文件的规范路径。
+/// 各文件的书签和断点，键为文件的规范路径。
 pub type BookmarkMap = BTreeMap<PathBuf, Bookmarks>;

@@ -92,6 +92,17 @@ impl WholeLines {
         self.spans_mut().clear();
         *self.epoch.get_mut() += 1;
     }
+
+    /// 复制后台断行所需的只读快照（仅保留展开行集合，不含列索引和文字段缓存）。
+    pub(crate) fn snapshot_for_wrap(&self) -> Self {
+        Self {
+            all: self.all,
+            lines: self.lines.clone(),
+            cols: Mutex::default(),
+            spans: Mutex::default(),
+            epoch: AtomicU64::new(0),
+        }
+    }
 }
 
 /// 断行时各行参与断行的字符数上限。
@@ -271,6 +282,7 @@ impl Document {
         self.whole.lines.toggle(line);
         let inlays = Some(&self.inlays);
         self.folds.rewrap(&self.text, line, &self.whole, inlays);
+        self.invalidate_pending_wrap();
     }
 
     /// 设置是否所有的行都显示整行，返回是否有变化。换行时整体重新断行。
@@ -280,16 +292,12 @@ impl Document {
         }
         self.whole.all = all;
         // 大文件换行时原本就按整行断开。
-        if let (Some((width, tab_width)), false) = (self.wrap_width(), self.is_large()) {
-            let limits = Limits {
-                base: self.wrap_limit(),
-                whole: Some(&self.whole),
-                inlays: Some(&self.inlays),
-            };
-            let rule = self.cell_rule(tab_width);
-            self.folds
-                .set_wrap(&self.text, Some((width, rule)), limits, self.revision);
+        if self.is_large() {
+            return true;
         }
+        self.wrap_epoch += 1;
+        self.parked.clear_wrap_wanted();
+        self.refresh_wrap();
         true
     }
 

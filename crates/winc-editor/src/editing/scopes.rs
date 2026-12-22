@@ -5,6 +5,9 @@
 //! 整个文件（[`fold_ranges`]）。多行字符串、块注释中的行不参与缩进判断：调用方用 `quoted` 说明
 //! 某一行的行首是否位于字符串或注释内。
 
+mod imports;
+pub use imports::{ImportRule, builtin_imports};
+
 use ropey::RopeSlice;
 use winc_core::Lines;
 use winc_core::text;

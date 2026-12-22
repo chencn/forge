@@ -193,6 +193,20 @@ impl Workspace {
         true
     }
 
+    /// 调整附加文件夹的显示顺序：把第 `from` 个附加文件夹移到插入位置 `to`（`0..=extra.len()`），
+    /// 保持主文件夹在首位不变，不改动磁盘。顺序实际改变时返回 `true`。
+    pub fn reorder_extra_folder(&mut self, from: usize, to: usize) -> bool {
+        let len = self.extra.len();
+        if from >= len || to > len || to == from || to == from + 1 {
+            return false;
+        }
+        let folder = self.extra.remove(from);
+        let at = if to > from { to - 1 } else { to };
+        self.extra.insert(at, folder);
+        self.rebuild();
+        true
+    }
+
     /// 返回用户给这组目录起的名字。
     pub fn alias(&self) -> Option<&str> {
         self.alias.as_deref()

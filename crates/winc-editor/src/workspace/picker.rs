@@ -592,7 +592,8 @@ impl FileIndex {
     /// 把工作区以外的文件 `path` 列为一项，返回它在快速打开结果中的下标；它不参与查找，
     /// 下一次列出时换成新输入的。
     pub fn outside(&mut self, path: PathBuf) -> usize {
-        let shown = path.to_string_lossy().replace('\\', "/");
+        let shown = winc_backend::display(&path)
+            .unwrap_or_else(|| path.to_string_lossy().replace('\\', "/"));
         self.outside = Some((shown, path));
         self.quick_open_len()
     }
