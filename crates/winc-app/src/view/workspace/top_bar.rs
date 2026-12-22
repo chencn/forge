@@ -540,9 +540,7 @@ fn draw_tabs(app: &mut App, frame: &mut Frame<'_>) {
     }
     app.hits.tabs = hits;
     draw_preview_button(app, frame);
-    draw_browser_button(app, frame);
-    draw_run_button(app, frame);
-    crate::view::plugin_buttons::draw_placed_buttons(
+    crate::view::bar_buttons::draw_placed_buttons(
         app,
         frame,
         winc_config::plugin::ButtonLocation::TabBar,
@@ -578,54 +576,6 @@ fn draw_terminal_return(app: &App, frame: &mut Frame<'_>) {
         p.text_muted,
         app.layout.top_bar,
     );
-}
-
-/// 绘制标签栏右端的「在浏览器中打开」按钮（`Layout::browser`）：出现、消失时随按钮宽度淡入
-/// 淡出并缩放，同预览切换。
-fn draw_browser_button(app: &App, frame: &mut Frame<'_>) {
-    let present = app.browser_page().is_some();
-    let fx = &app.motion.module_fx.browser;
-    let hovered = present && app.pointer.hover == Hover::Browser;
-    let p = &*app.palette;
-    let color = if hovered { p.text } else { p.text_muted };
-    let look = (fx.share(present), fx.opacity(present), hovered, color);
-    draw_tab_button(app, frame, app.layout.browser, look, icons::globe);
-}
-
-/// 绘制标签栏右端的「运行当前文件」按钮（`Layout::run_file`），图标与终端面板的运行按钮同色；
-/// 出现、消失的动画同「在浏览器中打开」。
-fn draw_run_button(app: &App, frame: &mut Frame<'_>) {
-    let present = app.may_run_active_file();
-    let fx = &app.motion.module_fx.run_file;
-    let hovered = present && app.pointer.hover == Hover::RunFile;
-    let look = (
-        fx.share(present),
-        fx.opacity(present),
-        hovered,
-        app.palette.git_added,
-    );
-    draw_tab_button(app, frame, app.layout.run_file, look, icons::play_scaled);
-}
-
-/// 绘制标签栏右端的单个按钮 `button`。`look` 是（出现的比例，不透明度，是否悬停，图标颜色），
-/// `icon` 按中心、缩放比例、颜色和裁剪范围绘制图标；按钮宽度为 0 时不绘制。
-fn draw_tab_button(
-    app: &App,
-    frame: &mut Frame<'_>,
-    button: Rect,
-    (share, opacity, hovered, color): (f32, f32, bool, Color),
-    icon: fn(&mut Frame<'_>, (f32, f32), f32, Color, Rect),
-) {
-    if button.w <= 0.0 {
-        return;
-    }
-    let p = &*app.palette;
-    // 底色与图标一同淡入淡出，宽度变化途中不显示随按钮移动的底色。
-    frame.with_opacity(opacity, |frame| {
-        draw_button(frame, p, button, app.layout.top_bar, hovered, false);
-        let clip = button.intersect(app.layout.top_bar);
-        icon(frame, center(button), 0.6 + 0.4 * share, color, clip);
-    });
 }
 
 /// 绘制标签栏右端的「源代码 / 分栏 / 预览」三段切换，当前模式的按钮显示按下底色和正文色图标。

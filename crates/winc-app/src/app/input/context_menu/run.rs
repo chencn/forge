@@ -743,6 +743,20 @@ impl App {
                 MenuCommand::RunRescan => self.reload_run_configs(),
                 _ => {}
             },
+            MenuTarget::DebugConfigs => match command {
+                MenuCommand::DebugSelect(i) => self.select_debug_entry(i),
+                MenuCommand::RunEdit => {
+                    if let Some(folder) = self.debug_config_folder() {
+                        self.edit_run_configs_in(folder);
+                    }
+                }
+                _ => {}
+            },
+            MenuTarget::DebugVariable(value) => {
+                if command == MenuCommand::Copy {
+                    self.set_clipboard(value.clone(), false);
+                }
+            }
             MenuTarget::RunMore => match command {
                 MenuCommand::RunRerun => self.run_current_config(),
                 MenuCommand::RunStop => self.stop_current_config(),
@@ -1020,6 +1034,7 @@ impl App {
             MenuCommand::AddBookmark => self.set_bookmark(true),
             MenuCommand::RemoveBookmark => self.set_bookmark(false),
             MenuCommand::ListBookmarks => self.list_bookmarks(),
+            MenuCommand::ToggleBreakpoint => self.toggle_breakpoint(None),
             MenuCommand::CopyReference => self.copy_reference(false),
             _ => {}
         }

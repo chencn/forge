@@ -271,6 +271,7 @@ pub(super) fn draw_text_area(app: &mut App, frame: &mut Frame<'_>, index: usize)
             blame_hover,
             line_blame,
             problems: app.latex_problem_lines(id),
+            breakpoints: app.debug_enabled(),
             http_requests: app.http_request_lines(doc),
             http_mark: app.http_mark(id),
             lsp_action: app
@@ -284,6 +285,7 @@ pub(super) fn draw_text_area(app: &mut App, frame: &mut Frame<'_>, index: usize)
         screen.draw_open_hunk(frame);
         screen.draw_diagnostic_tints(frame);
         screen.draw_current_lines(frame);
+        screen.draw_stopped_line(frame);
         screen.draw_selections(frame);
         screen.draw_rulers(frame);
 
@@ -449,6 +451,8 @@ struct Screen<'a> {
     line_blame: Option<(usize, String)>,
     /// LaTeX 编译出错的行（从 0 起，从小到大）。
     problems: Vec<usize>,
+    /// 显示断点：调试模块已启用。
+    breakpoints: bool,
     /// `.http` 文件中请求行的行号（从 0 起，从小到大）；不是 `.http` 文件时为 `None`。
     http_requests: Option<std::rc::Rc<[usize]>>,
     /// 正在发送或刚结束的请求：（请求行的行号，按钮的样子）。
@@ -828,6 +832,22 @@ impl Screen<'_> {
         let y = self.part_y(line, part);
         let row = Rect::new(editor.x + 6.0, y, editor.w - 12.0, self.lh);
         frame.rect_clipped(row, RADIUS_ROW, self.app.palette.current_line, editor);
+    }
+
+    /// 程序停在本文件中时给停下的行铺底色。
+    fn draw_stopped_line(&self, frame: &mut Frame<'_>) {
+        let path = self.doc.path.as_deref();
+        let Some(line) = path.and_then(|path| self.app.debug_line(path)) else {
+            return;
+        };
+        if !self.shown(line) {
+            return;
+        }
+        let editor = self.editor;
+        let height = self.lh * self.doc.line_breaks(line).rows() as f32;
+        let row = Rect::new(editor.x + 6.0, self.row_y(line), editor.w - 12.0, height);
+        let color = self.app.palette.warning;
+        frame.rect_clipped(row, RADIUS_ROW, color.alpha(color.a * 0.2), editor);
     }
 
     /// 绘制主选区和其余选区。

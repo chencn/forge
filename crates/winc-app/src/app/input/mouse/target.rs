@@ -1,6 +1,7 @@
 //! 鼠标位置的目标判断：点击与悬停共用的目标判断、悬停高亮和指针样式。
 
 use super::*;
+use crate::app::BarButtonId;
 use crate::app::diff::DIFF_HSCROLL;
 use crate::app::lsp::tip::TipCard;
 
@@ -144,7 +145,7 @@ impl App {
         let l = &self.layout;
         let mut controls = vec![self.tabs.new_tab];
         controls.extend(self.tabs.list);
-        controls.extend(self.plugin_button_rects(TabBar).iter().map(|&(r, _)| r));
+        controls.extend(self.bar_button_rects());
         controls.extend(
             self.hits
                 .tabs
@@ -153,12 +154,6 @@ impl App {
         );
         if self.editor.active().is_some_and(|d| d.can_preview()) {
             controls.push(l.preview);
-        }
-        if self.may_run_active_file() {
-            controls.push(l.run_file);
-        }
-        if self.browser_page().is_some() {
-            controls.push(l.browser);
         }
         if l.terminal_return.w > 0.0 {
             controls.push(l.terminal_return);
@@ -322,9 +317,7 @@ impl App {
             Target::NewTab => Hover::NewTab,
             Target::TabList => Hover::TabList,
             Target::Preview(mode) => Hover::Preview(mode),
-            Target::Browser => Hover::Browser,
-            Target::RunFile => Hover::RunFile,
-            Target::PluginButton(bar, index) => Hover::PluginButton(bar, index),
+            Target::BarButton(id) => Hover::BarButton(id),
             Target::MarkdownLink(link) => Hover::MarkdownLink(link),
             Target::Suggest(row) => Hover::Suggest(row),
             Target::SelectionTool(tool) => Hover::SelectionTool(tool),
@@ -371,7 +364,7 @@ impl App {
             },
             Target::ChangeMark(hunk) => Hover::ChangeMark(hunk),
             Target::Editor if let Some(hit) = self.inlay_hit(x, y) => Hover::Inlay(hit.spot),
-            Target::Editor | Target::Gutter | Target::CombinedBody
+            Target::Editor | Target::Gutter | Target::CombinedBody | Target::Breakpoint(_)
                 if let Some(index) = self
                     .hits
                     .lsp_diagnostics
@@ -382,6 +375,7 @@ impl App {
             }
             Target::CombinedBody => Hover::None,
             Target::Gutter => Hover::Gutter,
+            Target::Breakpoint(line) => Hover::Breakpoint(line),
             Target::TerminalDivider(dock) => Hover::TerminalDivider(dock),
             Target::GitPanel(hit) => Hover::GitPanel(hit),
             Target::Maven(_) => Hover::None,
@@ -611,6 +605,7 @@ impl App {
                     | Scrollbar::GitPanel
                     | Scrollbar::Outline
                     | Scrollbar::LogBranches
+                    | Scrollbar::Debug(_)
             )
         };
         if let Some((bar, grab)) = self.scrollbar_at(x, y).filter(|(bar, _)| side(*bar))
@@ -654,8 +649,9 @@ impl App {
         if l.sidebar_button.contains(x, y) {
             return Target::SidebarButton;
         }
-        if let Some((bar, index)) = self.plugin_button_at(x, y) {
-            return Target::PluginButton(bar, index);
+        // 不再显示的按钮在收起的动画过程中不响应点击。
+        if let Some(id) = self.bar_button_at(x, y) {
+            return Target::BarButton(id);
         }
         if self.tabs.new_tab.contains(x, y) {
             return Target::NewTab;
@@ -673,13 +669,6 @@ impl App {
                 .min_by(|&a, &b| gap(&segments[a]).total_cmp(&gap(&segments[b])))
                 .unwrap_or(0);
             return Target::Preview([Source, Split, Preview][at]);
-        }
-        // 切换到非网页文件后，按钮收起的动画过程中不响应点击。
-        if l.browser.contains(x, y) && self.browser_page().is_some() {
-            return Target::Browser;
-        }
-        if l.run_file.contains(x, y) && self.may_run_active_file() {
-            return Target::RunFile;
         }
         if l.terminal_return.contains(x, y) && self.editor.active().is_some_and(|doc| doc.terminal)
         {
@@ -837,6 +826,9 @@ impl App {
         {
             return Target::HttpRun(line);
         }
+        if let Some(line) = self.breakpoint_slot_at(x, y) {
+            return Target::Breakpoint(line);
+        }
         if self.editor.active.is_some()
             && self.active_shows_text()
             && l.gutter.contains(x, y)
@@ -983,6 +975,15 @@ impl App {
                 let content = self.outline_max_scroll() + list.h;
                 let thumb = scrollbar_thumb(list, self.panels.outline.scroll, content)?;
                 return Some((Scrollbar::Outline, grab(y, thumb.y, thumb.h)));
+            }
+        }
+        // 调试面板的三个列表。
+        if let Some(pane) = self.debug_pane_at(x, y) {
+            let list = self.debug_parts().list(pane);
+            if x >= list.right() - SCROLLBAR_HIT {
+                let (scroll, content) = (self.debug_scroll(pane), self.debug_content(pane));
+                let thumb = scrollbar_thumb(list, scroll, content)?;
+                return Some((Scrollbar::Debug(pane), grab(y, thumb.y, thumb.h)));
             }
         }
         // 提交视图中提交历史一组的各行。
@@ -1266,11 +1267,8 @@ pub(super) enum Target {
     TabList,
     /// 标签栏右端「源代码 / 分栏 / 预览」三段切换中的一段。
     Preview(winc_editor::PreviewMode),
-    /// 标签栏右端「在浏览器中打开」。
-    Browser,
-    /// 标签栏右端「运行当前文件」。
-    RunFile,
-    PluginButton(winc_config::plugin::ButtonLocation, usize),
+    /// 栏上的内置按钮或插件按钮。
+    BarButton(BarButtonId),
     /// Markdown 预览中的链接，参数为其在本帧 `links` 中的下标。
     MarkdownLink(usize),
     /// 链接地址补全列表的一行，参数为行号。
@@ -1336,6 +1334,8 @@ pub(super) enum Target {
     HttpRun(usize),
     /// 行号栏（包含折叠箭头）。
     Gutter,
+    /// 行号栏左侧设置断点的位置，参数是行（从 0 起）。
+    Breakpoint(usize),
     /// 日志详情中的文字。
     LogText,
     Editor,

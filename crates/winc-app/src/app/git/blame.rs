@@ -198,6 +198,18 @@ impl App {
     ///
     /// 行号栏的宽度随之增加。审阅三栏里结果一栏只有窗口的三分之一宽，追溯一栏用更窄的
     /// [`REVIEW_BLAME_W`]，给正文留出位置。
+    /// 返回纵坐标 `y` 处行号栏对应的行（从 0 起），不在文本区内时为 `None`。
+    pub(in crate::app) fn gutter_line_at(&self, y: f32) -> Option<usize> {
+        let l = self.layout;
+        if y < l.text.y || y > l.text.bottom() {
+            return None;
+        }
+        let doc = self.editor.active()?;
+        let row =
+            (f64::from((y - l.text.y) / self.fonts.line_height) + doc.scroll_line).floor() as usize;
+        (row < doc.row_count()).then(|| doc.line_of_row(row))
+    }
+
     pub(crate) fn blame_width(&self) -> f32 {
         let Some(doc) = self.editor.active() else {
             return 0.0;

@@ -251,7 +251,10 @@ impl Screen<'_> {
         self.draw_change_marks(frame, row);
         self.draw_blame(frame, row);
         if line_numbers {
-            if self.doc.lsp_attached() && self.lsp_action == Some(row.line) {
+            if self.doc.lsp_attached()
+                && self.lsp_action == Some(row.line)
+                && !self.has_breakpoint(row.line)
+            {
                 *lsp_actions = Some(self.draw_quick_fix(frame, row));
             } else {
                 self.draw_bookmark(frame, row);
@@ -1242,7 +1245,7 @@ impl Screen<'_> {
         // 灯泡占用同一位置，该行有可用操作时只显示灯泡，灯泡按圆点的颜色着色。
         if let Some((_, color, nth)) = gutter
             && self.app.line_numbers_shown()
-            && !self.doc.bookmarks().contains(row.line)
+            && !self.marked(row.line)
             && self.lsp_action != Some(row.line)
         {
             let rect = self.draw_problem_dot(frame, row, color);

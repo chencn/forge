@@ -5,6 +5,8 @@
 //! [`Action`](crate::keymap::Action)，或直接修改状态。
 
 pub(crate) mod animation;
+pub(crate) mod bar_buttons;
+pub(crate) mod debug;
 pub(crate) mod diff;
 pub(crate) mod editor;
 mod fields;
@@ -37,6 +39,7 @@ use animation::{
     EXIT_FADE, FOLD_ANIMATION, PICKER_ANIMATION, POPUP_IN, POPUP_OUT, SIDEBAR_ANIMATION, TAB_SLIDE,
     TREE_ANIMATION,
 };
+pub(crate) use bar_buttons::BarButtonId;
 pub(crate) use diff::{DIFF_TEXT_PAD, DiffParts, DiffTarget, HunkKind, diff_parts};
 pub use editor::PromptKind;
 pub use editor::conflict::{ConflictAction, OverwriteChoice};
@@ -311,6 +314,16 @@ pub enum UserEvent {
     ToolChoice(Box<ToolAnswer>),
     /// 确认框中同意运行参数所指的运行配置。
     RunApproved(Box<terminal::run::RunEntry>),
+    /// 调试适配器有消息等待处理。
+    Debug,
+    /// 确认框中同意按参数所指的调试配置开始调试。
+    DebugApproved(Box<debug::DebugEntry>),
+    /// 后台生成了调试配置，尚未写入文件。
+    DebugDrafted(debug::Drafted),
+    /// 确认框中同意生成调试配置。
+    DebugDraftApproved(Box<debug::Draft>),
+    /// 后台把调试配置加到了配置文件，或没有成功。
+    DebugDraftAdded(debug::Added),
     /// 提示框中回答了是否信任 Git 仓库（第一个参数）指纹为第二个参数的配置。
     GitTrust(PathBuf, u64, bool),
     /// 已取得用户 shell 的环境，格式化工具在其 `PATH` 中查找。
@@ -606,6 +619,8 @@ pub enum Focus {
     PluginInput,
     /// 文件标签页上的内联重命名输入框。
     TabRename,
+    /// 调试面板最大化时占位，避免按键与输入法写入被遮挡的编辑区。
+    Debug,
 }
 
 impl Focus {
@@ -620,6 +635,7 @@ impl Focus {
                 | Focus::CommitList
                 | Focus::Outline
                 | Focus::Terminal
+                | Focus::Debug
         )
     }
 
@@ -816,6 +832,8 @@ enum Drag {
         start_x: f32,
         start_width: f32,
     },
+    /// 拖动调试面板子栏之间的分隔条（0 为调用栈与变量之间，1 为变量与输出之间）。
+    DebugSplitter(usize),
     /// 拖动缩略图的滑块；指针在纵坐标 `from`（逻辑像素）时，滚动位置是 `scroll`。
     Minimap {
         from: f32,
@@ -929,6 +947,8 @@ pub struct App {
     pub(crate) terminal: terminal::TerminalPanel,
     /// 当前目录的运行配置。
     pub(crate) run: terminal::run::RunConfigs,
+    /// 调试会话和调试面板（调试模块）。
+    pub(crate) debug: debug::Debugger,
     /// 右侧 Maven 工具窗口的状态与扫描结果。
     pub(crate) maven: maven::MavenState,
     /// 远端目录的项目配置（排除规则和格式化设置）。

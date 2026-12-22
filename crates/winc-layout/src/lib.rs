@@ -22,8 +22,8 @@ pub const PICKER_PAD: f32 = 6.0;
 pub const PLACES_FOOTER: f32 = 28.0;
 /// 标签栏和插件工具栏上内置按钮的数量，不含预览切换和「移至面板」。
 ///
-/// 与上游同名同值；forge 的标签栏右端仍是单独的 `browser`/`run_file` 两个按钮，
-/// 内置按钮组（调试面板等）随应用侧调试子系统移植时再接线，现只保留几何位置。
+/// 与上游同名同值；`browser`/`run_file` 是其中两个按钮的单独几何，与
+/// `bar_buttons` 中对应下标保持一致。
 pub const BAR_BUTTONS: usize = 3;
 
 mod dialog;
@@ -88,7 +88,6 @@ pub struct Layout {
     /// `App::relayout` 放置。
     pub run_file: Rect,
     /// 标签栏右端和插件工具栏上的内置按钮，不显示的为空矩形，由 `App::relayout` 放置。
-    /// 现为休眠几何（见 [`BAR_BUTTONS`]），恒为空矩形。
     pub bar_buttons: [Rect; BAR_BUTTONS],
     /// 终端或日志标签在标签栏右端的「移至面板」按钮；当前标签不是两者时为空矩形。
     pub terminal_return: Rect,

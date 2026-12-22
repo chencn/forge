@@ -206,6 +206,11 @@ impl Probe {
 }
 
 impl Manager {
+    /// 文档 `id` 是否由语言服务器导航跳转到项目外打开。
+    pub(in crate::app) fn has_navigation_origin(&self, id: DocumentId) -> bool {
+        self.navigation_origin(id).is_some()
+    }
+
     pub(super) fn navigation_origin(&self, id: DocumentId) -> Option<&NavigationOrigin> {
         let probe = self.probes.get(&id)?;
         self.origins

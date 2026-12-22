@@ -149,6 +149,14 @@ impl TabBar {
     }
 }
 
+/// 新建标签的特殊打开来源：用于区分外部导航与调试器跳转打开的文件。
+pub(in crate::app) enum OpenOrigin {
+    /// 由语言服务器导航跳转到项目外打开。
+    Lsp(LspSource),
+    /// 由调试器停在调用栈帧时打开。
+    Debug,
+}
+
 impl App {
     /// 返回坐标 (`x`, `y`) 处的标签下标，以及该点是否在该标签的关闭按钮上。
     ///
@@ -315,14 +323,14 @@ impl App {
         preview: bool,
         new: bool,
         opened: Option<winc_editor::Opened>,
-        lsp_source: Option<LspSource>,
+        origin: Option<OpenOrigin>,
     ) {
         if self.is_folder(path) {
             self.open_folder(path);
             return;
         }
 
-        self.open_file_tab(path, preview, new, opened, lsp_source);
+        self.open_file_tab(path, preview, new, opened, origin);
     }
 
     /// 打开已知是文件的路径，无须再查询它是否为目录。
@@ -332,7 +340,7 @@ impl App {
         preview: bool,
         new: bool,
         opened: Option<winc_editor::Opened>,
-        lsp_source: Option<LspSource>,
+        origin: Option<OpenOrigin>,
     ) {
         let replace = self.preview_index().map(|at| self.editor.documents[at].id);
         if replace.is_none()
@@ -352,8 +360,11 @@ impl App {
         let id = self.editor.documents[index].id;
         let pinned = self.editor.documents[index].is_pinned();
         let added = self.editor.tab_count() > count;
-        if added && let Some(source) = lsp_source {
-            self.record_lsp_origin(id, source);
+        if added && let Some(origin) = origin {
+            match origin {
+                OpenOrigin::Lsp(source) => self.record_lsp_origin(id, source),
+                OpenOrigin::Debug => self.debug.record_opened(id),
+            }
         }
         // 从别的窗格带入固定标签时，原标签的下标可能已经改变。
         if added {
@@ -412,6 +423,7 @@ impl App {
     /// `⌘P` 的文件表只更新 `from` 和 `to` 这两项；全局搜索结果重新搜索。
     pub(in crate::app) fn paths_moved(&mut self, from: &Path, to: &Path) {
         self.editor.moved(from, to);
+        self.debug_paths_moved(from, to);
         self.lsp_documents_changed();
         let relocate = |path: &mut PathBuf| {
             if let Ok(rest) = path.strip_prefix(from) {
@@ -1233,6 +1245,7 @@ impl App {
                 }
             }
         }
+        let old_path = doc.path.clone();
         let result = if user_config {
             doc.save_private(to)
         } else {
@@ -1253,6 +1266,12 @@ impl App {
                 let lost_origin = saved_as && self.forget_saved_lsp_origin(id);
                 self.lsp_saved(id);
                 self.run_file_saved(id);
+                if let Some(old) = old_path.as_deref()
+                    && self.editor.document(id).and_then(|d| d.path.as_deref()) != Some(old)
+                {
+                    self.clear_session_breakpoints(old);
+                }
+                self.send_breakpoints(id);
                 self.exclude_file_saved(id);
                 if let Some(snapshot) = self.config_snapshot(id) {
                     self.config_checked(id, snapshot.check(), true)

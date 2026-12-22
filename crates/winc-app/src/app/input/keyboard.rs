@@ -274,6 +274,7 @@ impl App {
             Focus::TabRename => self.on_key_tab_rename(event, &base, cmd),
             Focus::MavenGoal => self.on_key_maven_field(event, false, &base, cmd),
             Focus::MavenProfile => self.on_key_maven_field(event, true, &base, cmd),
+            Focus::Debug => {}
         }
     }
 

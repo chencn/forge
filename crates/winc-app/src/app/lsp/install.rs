@@ -290,6 +290,7 @@ impl App {
             config,
             detected: false,
             plugin: None,
+            debug: false,
             install: Some(index),
         });
     }

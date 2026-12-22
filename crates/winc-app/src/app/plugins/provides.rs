@@ -287,6 +287,7 @@ pub(in crate::app) fn provides(
             &plugin.language_servers,
             t!("settings-plugin-provides-servers"),
         ),
+        (&plugin.debuggers, t!("settings-plugin-provides-debuggers")),
         (
             &plugin.formatters,
             t!("settings-plugin-provides-formatters"),
@@ -366,6 +367,7 @@ fn covered_platforms(plugin: &Plugin, permission: &Permission) -> Platforms {
         }
     }
     let tools = (plugin.language_servers.iter())
+        .chain(&plugin.debuggers)
         .chain(&plugin.formatters)
         .chain(&plugin.fixers);
     for tool in tools {

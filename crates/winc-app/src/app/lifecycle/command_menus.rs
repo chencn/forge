@@ -76,6 +76,7 @@ const MENUS: [(CommandMenuKind, &[Option<Action>]); 5] = {
                 Some(ShowFiles),
                 Some(ShowOutline),
                 Some(ToggleTerminal),
+                Some(ShowDebugPanel),
                 Some(GitShowLog),
                 None,
                 Some(SplitRight),
@@ -100,7 +101,7 @@ const MENUS: [(CommandMenuKind, &[Option<Action>]); 5] = {
 const TAG_STRIDE: isize = 100;
 
 /// 建菜单时的状态：键位表、界面语言和各模块的开关；与上次相同时不重建。
-type Built = (usize, winc_i18n::Revision, [bool; 4]);
+type Built = (usize, winc_i18n::Revision, [bool; 5]);
 
 thread_local! {
     /// 上次建菜单时的状态；还没建过时为 `None`。只在主线程上使用。
@@ -117,8 +118,14 @@ impl App {
         if self.window.handle.is_none() {
             return;
         }
-        let modules = [Module::Git, Module::Terminal, Module::Remote, Module::Lsp]
-            .map(|module| self.module_enabled(Some(module)));
+        let modules = [
+            Module::Git,
+            Module::Terminal,
+            Module::Remote,
+            Module::Lsp,
+            Module::Debug,
+        ]
+        .map(|module| self.module_enabled(Some(module)));
         let table = std::sync::Arc::as_ptr(&keymap::current()).cast::<()>() as usize;
         let state = (table, winc_i18n::revision(), modules);
         if BUILT.get() == Some(state) {

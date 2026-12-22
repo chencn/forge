@@ -70,6 +70,9 @@ impl App {
             let current = self.run.current();
             return Some(current.is_some_and(|c| self.run.list.get(i) == Some(c)));
         }
+        if let MenuCommand::DebugSelect(i) = command {
+            return Some(self.debug_choice(&self.debug_choices()) == Some(i));
+        }
         if let MenuCommand::MergeBlame(part) = command {
             let id = self.editor.active()?.id;
             let panes = self.review_panes(id)?;

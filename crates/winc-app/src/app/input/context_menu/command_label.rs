@@ -134,6 +134,7 @@ pub(super) fn command_label(command: MenuCommand) -> &'static str {
         | MenuCommand::CompareWithTab(_)
         | MenuCommand::LatexProblem(_)
         | MenuCommand::RunSelect(_)
+        | MenuCommand::DebugSelect(_)
         | MenuCommand::NewTerminalShell(_)
         | MenuCommand::NewEditorTerminalShell(_)
         | MenuCommand::OpenRecentFile(_)
@@ -435,6 +436,7 @@ pub(super) fn command_label(command: MenuCommand) -> &'static str {
         MenuCommand::AddBookmark => t!("menu-add-bookmark"),
         MenuCommand::RemoveBookmark => t!("menu-remove-bookmark"),
         MenuCommand::ListBookmarks => t!("cmd-list-bookmarks"),
+        MenuCommand::ToggleBreakpoint => t!("cmd-toggle-breakpoint"),
         MenuCommand::Format => t!("cmd-format"),
         MenuCommand::CompareWithClipboard => t!("menu-compare-with-clipboard"),
         MenuCommand::CompareSelectionWithClipboard => {

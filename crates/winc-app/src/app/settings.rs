@@ -776,11 +776,6 @@ impl App {
         }
     }
 
-    /// 调试模块是否开启：配置中开启且终端模块开启（调试面板在终端面板中）。
-    pub(crate) fn debug_enabled(&self) -> bool {
-        self.config.debug_enabled == Some(true) && self.terminal_enabled()
-    }
-
     /// 返回键盘上下移动经过的设置项：搜索时为搜索结果，否则为各页的全部设置项。
     fn settings_items(&self) -> Vec<Setting> {
         let (listed, modules) = (&self.settings.listed, self.settings_modules());

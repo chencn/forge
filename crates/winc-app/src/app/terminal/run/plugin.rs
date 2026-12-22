@@ -319,6 +319,7 @@ impl App {
             config,
             detected: false,
             install: None,
+            debug: false,
             plugin: Some(Box::new(command.clone())),
         };
         Ok((entry, background))

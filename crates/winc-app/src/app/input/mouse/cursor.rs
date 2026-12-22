@@ -223,6 +223,17 @@ impl App {
             } else {
                 CursorIcon::ColResize
             }
+        } else if matches!(self.pointer.drag, Drag::DebugSplitter(_))
+            || matches!(
+                self.pointer.hover,
+                Hover::Debug(crate::app::debug::DebugHit::Splitter(_))
+            )
+        {
+            if self.debug_parts().wide {
+                CursorIcon::ColResize
+            } else {
+                CursorIcon::RowResize
+            }
         } else if matches!(self.pointer.drag, Drag::GitPanelDivider { .. })
             || self.pointer.hover == Hover::GitPanel(crate::app::git::panel::PanelHit::Divider)
         {

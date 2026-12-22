@@ -522,6 +522,7 @@ impl App {
         self.stage_closed_workspace();
         self.close_all_terminal_tabs();
         self.remove_all_tabs();
+        self.discard_debugging();
         if self.editor.workspace.is_some() {
             self.close_folder_now();
         }
@@ -698,6 +699,7 @@ impl App {
         };
         if let Some(doc) = &closed {
             self.forget_preview_tab(doc.id);
+            self.debug.forget_opened(doc.id);
             if doc.run_pane {
                 // 关闭「运行」页签只收起工具窗口，不结束仍在运行的会话。
                 self.hide_run_pane_session(doc.id);

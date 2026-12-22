@@ -229,11 +229,7 @@ fn button_tip(app: &App) -> Option<(Rect, String)> {
             }
             .to_owned(),
         ),
-        Hover::Browser => (app.layout.browser, t!("preview-browser-open").to_owned()),
-        Hover::RunFile => (
-            app.layout.run_file,
-            crate::layout::with_key(t!("cmd-run-current-file"), Some(Action::RunCurrentFile)),
-        ),
+        Hover::BarButton(id) => app.bar_button_tooltip(id)?,
         Hover::Commit(crate::app::CommitTarget::Generate) => (
             app.commit_parts().generate?,
             match app.git.commit.generating.running() {

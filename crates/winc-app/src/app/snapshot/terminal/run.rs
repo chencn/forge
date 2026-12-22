@@ -198,3 +198,71 @@ fn switching_terminal_tabs_syncs_selected_run_config() {
     assert_eq!(current(&app), "web");
     std::fs::remove_dir_all(dir).unwrap();
 }
+
+/// 最大化的调试面板盖住编辑器时，输入不得写入被盖住的文档。
+#[test]
+fn typing_in_a_maximized_debug_panel_leaves_the_document_alone() {
+    let dir = sample_folder("debug-focus-safety");
+    let main = dir.join("main.py");
+    std::fs::write(&main, "a = 1\n").unwrap();
+    let mut app = app_with(&main, false);
+    app.config.terminal_enabled = Some(true);
+    app.config.debug_enabled = Some(true);
+
+    app.show_debug_tab();
+    app.toggle_terminal_maximized();
+    assert_eq!(app.focus, Focus::Debug);
+    app.on_ime(winit::event::Ime::Commit("hidden".into()));
+    let text = app.editor.active().unwrap().text();
+    assert_eq!(text.rope().unwrap().to_string(), "a = 1\n");
+
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// 竖向终端标签模式下，顶栏左侧的辅助标签（搜索、调试等）不得与运行配置按钮重叠。
+#[test]
+fn vertical_terminal_run_buttons_do_not_overlap_aux_tabs() {
+    use crate::app::terminal::HeaderHit;
+
+    let (mut app, dir) = app_with_configs("run-vertical-aux-no-overlap");
+    app.config.terminal_vertical_tabs = Some(true);
+    app.config.debug_enabled = Some(true);
+    let _term = show_terminal(&mut app, "$ ");
+    app.show_debug_tab();
+    app.debug.panel.in_panel = false;
+    app.activate_terminal_tab(0);
+    app.relayout();
+    paint(&mut app);
+
+    let hit_x = |pred: fn(HeaderHit) -> bool, right: bool| {
+        app.hits
+            .terminal
+            .iter()
+            .filter_map(|&(rect, hit)| {
+                pred(hit).then_some(if right { rect.right() } else { rect.x })
+            })
+            .reduce(if right { f32::max } else { f32::min })
+    };
+    let aux_right = hit_x(|h| matches!(h, HeaderHit::AuxTab(_)), true).expect("aux tab hit");
+    let run_left = hit_x(|h| matches!(h, HeaderHit::Run(_)), false).expect("run button hit");
+    let run_right = hit_x(|h| matches!(h, HeaderHit::Run(_)), true).expect("run button hit");
+    let tools_left = hit_x(
+        |h| {
+            matches!(
+                h,
+                HeaderHit::Split
+                    | HeaderHit::Editor
+                    | HeaderHit::Maximize
+                    | HeaderHit::Position
+                    | HeaderHit::Hide
+            )
+        },
+        false,
+    )
+    .expect("right tool hit");
+    assert!(
+        run_left >= aux_right && run_right <= tools_left,
+        "run controls ({run_left}..{run_right}) overlap aux ({aux_right}) or tools ({tools_left})"
+    );
+    std::fs::remove_dir_all(dir).unwrap();
+}

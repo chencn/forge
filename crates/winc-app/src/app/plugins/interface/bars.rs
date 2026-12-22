@@ -7,6 +7,7 @@ use super::icons::{ICON_EDGE, tinted};
 use super::overflow::{MORE_BUTTON, place_toolbar};
 use super::selection::SelectionKey;
 use super::*;
+use crate::app::bar_buttons::PLACED;
 use crate::theme::{BUTTON, BUTTON_SMALL, TAB_GAP};
 
 type ButtonId = (ButtonLocation, usize);
@@ -55,7 +56,6 @@ pub(in crate::app) struct WindowInterface {
     pub(super) toolbar_folded: Vec<usize>,
     /// 打开着的「更多」菜单各项所指按钮的标识，下标即菜单项的参数。
     pub(super) overflow_menu: Vec<super::ButtonKey>,
-    pressed: Option<ButtonId>,
     scale: u32,
     icon_request: Option<Instant>,
     masks: [Vec<Option<Arc<Pixels>>>; ButtonLocation::COUNT],
@@ -95,7 +95,6 @@ impl App {
             ui.toolbar_rects.clear();
             ui.toolbar_folded.clear();
             ui.masks.iter_mut().for_each(Vec::clear);
-            ui.pressed = None;
             let active = &plugins.active.interface;
             let root = self.editor.root();
             if !active.tracks_root()
@@ -229,9 +228,7 @@ impl App {
             let buttons = std::array::from_fn(make);
             if let Some(plugins) = &mut self.plugins {
                 let ui = &mut plugins.interface;
-                if ui.context.as_ref().map(|old| old.doc) != context.as_ref().map(|new| new.doc) {
-                    ui.pressed = None;
-                }
+                if ui.context.as_ref().map(|old| old.doc) != context.as_ref().map(|new| new.doc) {}
                 ui.context = context;
                 ui.appearance = Some(appearance);
                 ui.buttons = buttons;
@@ -337,7 +334,13 @@ impl App {
             area.w -= button.width + TAB_GAP;
             ui.tab_rects.push((rect, button.index));
         }
-        let bar = self.layout.plugin_toolbar;
+        // 工具栏右端已由内置按钮占用。
+        let builtins = (self.layout.bar_buttons.iter().zip(&PLACED))
+            .filter(|(rect, button)| button.bar == ButtonLocation::Toolbar && rect.w > 0.0)
+            .map(|(rect, _)| rect.w + TAB_GAP)
+            .sum::<f32>();
+        let mut bar = self.layout.plugin_toolbar;
+        bar.w = (bar.w - builtins).max(0.0);
         let buttons: Vec<(usize, f32)> = (ui.buttons[ButtonLocation::Toolbar as usize].iter())
             .map(|button| (button.index, button.width))
             .collect();
@@ -365,39 +368,6 @@ impl App {
                 index == MORE_BUTTON
                     || (self.visible_plugin_buttons(bar).iter()).any(|button| button.index == index)
             })
-    }
-
-    pub(crate) fn plugin_button_pressed(&self, bar: ButtonLocation, index: usize) -> bool {
-        self.plugins
-            .as_ref()
-            .is_some_and(|p| p.interface.pressed == Some((bar, index)))
-    }
-
-    /// 按下插件按钮。按下工具栏的「更多」按钮时随即弹出收起按钮的菜单。
-    pub(in crate::app) fn press_plugin_button(&mut self, bar: ButtonLocation, index: usize) {
-        if index == MORE_BUTTON {
-            self.open_plugin_overflow_menu();
-        } else if let Some(plugins) = &mut self.plugins {
-            plugins.interface.pressed = Some((bar, index));
-            self.request_redraw();
-        }
-    }
-
-    pub(in crate::app) fn release_plugin_button(&mut self) -> bool {
-        let Some(pressed) = self
-            .plugins
-            .as_mut()
-            .and_then(|p| p.interface.pressed.take())
-        else {
-            return false;
-        };
-        let (x, y) = self.pointer.mouse;
-        if self.plugin_button_at(x, y) == Some(pressed) {
-            let (bar, index) = pressed;
-            self.run_plugin_button(bar, index);
-        }
-        self.request_redraw();
-        true
     }
 
     /// 返回栏 `bar` 上第 `index` 个按钮运行的插件命令的完整标识，按钮不运行插件命令时为

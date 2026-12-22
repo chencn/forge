@@ -64,12 +64,8 @@ pub enum Hover {
     TabList,
     /// 标签栏右端「源代码 / 分栏 / 预览」三段切换中的一段。
     Preview(winc_editor::PreviewMode),
-    /// 标签栏右端「在浏览器中打开」。
-    Browser,
-    /// 标签栏右端「运行当前文件」。
-    RunFile,
-    /// 插件提供的栏按钮。
-    PluginButton(winc_config::plugin::ButtonLocation, usize),
+    /// 栏上的内置按钮或插件按钮。
+    BarButton(BarButtonId),
     /// Markdown 预览里的链接（`MarkdownPreview::links` 的序号）。
     MarkdownLink(usize),
     /// 链接地址补全列表的第几行。
@@ -116,6 +112,10 @@ pub enum Hover {
     GitPanel(git::panel::PanelHit),
     /// 文件视图中大纲标题行的上沿（上下拖动可调整大纲的高度）。
     OutlineDivider,
+    /// 调试面板中的按钮或行。
+    Debug(debug::DebugHit),
+    /// 行号栏左侧设置断点的位置，参数是行（从 0 起）。
+    Breakpoint(usize),
     /// 提交视图中工作树或储藏区域的上沿分隔线（上下拖动可调整该区域的高度）。
     CommitDrawerDivider(git::commit::CommitDrawer),
     /// 分栏预览中间的分隔线（左右拖动可调整两侧的宽度）。
@@ -221,6 +221,7 @@ impl Hover {
                         | StatusItem::Notices
                         | StatusItem::Lsp
                         | StatusItem::Settings
+                        | StatusItem::Debug
                 )
                 | Hover::StatusMessage
                 | Hover::Start(StartAction::Recent(_) | StartAction::RecentFile(_))
@@ -243,9 +244,18 @@ impl Hover {
                 | Hover::TabList
                 | Hover::Preview(_)
                 | Hover::GifToggle
-                | Hover::Browser
-                | Hover::RunFile
-                | Hover::PluginButton(..)
+                | Hover::BarButton(_)
+                | Hover::Debug(
+                    debug::DebugHit::Start
+                        | debug::DebugHit::Pause
+                        | debug::DebugHit::Step(_)
+                        | debug::DebugHit::Restart
+                        | debug::DebugHit::Stop
+                        | debug::DebugHit::Variable(_)
+                        | debug::DebugHit::CopyVariable(_)
+                        | debug::DebugHit::CopyOutput
+                        | debug::DebugHit::ClearOutput
+                )
                 | Hover::Rail(_)
                 | Hover::Toolbar(_)
                 | Hover::Outline(OutlineTarget::FoldAll)

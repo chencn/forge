@@ -571,6 +571,7 @@ impl App {
             detected: true,
             install: None,
             plugin: None,
+            debug: false,
         };
         self.start_run(entry);
     }

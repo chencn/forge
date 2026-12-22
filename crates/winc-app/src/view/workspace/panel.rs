@@ -912,7 +912,18 @@ pub(in crate::view) fn tooltip(app: &App) -> Option<(Rect, String)> {
     use crate::layout::with_key;
     match app.pointer.hover {
         Hover::TerminalHeader(hit) => terminal_tips::header_tip(app, hit),
-        Hover::PluginButton(bar, index) => app.plugin_button_tooltip(bar, index),
+        Hover::Debug(target) => {
+            let rect = app.hits.debug.iter().find(|(_, t)| *t == target)?.0;
+            Some((rect, app.debug_tip(target)?))
+        }
+        Hover::Status(item @ crate::app::StatusItem::Debug) => {
+            let rect = app.hits.status.iter().find(|(_, i)| *i == item)?.0;
+            let label = app.debug_name().map_or_else(
+                || t!("debug-title").to_owned(),
+                |name| format!("{} · {name}", t!("debug-title")),
+            );
+            Some((rect, label))
+        }
         Hover::Status(item @ crate::app::StatusItem::Maven) => {
             let rect = app.hits.status.iter().find(|(_, i)| *i == item)?.0;
             Some((rect, t!("workspace-tip-maven").to_owned()))

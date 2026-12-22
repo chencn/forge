@@ -181,6 +181,10 @@ pub enum MenuTarget {
     LspActions,
     /// 终端面板标签栏上的运行配置列表。
     RunConfigs,
+    /// 调试面板工具栏上的调试配置列表。
+    DebugConfigs,
+    /// 调试面板变量行：复制变量值。
+    DebugVariable(String),
     /// 运行窗口动作条的「更多」。
     RunMore,
     /// Maven 工具窗口标题栏的「更多」。

@@ -27,6 +27,7 @@ use crate::theme::*;
 
 mod alert;
 mod avatar;
+mod bar_buttons;
 mod controls;
 mod dialog;
 mod diff;
@@ -36,7 +37,6 @@ mod find_bar;
 mod git;
 mod maven;
 mod overlays;
-mod plugin_buttons;
 mod plugin_input;
 mod popover;
 mod popup_menu;
@@ -354,7 +354,7 @@ fn draw_editor(app: &mut App, frame: &mut Frame<'_>) {
 fn draw_pane(app: &mut App, frame: &mut Frame<'_>, front: bool) {
     draw_top_bar(app, frame);
     if front {
-        plugin_buttons::draw_toolbar(app, frame);
+        bar_buttons::draw_toolbar(app, frame);
         app.sync_merge_panes();
     }
     draw_editor(app, frame);

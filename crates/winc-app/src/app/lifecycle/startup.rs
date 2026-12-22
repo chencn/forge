@@ -59,6 +59,7 @@ impl App {
             terminal: terminal::TerminalPanel::default(),
             run: terminal::run::RunConfigs::default(),
             maven: maven::MavenState::default(),
+            debug: Default::default(),
             remote_projects: Default::default(),
             store: crate::app::settings::Store {
                 problems: Vec::new(),

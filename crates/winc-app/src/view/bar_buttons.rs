@@ -1,8 +1,10 @@
-//! 使用栏上的按钮底色绘制插件图标和文字。
+//! 绘制各栏上的内置按钮和插件按钮，两者使用同样的底色和悬停效果。
 
 use winc_config::plugin::ButtonLocation;
 
 use super::*;
+use crate::app::BarButtonId;
+use crate::app::bar_buttons::{BuiltinButton, PLACED};
 use crate::app::plugins::{ICON_EDGE, MORE_BUTTON, VisibleButton};
 
 pub(super) fn draw_placed_buttons(
@@ -11,6 +13,11 @@ pub(super) fn draw_placed_buttons(
     bar: ButtonLocation,
     area: Rect,
 ) {
+    for (&rect, button) in app.layout.bar_buttons.iter().zip(&PLACED) {
+        if button.bar == bar && rect.w > 0.0 {
+            draw_builtin(app, frame, button, rect, area);
+        }
+    }
     let buttons = app.visible_plugin_buttons(bar);
     for &(button, index) in app.plugin_button_rects(bar) {
         if index == MORE_BUTTON {
@@ -25,7 +32,7 @@ pub(super) fn draw_placed_buttons(
 fn draw_more(app: &App, frame: &mut Frame<'_>, bar: ButtonLocation, rect: Rect, clip: Rect) {
     let p = &app.palette;
     let open = app.overlays.menu_button == Some(MenuButton::PluginOverflow);
-    let hovered = app.pointer.hover == Hover::PluginButton(bar, MORE_BUTTON);
+    let hovered = app.pointer.hover == Hover::BarButton(BarButtonId::Plugin(bar, MORE_BUTTON));
     draw_button(frame, p, rect, clip, hovered, open);
     let color = if hovered || open {
         p.text
@@ -79,8 +86,9 @@ fn draw(
     clip: Rect,
 ) {
     let p = &app.palette;
-    let hovered = app.pointer.hover == Hover::PluginButton(bar, content.index);
-    let pressed = hovered && app.plugin_button_pressed(bar, content.index);
+    let id = BarButtonId::Plugin(bar, content.index);
+    let hovered = app.pointer.hover == Hover::BarButton(id);
+    let pressed = hovered && app.bar_button_pressed(id);
     draw_button(frame, p, rect, clip, hovered, pressed);
     let clip = rect.intersect(clip);
     // 命令正在后台运行时显示转动的圆弧，悬停时显示停止图标，点击即停止。
@@ -113,4 +121,23 @@ fn draw(
         let color = if hovered { p.text } else { p.text_muted };
         label(frame, app, size, (x, rect), &text, color, clip);
     }
+}
+
+/// 绘制内置按钮 `button`：出现、消失时图标和底色随比例淡入淡出，图标随之缩放。
+fn draw_builtin(app: &App, frame: &mut Frame<'_>, button: &BuiltinButton, rect: Rect, clip: Rect) {
+    let p = &*app.palette;
+    let id = BarButtonId::Builtin(button.action);
+    let hovered = button.present(app) && app.pointer.hover == Hover::BarButton(id);
+    let look = (button.look)(app);
+    let pressed = look.pressed || hovered && app.bar_button_pressed(id);
+    let color = look.color.unwrap_or(match hovered {
+        true => p.text,
+        false => p.text_muted,
+    });
+    let (share, opacity) = button.reveal(app);
+    frame.with_opacity(opacity, |frame| {
+        draw_button(frame, p, rect, clip, hovered, pressed);
+        let clip = rect.intersect(clip);
+        (look.icon)(frame, center(rect), 0.6 + 0.4 * share, color, clip);
+    });
 }

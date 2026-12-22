@@ -320,13 +320,17 @@ pub(crate) fn restore_prepared(
     let earlier: Vec<DocumentId> = editor.tabs().iter().map(|doc| doc.id).collect();
     let earlier_active = editor.active().map(|doc| doc.id);
     let mut active = None;
-    // 先恢复书签和折叠的块，之后打开各文件时由文件自行取用。
+    // 先恢复书签、断点和折叠的块，之后打开各文件时由文件自行取用。
     if let Some(session) = session {
         editor.bookmarks = session
             .bookmarks
             .iter()
             .map(|(path, lines)| (path.clone(), Bookmarks::from_lines(lines.clone())))
             .collect();
+        for (path, lines) in &session.breakpoints {
+            let marks = editor.bookmarks.entry(path.clone()).or_default();
+            marks.set_breakpoints(lines.clone());
+        }
         editor.folds = session.folds.iter().cloned().collect();
     }
 

@@ -51,6 +51,8 @@ pub enum StatusItem {
     ReadOnly,
     /// 有未经查看即收起的警告或出错时的提醒：点击列出最近的提示。
     Notices,
+    /// 调试会话活跃或构建中时的状态入口：点击重新呼出调试面板。
+    Debug,
 }
 
 /// 返回状态栏上显示的缩进文案，例如「空格: 4」「制表符长度: 4」。
@@ -86,6 +88,9 @@ impl App {
         }
         if item == StatusItem::Maven {
             return self.toggle_maven_open();
+        }
+        if item == StatusItem::Debug {
+            return self.show_debug_tab();
         }
         // 面板开着时点在面板外先关掉它（`click_picker`），再点击一次才展开：点分支名就是开和关。
         if item == StatusItem::Branch {
@@ -140,6 +145,7 @@ impl App {
                 | StatusItem::Maven
                 | StatusItem::Notices
                 | StatusItem::Settings
+                | StatusItem::Debug
                 | StatusItem::Update,
                 _,
             ) => return,

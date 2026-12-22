@@ -33,16 +33,18 @@ impl App {
             return false;
         }
         let (x, y) = self.pointer.mouse;
+        let target = self.target_at(x, y);
+        if let Target::BarButton(id) = target {
+            return Self::bar_button_waits(id);
+        }
         matches!(
-            self.target_at(x, y),
+            target,
             Target::NoticeButton(..)
                 | Target::NoticeClose(_)
                 | Target::TreeTool(_)
                 | Target::SidebarButton
                 | Target::NewTab
                 | Target::Preview(_)
-                | Target::Browser
-                | Target::RunFile
                 | Target::Toolbar(
                     crate::app::ToolbarButton::Run
                         | crate::app::ToolbarButton::Stop
@@ -531,7 +533,8 @@ impl App {
                 | Scrollbar::Outline
                 | Scrollbar::CommitHistory
                 | Scrollbar::GitPanel
-                | Scrollbar::LogBranches),
+                | Scrollbar::LogBranches
+                | Scrollbar::Debug(_)),
                 grab,
             ) => {
                 self.grab_scrollbar(bar, grab);
@@ -609,9 +612,7 @@ impl App {
             Target::NewTab => self.press_new_tab(),
             Target::TabList => self.open_tab_list_menu(),
             Target::Preview(mode) => self.choose_preview_mode(mode),
-            Target::Browser => self.open_in_browser(),
-            Target::RunFile => self.run_active_file(),
-            Target::PluginButton(bar, index) => self.press_plugin_button(bar, index),
+            Target::BarButton(id) => self.click_bar_button(id),
             Target::MarkdownLink(link) => self.open_markdown_link(link),
             Target::MarkdownToc(target) => self.press_toc(target),
             Target::MarkdownText(_) => self.click_markdown(x, y),
@@ -793,6 +794,7 @@ impl App {
                 self.show_whole_line(line);
             }
             Target::Blame(line) => self.click_blame(line),
+            Target::Breakpoint(line) => self.toggle_breakpoint(Some(line)),
             // 行尾标注只在按住主修饰键时查看提交，普通点击与点行尾空白相同。
             Target::InlineBlame(line) if self.command_held() => self.click_blame(line),
             Target::ChangeMark(_) => {

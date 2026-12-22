@@ -600,9 +600,14 @@ fn git_refresh_log_action_scoped_to_log_view_and_bound_in_presets() {
         );
 
         let win = preset.bindings(Os::Windows);
+        // VS Code 方案的 `F5` 在日志视图之外开始调试。
+        let mut expected = vec![Action::GitRefreshLog];
+        if preset == Preset::VsCode {
+            expected.push(Action::StartDebugging);
+        }
         assert_eq!(
             lookup(&win, f5, None, Context::Editor),
-            Lookup::Run(vec![Action::GitRefreshLog])
+            Lookup::Run(expected)
         );
     }
 

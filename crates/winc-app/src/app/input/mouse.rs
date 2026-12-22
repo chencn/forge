@@ -18,7 +18,6 @@ use std::time::Instant;
 use winit::event::{MouseButton, MouseScrollDelta, TouchPhase};
 use winit::window::CursorIcon;
 
-use winc_config::plugin::ButtonLocation::TabBar;
 use winc_core::{Lines, Selection, movement};
 
 use crate::app::{
@@ -51,10 +50,6 @@ impl App {
             self.release_button();
         }
         if button == MouseButton::Left && self.release_settings_plugin_button() {
-            self.finish_press(button);
-            return;
-        }
-        if button == MouseButton::Left && self.release_plugin_button() {
             self.finish_press(button);
             return;
         }
@@ -288,7 +283,7 @@ impl App {
             Target::Editor if self.on_pdf_body() => Some(Zoomed::Pdf),
             Target::Picture => Some(Zoomed::Picture),
             Target::MarkdownText(_) => Some(Zoomed::Markdown),
-            Target::Editor | Target::Gutter => Some(Zoomed::Editor),
+            Target::Editor | Target::Gutter | Target::Breakpoint(_) => Some(Zoomed::Editor),
             Target::Terminal | Target::TerminalBlock(_) => Some(Zoomed::Terminal),
             _ => None,
         };
@@ -342,7 +337,7 @@ impl App {
         match self.target_at(self.pointer.mouse.0, self.pointer.mouse.1) {
             Target::MarkdownText(_) => Some(Zoomed::Markdown),
             Target::Editor if self.on_pdf_body() => None,
-            Target::Editor | Target::Gutter => Some(Zoomed::Editor),
+            Target::Editor | Target::Gutter | Target::Breakpoint(_) => Some(Zoomed::Editor),
             Target::Terminal | Target::TerminalBlock(_) => Some(Zoomed::Terminal),
             _ => None,
         }

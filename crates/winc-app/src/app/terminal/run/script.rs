@@ -10,6 +10,17 @@ use super::{RunEntry, ShellKind, launch_kind, quote};
 use crate::app::App;
 use crate::app::terminal::helper::{Integration, default_shell_applies, launch, os_bytes};
 
+/// 返回在 shell `kind` 中调用程序 `program` 的写法：加引号，PowerShell 与 Nushell 中带引号的
+/// 路径还要加调用前缀。
+pub(super) fn program_word(program: &str, kind: ShellKind) -> String {
+    let quoted = quote(program, kind);
+    match kind {
+        ShellKind::PowerShell if quoted.starts_with('\'') => format!("& {quoted}"),
+        ShellKind::Nu if quoted.starts_with('"') => format!("^{quoted}"),
+        _ => quoted,
+    }
+}
+
 /// 脚本的种类，决定交给哪个程序运行（见 [`script_kind`]）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Script {
@@ -47,13 +58,7 @@ impl Python {
         let (name, depth) = match self {
             Python::Command(command) => return command.into(),
             Python::Chosen(python) => {
-                let quoted = quote(&python.to_string_lossy(), kind);
-                return match kind {
-                    ShellKind::PowerShell if quoted.starts_with('\'') => format!("& {quoted}"),
-                    ShellKind::Nu if quoted.starts_with('"') => format!("^{quoted}"),
-                    _ => quoted,
-                }
-                .into();
+                return program_word(&python.to_string_lossy(), kind).into();
             }
             Python::Venv(name, depth) => (name, depth),
         };
@@ -235,6 +240,7 @@ impl App {
             folder: folder.to_path_buf(),
             config,
             plugin: None,
+            debug: false,
             detected: false,
             install: None,
         })

@@ -24,10 +24,12 @@ use super::groups::TermGroup;
 use super::helper::{Integration, Launch, default_shell_applies, environment, launch, os_bytes};
 use super::{HeaderHit, TermTab};
 use crate::app::NoticeKind;
+use crate::app::debug::DebugEntry;
 use crate::app::input::context_menu::menu_below;
 use crate::app::input::context_menu::{MenuButton, MenuTarget};
 use crate::app::{App, Focus, UserEvent};
 
+mod debug;
 mod plugin;
 
 #[cfg(all(test, unix))]
@@ -61,6 +63,8 @@ pub(crate) struct RunEntry {
     pub install: Option<u8>,
     /// 插件命令的完整标识，项目配置没有该标识。
     pub plugin: Option<Box<crate::app::plugins::PluginCommand>>,
+    /// 由调试模块启动，与同名的项目配置区分。
+    pub debug: bool,
 }
 
 impl RunEntry {
@@ -319,9 +323,23 @@ impl RunEntry {
     fn same(&self, folder: &Path, name: &str, cwd: Option<&str>) -> bool {
         self.install.is_none()
             && self.plugin.is_none()
+            && !self.debug
             && self.folder == folder
             && self.config.name == name
             && self.config.cwd.as_deref() == cwd
+    }
+
+    /// 是否与 `entry` 是同一个项目配置，或同一个由调试模块启动的命令。
+    fn matches(&self, entry: &Self) -> bool {
+        if self.debug && entry.debug {
+            return self.folder == entry.folder && self.config.name == entry.config.name;
+        }
+        !entry.debug
+            && self.same(
+                &entry.folder,
+                &entry.config.name,
+                entry.config.cwd.as_deref(),
+            )
     }
 }
 
@@ -431,6 +449,7 @@ struct Loaded {
     load: u64,
     folders: Vec<PathBuf>,
     list: Vec<RunEntry>,
+    debug: Vec<DebugEntry>,
     /// 遇到的问题，每项是一条完整的提示。
     problems: Vec<ConfigProblem>,
     /// 读取之前新建了哪个目录的配置文件，以及结果（是否新建）：见 [`App::edit_run_configs`]。
@@ -471,11 +490,18 @@ impl RunConfigs {
 
 /// 读取目录 `folders` 中的运行配置，返回各目录的配置和遇到的问题；`folders` 的第一个是打开的
 /// 目录。
-fn load_folders(folders: &[PathBuf]) -> (Vec<RunEntry>, Vec<ConfigProblem>) {
+fn load_folders(folders: &[PathBuf]) -> (Vec<RunEntry>, Vec<DebugEntry>, Vec<ConfigProblem>) {
     let mut entries = Vec::new();
+    let mut debug_entries = Vec::new();
     let mut messages = Vec::new();
     for folder in folders {
-        let (mut list, _, problems) = load_run_configs(folder);
+        let (mut list, debug_list, problems) = load_run_configs(folder);
+        debug_entries.extend(debug_list.into_iter().map(|config| DebugEntry {
+            folder: folder.clone(),
+            config,
+            file: false,
+            target: None,
+        }));
         // 配置文件优先；没有文件时列出识别到的命令。文件存在但为空时尊重用户的选择。
         let detected = !winc_backend::fs::exists(run_configs_path(folder));
         if detected {
@@ -487,11 +513,12 @@ fn load_folders(folders: &[PathBuf]) -> (Vec<RunEntry>, Vec<ConfigProblem>) {
             detected,
             install: None,
             plugin: None,
+            debug: false,
         }));
         messages.extend(problems);
     }
     messages.sort_by(|a, b| a.path.cmp(&b.path));
-    (entries, messages)
+    (entries, debug_entries, messages)
 }
 
 /// 等辅助进程准备好、知道面板尺寸以后要启动的配置。
@@ -831,7 +858,10 @@ impl App {
 
     /// 同 [`App::reload_run_configs`]，配置读好换上后在界面线程上调用 `after`；期间换了目录时
     /// 不调用。
-    fn reload_run_configs_then(&mut self, after: impl FnOnce(&mut App) + 'static) {
+    pub(in crate::app) fn reload_run_configs_then(
+        &mut self,
+        after: impl FnOnce(&mut App) + 'static,
+    ) {
         self.load_run_configs_then(None, after);
     }
 
@@ -847,6 +877,7 @@ impl App {
         let load = self.run.loads;
         let folders = self.run_folders();
         if folders.is_empty() && create.is_none() {
+            self.debug.entries.clear();
             self.run_configs_loaded(Vec::new(), Vec::new());
             return;
         }
@@ -856,11 +887,12 @@ impl App {
                 let result = create_run_configs(&folder);
                 (folder, result)
             });
-            let (list, problems) = load_folders(&folders);
+            let (list, debug, problems) = load_folders(&folders);
             let _ = sender.send(Loaded {
                 load,
                 folders,
                 list,
+                debug,
                 problems,
                 created,
             });
@@ -868,7 +900,7 @@ impl App {
     }
 
     /// 返回读取运行配置的目录：打开的目录在前，其后是附加的目录；终端模块关着时为空。
-    fn run_folders(&self) -> Vec<PathBuf> {
+    pub(in crate::app) fn run_folders(&self) -> Vec<PathBuf> {
         let workspace = self.editor.workspace.as_ref();
         let folders = workspace.filter(|_| self.terminal_enabled()).into_iter();
         folders
@@ -887,6 +919,7 @@ impl App {
                 continue;
             }
             if self.run_folders() == loaded.folders {
+                self.debug.entries = loaded.debug;
                 self.run_configs_loaded(loaded.list, loaded.problems);
             } else {
                 self.run.after.clear();
@@ -921,6 +954,7 @@ impl App {
             .zip(folder.or(root))
             .map(|(name, folder)| (folder, name, cwd));
         self.run.synced_tab = None;
+        self.debug.entries.clear();
         self.run.list.clear();
         self.run.after.clear();
         self.reload_run_configs();
@@ -970,13 +1004,8 @@ impl App {
         if self.terminal.crashed {
             return None;
         }
-        let (folder, name, cwd) = (
-            &entry.folder,
-            entry.config.name.as_str(),
-            entry.config.cwd.as_deref(),
-        );
         let running = |tab: &TermTab| {
-            tab.ended.is_none() && tab.run.as_ref().is_some_and(|r| r.same(folder, name, cwd))
+            tab.ended.is_none() && tab.run.as_ref().is_some_and(|r| r.matches(entry))
         };
         (0..self.terminal.group_count()).find_map(|at| {
             let index = self.terminal.group_tabs(at).iter().position(running)?;
@@ -1087,11 +1116,7 @@ impl App {
             self.restart_terminal_tab();
         }
         // 这个配置的标签在别的栏里：改用那一栏，在原来的标签里重新运行。
-        let (folder, name, cwd) = (
-            &entry.folder,
-            entry.config.name.as_str(),
-            entry.config.cwd.as_deref(),
-        );
+        let folder = &entry.folder;
         let has = |tab: &TermTab| {
             tab.run.as_ref().is_some_and(|run| {
                 if entry.install.is_some() {
@@ -1100,7 +1125,7 @@ impl App {
                     run.plugin.as_ref().is_some_and(|old| old.id == plugin.id)
                         && run.folder == *folder
                 } else {
-                    run.same(folder, name, cwd)
+                    run.matches(&entry)
                 }
             })
         };
@@ -1233,6 +1258,13 @@ impl App {
                 client.send(&ToHelper::Stop { tab: id });
             }
         });
+    }
+
+    /// 停止配置 `entry` 正在跑的标签（调试模块的构建或被调试程序），标签保留。
+    fn stop_config(&mut self, entry: &RunEntry) {
+        if let Some((at, index)) = self.running_config(entry) {
+            self.stop_run_tab(at, index);
+        }
     }
 
     /// 停止当前选中的配置，标签保留。
@@ -1597,6 +1629,7 @@ impl App {
         let cwd = run.config.cwd.as_deref();
         if run.install.is_some()
             || run.plugin.is_some()
+            || run.debug
             || !self
                 .run
                 .list
@@ -1621,9 +1654,13 @@ impl App {
     /// 后打开（[`App::run_configs_created`]）。
     pub(in crate::app) fn edit_run_configs(&mut self) {
         let current = self.run.current().map(|entry| entry.folder.clone());
-        let Some(folder) = current.or_else(|| self.editor.root().map(Path::to_path_buf)) else {
-            return;
-        };
+        if let Some(folder) = current.or_else(|| self.editor.root().map(Path::to_path_buf)) {
+            self.edit_run_configs_in(folder);
+        }
+    }
+
+    /// 同 [`App::edit_run_configs`]，打开目录 `folder` 的配置文件。
+    pub(in crate::app) fn edit_run_configs_in(&mut self, folder: PathBuf) {
         self.load_run_configs_then(Some(folder), |_| {});
     }
 
@@ -1633,7 +1670,7 @@ impl App {
         match result {
             Ok(created) => {
                 self.open_path(&run_configs_path(&folder));
-                // 刚生成的命令来自 Winc，文件也已打开在用户面前。
+                // 刚生成的命令来自 Forge，文件也已打开在用户面前。
                 if created {
                     let trust = move |app: &mut App| app.trust_run_configs(&folder);
                     self.run.after.push(Box::new(trust));
@@ -1685,6 +1722,7 @@ impl App {
 
     /// 编号是 `id` 的运行配置标签的程序退出了：不在眼前时用标签上的小点提醒，失败时再提示一声。
     pub(super) fn run_tab_exited(&mut self, id: u16, code: i32) {
+        self.debug_build_exited(id, code);
         let ran = (code == 0)
             .then(|| self.terminal.by_id(id).filter(|tab| !tab.stopped))
             .flatten()

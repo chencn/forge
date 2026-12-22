@@ -240,11 +240,15 @@ impl App {
     }
 
     /// 记下第 `index` 个标签的文件此刻打开，稍后随现场一并写入最近文件（见
-    /// [`Self::take_recent_files`]），切换标签不必每次写状态文件。预览标签、比较和终端不记，
-    /// 设置中停用了记录最近打开的文件时都不记。
+    /// [`Self::take_recent_files`]），切换标签不必每次写状态文件。预览标签、比较、终端、
+    /// 通过 LSP 跳转到项目外或由调试器打开的标签，以及设置中停用了记录最近打开的文件时都不记。
     pub(in crate::app) fn queue_recent_file(&mut self, index: usize) {
         let doc = &self.editor.documents[index];
-        let skipped = self.preview_index() == Some(index) || doc.diff.is_some() || doc.terminal;
+        let skipped = self.preview_index() == Some(index)
+            || doc.diff.is_some()
+            || doc.terminal
+            || self.lsp.has_navigation_origin(doc.id)
+            || self.debug.has_opened(doc.id);
         if skipped || !self.records_recent_files() {
             return;
         }
@@ -485,5 +489,31 @@ impl App {
             selected.min(self.overlays.picker.hits.len().saturating_sub(1));
         self.relayout();
         self.request_redraw();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn debugger_opened_external_file_is_not_queued_as_recent_file() {
+        let dir = std::env::temp_dir().join(format!("forge-debug-recent-{}", std::process::id()));
+        let stdlib = dir.join("stdlib.py");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(&stdlib, "x = 1\n").unwrap();
+
+        let mut app = App::for_test(
+            winc_editor::Editor::default(),
+            winc_config::Config::default(),
+        );
+        app.open_debug_path_then(&stdlib, |_| {});
+        assert!(app.history.pending_recent.is_empty());
+
+        let index = app.editor.active.unwrap();
+        app.queue_recent_file(index);
+        assert!(app.history.pending_recent.is_empty());
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
