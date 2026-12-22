@@ -14,10 +14,15 @@ release_dir="target/$target/release"
 workdir=$(mktemp -d)
 rootfs=
 trap 'rm -rf -- "$workdir" ${rootfs:+"$rootfs"}' EXIT
-install -m755 "$release_dir/winc" "$release_dir/winc-pty" -t "$workdir"
+install -m755 "$release_dir/forge" "$workdir/winc"
+install -m755 "$release_dir/winc-pty" -t "$workdir"
 install -m644 release/linux/arch/PKGBUILD release/linux/winc.desktop release/linux/winc-url-handler.desktop \
   release/linux/winc.xml crates/winc-app/assets/file-icons/project.svg \
-  "$release_dir/bundle/icons/winc.png" LICENSE NOTICE -t "$workdir"
+  "$release_dir/bundle/icons/winc.png" -t "$workdir"
+# Forge 不带 LICENSE/NOTICE（既定决定）；存在才带上，缺失不报错。
+for doc in LICENSE NOTICE; do
+  [ -f "$doc" ] && install -m644 "$doc" -t "$workdir"
+done
 install -m644 release/linux/file-manager/* -t "$workdir"
 
 case "$machine" in
@@ -64,7 +69,7 @@ docker run --rm --volume "$workdir:/work:ro" "$image" bash -euc '
   pacman -Syu --noconfirm
   pacman -U --noconfirm "/work/$1"
   test "$(pacman -Q winc)" = "winc $2-1"
-  test "$(winc --version)" = "winc $2"
+  test "$(winc --version)" = "forge $2"
   test -x /usr/bin/winc-pty
   test -f /usr/share/kio/servicemenus/winc-open-folder.desktop
   grep -qx "MimeType=x-scheme-handler/forge;" /usr/share/applications/winc-url-handler.desktop
@@ -73,4 +78,4 @@ docker run --rm --volume "$workdir:/work:ro" "$image" bash -euc '
   test -f /usr/share/nemo/actions/winc-open-current-folder.nemo_action
 ' bash "$package" "$version"
 
-install -Dm644 "$workdir/$package" "$release_dir/bundle/arch/$package"
+install -Dm644 "$workdir/$package" "$release_dir/bundle/arch/forge-$version-1-$machine.pkg.tar.zst"

@@ -14,10 +14,15 @@ workdir="$(mktemp -d)"
 trap 'rm -rf -- "$workdir"' EXIT
 files="$workdir/files"
 mkdir -p "$files"
-install -m755 "$release_dir/winc" "$release_dir/winc-pty" -t "$files"
+install -m755 "$release_dir/forge" "$files/winc"
+install -m755 "$release_dir/winc-pty" -t "$files"
 install -m644 release/linux/winc.desktop release/linux/winc-url-handler.desktop release/linux/winc.xml \
-  crates/winc-app/assets/file-icons/project.svg "$release_dir/bundle/icons/winc.png" LICENSE NOTICE \
+  crates/winc-app/assets/file-icons/project.svg "$release_dir/bundle/icons/winc.png" \
   -t "$files"
+# Forge 不带 LICENSE/NOTICE（既定决定）；存在才带上，缺失不报错。
+for doc in LICENSE NOTICE; do
+  [ -f "$doc" ] && install -m644 "$doc" -t "$files"
+done
 install -m644 release/linux/file-manager/* -t "$files"
 install -m644 release/linux/rpm/winc.spec -t "$workdir"
 
@@ -25,7 +30,7 @@ install -m644 release/linux/rpm/winc.spec -t "$workdir"
 # the files above. The build tree stays in the container; only the RPM is handed back, owned by the
 # runner's user.
 image=fedora:42
-package="Winc-$version-$platform.rpm"
+package="Forge-$version-$platform.rpm"
 docker run --rm --volume "$workdir:/work" "$image" bash -euc '
   dnf -y -q install rpm-build >/dev/null
   rpmbuild -bb --define "_topdir /tmp/rpmbuild" --define "winc_version $1" \
@@ -40,14 +45,13 @@ for system in "$image" almalinux:8; do
   docker run --rm --volume "$workdir:/work:ro" "$system" bash -euc '
     dnf -y -q install "/work/$1" >/dev/null
     test "$(rpm -q --qf "%{VERSION}" winc)" = "$2"
-    test "$(winc --version)" = "winc $3"
+    test "$(winc --version)" = "forge $3"
     test -x /usr/bin/winc-pty
     test -f /usr/share/kio/servicemenus/winc-open-folder.desktop
     grep -qx "MimeType=x-scheme-handler/forge;" /usr/share/applications/winc-url-handler.desktop
     test -f /usr/share/mime/packages/winc.xml
     test -f /usr/share/icons/hicolor/scalable/mimetypes/application-x-forge-project.svg
     test -f /usr/share/nemo/actions/winc-open-current-folder.nemo_action
-    test -f /usr/share/licenses/winc/LICENSE
   ' bash "$package" "$rpm_version" "$version"
 done
 

@@ -20,18 +20,34 @@ const specifications = {
     ["updates", ".app.tar.gz", "download"],
     ["updates", "appcast-macos-x86_64.xml", "feed"],
   ],
+  "linux-x64": [
+    ["appimage", ".AppImage", "update"], ["deb", ".deb", "download"], ["rpm", ".rpm", "download"],
+    ["updates", "appcast-linux.xml", "feed"],
+  ],
+  "linux-arm64": [
+    ["appimage", ".AppImage", "update"], ["deb", ".deb", "download"], ["rpm", ".rpm", "download"],
+    ["updates", "appcast-linux-arm64.xml", "feed"],
+  ],
 };
 export const releasePlatforms = Object.keys(specifications);
 
 export function releaseAssets(platform, version) {
   msiVersion(version);
   if (!specifications[platform]) throw new Error(`unsupported release platform: ${platform}`);
-  return specifications[platform].map(([directory, suffix, role]) => ({
+  const assets = specifications[platform].map(([directory, suffix, role]) => ({
     directory, extension: suffix, update: role === "update", feed: role === "feed",
     name: role === "feed" ? suffix
       : directory === "nsis" ? `Forge_${version}_x64-setup.exe`
       : `Forge-${version}-${platform}${suffix}`,
   }));
+  const archMachine = { "linux-x64": "x86_64", "linux-arm64": "aarch64" }[platform];
+  if (archMachine && /^\d+\.\d+\.\d+$/.test(version)) {
+    assets.push({
+      directory: "arch", extension: ".pkg.tar.zst", update: false, feed: false,
+      name: `forge-${version}-1-${archMachine}.pkg.tar.zst`,
+    });
+  }
+  return assets;
 }
 
 export function requireFile(file) {

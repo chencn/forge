@@ -55,6 +55,7 @@ Git
 | --- | --- |
 | Windows x64 | `Forge_<版本>_x64-setup.exe`（NSIS 安装器）、MSI、便携版 zip |
 | macOS Apple Silicon / Intel | `Forge-<版本>-macos-arm64.dmg` / `Forge-<版本>-macos-x64.dmg` |
+| Linux x86_64 / ARM64 | `Forge-<版本>-linux-x64.AppImage` / `Forge-<版本>-linux-arm64.AppImage`，另有 `.deb`、`.rpm` 与 Arch 包 `forge-<版本>-1-<架构>.pkg.tar.zst` |
 
 应用内更新走本仓库 Releases 的 `latest.json`，下载包经 minisign 公钥验签（镜像只搬运字节，签名本地校验）；更新日志直接拉 GitHub Releases。macOS 找到新版时提示并打开下载页。
 

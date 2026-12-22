@@ -48,7 +48,10 @@ install -Dm644 "$src/project.svg" \
 install -Dm644 "$src/winc-open-file.desktop" "$src/winc-open-folder.desktop" \
   -t %{buildroot}%{_datadir}/kio/servicemenus
 install -Dm644 "$src"/winc-open-*.nemo_action -t %{buildroot}%{_datadir}/nemo/actions
-install -Dm644 "$src/LICENSE" "$src/NOTICE" -t %{buildroot}%{_datadir}/licenses/winc
+# Forge 不带 LICENSE/NOTICE（既定决定）；存在才装，缺失不报错。
+for doc in LICENSE NOTICE; do
+  [ -f "$src/$doc" ] && install -Dm644 "$src/$doc" -t %{buildroot}%{_datadir}/licenses/winc
+done
 
 %files
 %{_bindir}/winc
@@ -61,4 +64,3 @@ install -Dm644 "$src/LICENSE" "$src/NOTICE" -t %{buildroot}%{_datadir}/licenses/
 %{_datadir}/kio/servicemenus/winc-open-file.desktop
 %{_datadir}/kio/servicemenus/winc-open-folder.desktop
 %{_datadir}/nemo/actions/winc-open-*.nemo_action
-%{_datadir}/licenses/winc

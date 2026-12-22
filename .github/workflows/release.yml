@@ -229,9 +229,31 @@ jobs:
         && 'avrea-macos-26-8-vcpu' || 'macos-26' }}
     secrets: inherit
 
+  linux-x64:
+    name: Linux x64
+    needs: [prepare, remote-servers, windows-servers]
+    permissions:
+      contents: read
+    uses: ./.github/workflows/release-linux.yml
+    with:
+      source-sha: ${{ needs.prepare.outputs.source-sha }}
+      arch: x64
+    secrets: inherit
+
+  linux-arm64:
+    name: Linux arm64
+    needs: [prepare, remote-servers, windows-servers]
+    permissions:
+      contents: read
+    uses: ./.github/workflows/release-linux.yml
+    with:
+      source-sha: ${{ needs.prepare.outputs.source-sha }}
+      arch: arm64
+    secrets: inherit
+
   publish:
     name: Assemble draft release
-    needs: [prepare, server-assets, windows-x64, macos-arm64, macos-x64]
+    needs: [prepare, server-assets, windows-x64, macos-arm64, macos-x64, linux-x64, linux-arm64]
     if: needs.prepare.outputs.release-tag != ''
     runs-on: ubuntu-24.04
     permissions:

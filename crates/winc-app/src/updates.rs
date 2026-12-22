@@ -380,8 +380,8 @@ fn forge_public_key() -> Option<(VerifyingKey, [u8; 8])> {
     Some((key, key_id))
 }
 
-/// 本平台在 latest.json 中的条目名，按优先顺序。macOS 条目由发布流程的
-/// `latest-entry.mjs` 生成（`darwin-<arch>`）；Linux 条目发布流程尚未生成，没有条目时
+/// 本平台在 latest.json 中的条目名，按优先顺序。macOS / Linux 条目由发布流程的
+/// `latest-entry.mjs` 生成（`darwin-<arch>` / `linux-<arch>-appimage`）；没有条目时
 /// 检查按失败处理、只在关于页显示，不假装有更新。
 fn platform_keys() -> Vec<String> {
     let arch = std::env::consts::ARCH;

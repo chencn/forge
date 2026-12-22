@@ -11,12 +11,13 @@ deb_version="${version//-/~}"
 release="$root/target/$target/release"
 bundle="$release/bundle"
 tools="$root/target/release-tools"
-stem="Winc-$version-$platform"
+stem="Forge-$version-$platform"
 workdir="$(mktemp -d)"
 trap 'rm -rf "$workdir"' EXIT
 appdir="$workdir/winc.AppDir"
 mkdir -p "$appdir/usr/bin" "$appdir/usr/share/applications" "$appdir/usr/share/icons/hicolor/256x256/apps"
-install -m755 "$release/winc" "$release/winc-pty" "$appdir/usr/bin/"
+install -m755 "$release/forge" "$appdir/usr/bin/winc"
+install -m755 "$release/winc-pty" "$appdir/usr/bin/"
 install -m644 "$bundle/icons/winc.png" "$appdir/usr/share/icons/hicolor/256x256/apps/winc.png"
 install -m644 release/linux/winc.desktop "$appdir/usr/share/applications/winc.desktop"
 desktop-file-validate "$appdir/usr/share/applications/winc.desktop"
@@ -36,7 +37,10 @@ desktop-file-validate "$deb/usr/share/applications/winc-url-handler.desktop"
 install -Dm644 release/linux/file-manager/winc-open-file.desktop release/linux/file-manager/winc-open-folder.desktop \
   -t "$deb/usr/share/kio/servicemenus"
 install -Dm644 release/linux/file-manager/*.nemo_action -t "$deb/usr/share/nemo/actions"
-install -m644 LICENSE NOTICE "$deb/usr/share/doc/winc/"
+# Forge 不带 LICENSE/NOTICE（既定决定）；存在才装进 deb，缺失不报错。
+for doc in LICENSE NOTICE; do
+  [ -f "$doc" ] && install -m644 "$doc" "$deb/usr/share/doc/winc/"
+done
 cat > "$deb/DEBIAN/control" <<EOF
 Package: winc
 Version: $deb_version

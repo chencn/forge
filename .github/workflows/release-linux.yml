@@ -68,7 +68,7 @@ jobs:
           bash release/linux/baseline.sh cargo build --release --locked --target "$TARGET" -p winc -p winc-pty
           bash release/linux/baseline.sh cargo xtask icons "target/$TARGET/release/bundle/icons"
       - name: Verify glibc baseline
-        run: bash release/linux/verify-baseline.sh "target/$TARGET/release/winc" "target/$TARGET/release/winc-pty"
+        run: bash release/linux/verify-baseline.sh "target/$TARGET/release/forge" "target/$TARGET/release/winc-pty"
       - name: Bundle and verify Arch package
         run: bash release/linux/arch/package.sh "$TARGET"
       - name: Bundle and verify RPM package
@@ -124,10 +124,28 @@ jobs:
         run: |
           node release/common/collect-assets.mjs --platform "$PLATFORM" \
             --bundle "target/$TARGET/release/bundle" --out "$RUNNER_TEMP/release-assets"
+      - name: Generate Linux update manifest entries
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+        run: |
+          version="$(node release/common/version.mjs)"
+          node release/common/latest-entry.mjs \
+            --platform linux \
+            --arch "$ARCH" \
+            --file "target/$TARGET/release/bundle/appimage/Forge-${version}-linux-${ARCH}.AppImage" \
+            --output "$RUNNER_TEMP/release-metadata/latest-linux-${ARCH}.json"
       - uses: actions/upload-artifact@v7
         with:
           name: release-assets-linux-${{ inputs.arch }}
           path: ${{ runner.temp }}/release-assets
+          compression-level: 0
+          if-no-files-found: error
+          overwrite: true
+      - uses: actions/upload-artifact@v7
+        with:
+          name: release-metadata-linux-${{ inputs.arch }}
+          path: ${{ runner.temp }}/release-metadata
           compression-level: 0
           if-no-files-found: error
           overwrite: true

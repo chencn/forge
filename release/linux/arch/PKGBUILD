@@ -25,5 +25,8 @@ package() {
   install -Dm644 "$startdir/winc-open-file.desktop" "$startdir/winc-open-folder.desktop" \
     -t "$pkgdir/usr/share/kio/servicemenus"
   install -Dm644 "$startdir"/winc-open-*.nemo_action -t "$pkgdir/usr/share/nemo/actions"
-  install -Dm644 "$startdir/LICENSE" "$startdir/NOTICE" -t "$pkgdir/usr/share/licenses/winc"
+  # Forge 不带 LICENSE/NOTICE（既定决定）；存在才装，缺失不报错。
+  for doc in LICENSE NOTICE; do
+    [ -f "$startdir/$doc" ] && install -Dm644 "$startdir/$doc" -t "$pkgdir/usr/share/licenses/winc"
+  done
 }
