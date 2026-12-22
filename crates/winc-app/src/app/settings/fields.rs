@@ -25,6 +25,9 @@ impl App {
             None if setting == Setting::Proxy => self.config.network_proxy.clone(),
             None if setting == Setting::GitPath => self.config.git_path.clone(),
             None if setting == Setting::LatexPath => self.config.latex_path.clone(),
+            None if let Setting::DebugAdapter(name) = setting => {
+                self.config.debug_adapters.get(name).cloned()
+            }
             None if setting == Setting::EditorRulers => rulers_text(&self.config.editor_rulers),
             None if setting == Setting::FilesExclude => exclude_text(&self.config.files_exclude),
             None if setting.is_plain_text() => plain_text(&mut self.config, setting).clone(),
@@ -159,6 +162,14 @@ impl App {
                 self.settings.error = None;
                 self.set_focus(Focus::Settings);
                 self.set_latex_path(value);
+            }
+            None if let Setting::DebugAdapter(name) = setting => {
+                self.settings_cancel_field();
+                match value {
+                    Some(command) => self.config.debug_adapters.insert(name.to_owned(), command),
+                    None => self.config.debug_adapters.remove(name),
+                };
+                self.save_config();
             }
             None if setting == Setting::EditorRulers => self.settings_commit_rulers(value),
             None if setting == Setting::FilesExclude => self.settings_commit_exclude(value),

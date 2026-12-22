@@ -199,7 +199,7 @@ fn draw_search_box(
 /// 绘制分类栏：每项一个图标加名称，行样式与文件树的行相同：当前页铺选中底色，悬停的项铺淡底色。
 fn draw_nav(app: &App, frame: &mut Frame<'_>, layout: &SettingsLayout) {
     for &(page, row) in &layout.pages {
-        // 「语言服务器」「Git」「终端」「远程」四项随各自的模块淡入淡出（`App::track_modules`），
+        // 「语言服务器」「Git」「终端」「调试」「远程」五项随各自的模块淡入淡出（`App::track_modules`），
         // 高度在布局中按显示比例收放；图标和文字仍按整行的高度居中，不随高度挤压。
         let opacity = match page {
             SettingsPage::Terminal => app
@@ -210,6 +210,7 @@ fn draw_nav(app: &App, frame: &mut Frame<'_>, layout: &SettingsLayout) {
             SettingsPage::Git => app.motion.module_fx.git.opacity(app.git_enabled()),
             SettingsPage::Remote => app.motion.module_fx.remote.opacity(app.remote_enabled()),
             SettingsPage::LanguageServices => app.motion.module_fx.lsp.opacity(app.lsp_enabled()),
+            SettingsPage::Debug => app.motion.module_fx.debug.opacity(app.debug_enabled()),
             _ => 1.0,
         };
         let full = Rect::new(row.x, row.y, row.w, SETTINGS_NAV_ROW);
@@ -251,6 +252,7 @@ fn draw_nav_row(
         SettingsPage::Plugins => icons::package(frame, icon, p.text, layout.nav),
         SettingsPage::Git => icons::git(frame, icon, 1.0, p.text, layout.nav),
         SettingsPage::Terminal => icons::console(frame, icon, p.text, layout.nav),
+        SettingsPage::Debug => icons::bug_scaled(frame, icon, 1.0, p.text, layout.nav),
         SettingsPage::Remote => icons::remote(frame, icon, p.text, layout.nav),
         SettingsPage::Ai => icons::sparkle(frame, icon, p.text, layout.nav),
         SettingsPage::Modules => icons::modules(frame, icon, p.text, layout.nav),
@@ -355,6 +357,16 @@ fn draw_body(app: &mut App, frame: &mut Frame<'_>, layout: &SettingsLayout) -> O
             draw_row(app, frame, row, body, layout.searching)
         };
         caret = caret.or(row_caret);
+    }
+
+    // 「关于」页最下方的版权与许可声明：小号淡色，居中；放不下时在末尾截短。
+    if let Some(line) = layout.footer {
+        let size = app.fonts.ui_small;
+        let text = crate::layout::legal_line();
+        let text = ellipsize(frame, &text, size, line.w);
+        let w = frame.measure(Font::ui(size), &text);
+        let x = (line.x + (line.w - w) / 2.0).round();
+        ui_text_small(frame, app, x, line, &text, p.text_dim, body);
     }
 
     // 窗口太矮、内容放不下时，右侧有一条细滚动条，滚动时或鼠标移到右边缘时显示。
@@ -620,6 +632,7 @@ fn draw_row(
             if matches!(
                 row.setting,
                 Setting::OpenConfig
+                    | Setting::DefaultApps
                     | Setting::ExportSettings
                     | Setting::ImportSettings
                     | Setting::GitTrustedRepo(_)
@@ -628,6 +641,7 @@ fn draw_row(
         {
             let label = match row.setting {
                 Setting::OpenConfig => t!("settings-open-config-button"),
+                Setting::DefaultApps => t!("settings-default-apps-button"),
                 Setting::ExportSettings => t!("settings-export-button"),
                 Setting::ImportSettings => t!("settings-import-button"),
                 Setting::GitTrustedRepo(_) => t!("settings-git-trust-revoke"),
@@ -1073,6 +1087,12 @@ fn draw_field(app: &mut App, frame: &mut Frame<'_>, row: &SettingRow, clip: Rect
         Setting::AddAiHeader => (None, t!("settings-ai-header-placeholder")),
         Setting::GitPath => (app.config.git_path.clone(), t!("settings-git-path-auto")),
         Setting::LatexPath => (app.config.latex_path.clone(), latex_auto.as_str()),
+        Setting::DebugAdapter(name) => (
+            app.config.debug_adapters.get(name).cloned(),
+            (winc_lsp::dap::ADAPTERS.iter())
+                .find(|adapter| adapter.name == name)
+                .map_or("", |adapter| adapter.commands[0]),
+        ),
         Setting::TerminalStartFolder => (
             app.config.terminal_start_folder.clone(),
             t!("settings-terminal-start-folder-default"),

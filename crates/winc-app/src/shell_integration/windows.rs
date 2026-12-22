@@ -12,7 +12,10 @@ use windows_sys::Win32::System::Registry::{
 use windows_sys::Win32::UI::Shell::{SHCNE_ASSOCCHANGED, SHCNF_IDLIST, SHChangeNotify};
 
 use super::Integration;
-use super::registry::{Menu, Registry, menu_labels, menu_on, set_menu, set_types, types_on};
+use super::registry::{
+    Menu, Registry, capability_description, menu_labels, menu_on, register_default_apps, set_menu,
+    set_types, types_on,
+};
 
 /// 返回以 NUL 结尾的 UTF-16 文字。
 fn wide(text: &str) -> Vec<u16> {
@@ -227,4 +230,15 @@ pub(super) fn show_menu(on: bool) {
 pub(super) fn list_types(on: bool) {
     set_types(&mut System, on);
     notify();
+}
+
+/// Windows 设置中的「默认应用」页，带上应用名时 Windows 11 直接打开 Forge 的页面。
+const DEFAULT_APPS_PAGE: &str = "ms-settings:defaultapps?registeredAppUser=Forge";
+
+pub(super) fn open_default_apps() -> std::io::Result<()> {
+    let exe = std::env::current_exe()?;
+    let description = capability_description(winc_i18n::Locale::system());
+    register_default_apps(&mut System, &exe, description);
+    notify();
+    crate::system::open_with_default_app(std::path::Path::new(DEFAULT_APPS_PAGE))
 }

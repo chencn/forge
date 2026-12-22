@@ -1,8 +1,10 @@
 //! 设置的分类：各页的标题、每页分组列出的设置项，以及每个设置项所在的页。
 
+use std::sync::OnceLock;
+
 use super::*;
 
-static SHELL_TYPES_AVAILABLE: std::sync::OnceLock<fn() -> bool> = std::sync::OnceLock::new();
+static SHELL_TYPES_AVAILABLE: OnceLock<fn() -> bool> = OnceLock::new();
 
 /// 注册判断 Windows「关联文件类型」设置项是否可用的回调。
 pub fn set_shell_types_available(check: fn() -> bool) {
@@ -37,6 +39,8 @@ pub enum SettingsPage {
     Git,
     /// 终端：默认 shell、面板位置、字体、字号、字重和终端行为。
     Terminal,
+    /// 调试：各调试适配器在本机的命令；模块关闭时不列出。
+    Debug,
     /// 远程：SSH 远程的选项；模块关闭时不列出。
     Remote,
     /// AI：模型服务的地址、密钥、接口协议、调用的模型和超时时间。
@@ -52,17 +56,23 @@ pub enum SettingsPage {
 /// 各可选模块是否开启：决定分类栏列出哪些页。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Modules {
+    /// Git 模块是否开启。
     pub git: bool,
+    /// 终端模块是否开启。
     pub terminal: bool,
+    /// 远程模块是否开启。
     pub remote: bool,
+    /// 语言服务器模块是否开启。
     pub lsp: bool,
     /// 插件模块是否开启。
     pub plugins: bool,
+    /// 调试模块是否开启。
+    pub debug: bool,
 }
 
 impl SettingsPage {
     /// 全部分类，顺序与分类栏从上到下的顺序一致。
-    pub const ALL: [SettingsPage; 15] = [
+    pub const ALL: [SettingsPage; 16] = [
         SettingsPage::General,
         SettingsPage::Appearance,
         SettingsPage::Editor,
@@ -72,6 +82,7 @@ impl SettingsPage {
         SettingsPage::LanguageServices,
         SettingsPage::Git,
         SettingsPage::Terminal,
+        SettingsPage::Debug,
         SettingsPage::Remote,
         SettingsPage::Plugins,
         SettingsPage::Ai,
@@ -88,6 +99,7 @@ impl SettingsPage {
             SettingsPage::Remote => modules.remote,
             SettingsPage::LanguageServices => modules.lsp,
             SettingsPage::Plugins => modules.plugins,
+            SettingsPage::Debug => modules.debug,
             _ => true,
         })
     }
@@ -105,6 +117,7 @@ impl SettingsPage {
             SettingsPage::Plugins => t!("settings-page-plugins"),
             SettingsPage::Git => t!("settings-page-git"),
             SettingsPage::Terminal => t!("settings-page-terminal"),
+            SettingsPage::Debug => t!("settings-debug-module"),
             SettingsPage::Remote => t!("settings-page-remote"),
             SettingsPage::Ai => t!("settings-page-ai"),
             SettingsPage::Modules => t!("settings-page-modules"),
@@ -163,6 +176,7 @@ impl SettingsPage {
                     if shell_types_available() {
                         items.push(S::FileAssociations);
                     }
+                    items.push(S::DefaultApps);
                     sections.push(group(t!("settings-group-integration"), items));
                 }
                 sections.push(group(
@@ -172,12 +186,11 @@ impl SettingsPage {
                 sections
             }
             SettingsPage::Appearance => {
-                // 平滑滚动只在 macOS 上列出：其他平台上滚轮原本就一格一格立即滚动。系统标题栏只在
-                // 其他平台列出：macOS 上标题栏总是和内容融为一体。
                 let mut interface = vec![S::Zoom, S::StatusBar, S::Animations];
-                if cfg!(target_os = "macos") {
+                if cfg!(any(windows, target_os = "macos")) {
                     interface.push(S::SmoothScrolling);
-                } else {
+                }
+                if !cfg!(target_os = "macos") {
                     interface.push(S::SystemTitleBar);
                 }
                 vec![
@@ -540,6 +553,12 @@ impl SettingsPage {
                 }
                 sections
             }
+            SettingsPage::Debug => vec![group(
+                t!("settings-group-debug-adapters"),
+                (winc_lsp::dap::ADAPTERS.iter())
+                    .map(|adapter| S::DebugAdapter(adapter.name))
+                    .collect(),
+            )],
             SettingsPage::Modules => vec![plain(vec![
                 S::GitModule,
                 S::TerminalModule,
@@ -605,7 +624,17 @@ impl SettingsPage {
                     t!("settings-group-updates"),
                     vec![S::CheckUpdates, S::Updates],
                 ),
-                group(t!("settings-group-links"), vec![S::Repository]),
+                // 官网与仓库同址、仓库尚无 LICENSE，Website/License 两行暂不列出。
+                group(
+                    t!("settings-group-links"),
+                    vec![
+                        S::ReleaseNotes,
+                        S::Repository,
+                        S::Community,
+                        S::Discord,
+                        S::Sponsor,
+                    ],
+                ),
             ],
         }
     }
@@ -704,12 +733,13 @@ impl Setting {
             | S::ExpandLongNames
             | S::FilesExclude
             | S::CompactFolders
+            | S::ConfirmDragAndDrop
             | S::CopyPathSeparator
             | S::CopyRelativePathSeparator
             | S::Outline
             | S::OutlinePosition
             | S::FindInFiles => SettingsPage::Files,
-            S::AutoReveal | S::ConfirmDragAndDrop => SettingsPage::Files,
+            S::AutoReveal => SettingsPage::Files,
             S::MarkdownFont
             | S::MarkdownSize
             | S::TextWidth
@@ -745,9 +775,7 @@ impl Setting {
             S::TerminalSize
             | S::TerminalLineHeight
             | S::TerminalFontWeight
-            | S::TerminalCopyOnSelect => {
-                SettingsPage::Terminal
-            }
+            | S::TerminalCopyOnSelect => SettingsPage::Terminal,
             S::TerminalRightClick
             | S::TerminalTheme
             | S::TerminalCursorStyle
@@ -793,7 +821,7 @@ impl Setting {
             | S::AiVerifyCertificate
             | S::AiHeader(_)
             | S::AddAiHeader => SettingsPage::Ai,
-            S::ExplorerMenu | S::FileAssociations => SettingsPage::General,
+            S::ExplorerMenu | S::FileAssociations | S::DefaultApps => SettingsPage::General,
             S::OpenConfig | S::ExportSettings | S::ImportSettings => SettingsPage::General,
             S::InstallPlugin
             | S::PluginSearch
@@ -836,6 +864,7 @@ impl Setting {
             | S::LspModule
             | S::PluginsModule
             | S::DebugModule => SettingsPage::Modules,
+            S::DebugAdapter(_) => SettingsPage::Debug,
             S::RemoteRememberPasswords | S::RemoteGitIdentity => SettingsPage::Remote,
             S::RemoteServerDir
             | S::RemoteEnv(_)
@@ -844,7 +873,10 @@ impl Setting {
             | S::HostServerDir
             | S::HostEnv(_)
             | S::AddHostEnv => SettingsPage::Remote,
-            S::Version | S::Updates | S::Repository => SettingsPage::About,
+            S::Version | S::Updates | S::ReleaseNotes | S::Website | S::Repository => {
+                SettingsPage::About
+            }
+            S::Community | S::Discord | S::Sponsor | S::License => SettingsPage::About,
             S::Keymap | S::KeyMatches | S::KeySearch => SettingsPage::Keys,
         }
     }

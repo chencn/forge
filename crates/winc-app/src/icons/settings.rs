@@ -136,6 +136,11 @@ pub fn format(frame: &mut Frame<'_>, center: (f32, f32), color: Color, clip: Rec
     draw(frame, Icon::Format, center, 14.0, RING_STROKE, color, clip);
 }
 
+/// 绘制调试图标（虫子），图形按比例 `k` 缩放，线宽不变。
+pub fn bug_scaled(frame: &mut Frame<'_>, center: (f32, f32), k: f32, color: Color, clip: Rect) {
+    draw(frame, Icon::Bug, center, 14.0 * k, STROKE, color, clip);
+}
+
 /// 绘制「终端」图标，15×11：圆角框，内有提示符 `>_`。
 ///
 /// 用于设置的分类栏。

@@ -7,15 +7,24 @@ use cpui_render::{Color, Frame, Rect};
 
 use winc_config::ThemeChoice;
 
-use winc_keymap::{self as keymap, Action, KeyCode, Mods, Os, Stroke};
+use winc_keymap::{Action, KeyCode, Mods, Os, Stroke};
 use winc_theme::*;
 
 /// 结果列表中一行的高度（逻辑像素）。
+///
+/// 取 24：容纳一行正文文字并留出上下留白，与文件树的行高相同。
 pub const PICKER_ROW: f32 = 24.0;
 /// 结果列表上下的留白（逻辑像素）。
+///
+/// 第一条与输入框下方的分隔线、最后一条与卡片底边之间留出此距离。
 pub const PICKER_PAD: f32 = 6.0;
-/// 位置浮窗（定义、用法、书签）底栏的高度（逻辑像素）。
+/// 位置浮窗（定义、用法、书签）底栏的高度（逻辑像素）：显示选中项的完整路径。
 pub const PLACES_FOOTER: f32 = 28.0;
+/// 标签栏和插件工具栏上内置按钮的数量，不含预览切换和「移至面板」。
+///
+/// 与上游同名同值；forge 的标签栏右端仍是单独的 `browser`/`run_file` 两个按钮，
+/// 内置按钮组（调试面板等）随应用侧调试子系统移植时再接线，现只保留几何位置。
+pub const BAR_BUTTONS: usize = 3;
 
 mod dialog;
 mod overlays;
@@ -78,6 +87,9 @@ pub struct Layout {
     /// 标签栏右端「运行当前文件」按钮（仅当前文件能在终端中运行时有）；没有时为空矩形，由
     /// `App::relayout` 放置。
     pub run_file: Rect,
+    /// 标签栏右端和插件工具栏上的内置按钮，不显示的为空矩形，由 `App::relayout` 放置。
+    /// 现为休眠几何（见 [`BAR_BUTTONS`]），恒为空矩形。
+    pub bar_buttons: [Rect; BAR_BUTTONS],
     /// 终端或日志标签在标签栏右端的「移至面板」按钮；当前标签不是两者时为空矩形。
     pub terminal_return: Rect,
     /// 分栏模式下的预览区域，与源代码所在的编辑区分开。不分栏时为空矩形。
@@ -262,6 +274,7 @@ impl Layout {
             preview: Rect::default(),
             browser: Rect::default(),
             run_file: Rect::default(),
+            bar_buttons: [Rect::default(); BAR_BUTTONS],
             terminal_return: Rect::default(),
             split: Rect::default(),
             split_divider: Rect::default(),
@@ -328,6 +341,11 @@ impl Layout {
             &mut self.maven_divider,
         ];
         for rect in rects {
+            if rect.h > 0.0 {
+                rect.y += dy;
+            }
+        }
+        for rect in &mut self.bar_buttons {
             if rect.h > 0.0 {
                 rect.y += dy;
             }
@@ -486,6 +504,11 @@ pub fn scrollbar_thumb(track: Rect, scroll: f32, content: f32) -> Option<Rect> {
 /// 也不超出滚动条的可点击区域（[`SCROLLBAR_HIT`]）。
 pub const GIT_LANE: (f32, f32) = (11.0, 3.0);
 
+/// 差异视图概览标尺中旧行（左）和新行（右）两列标记的参数，含义同 [`GIT_LANE`]。
+///
+/// 两列并排占满滑块左侧到可点击区域左缘（[`SCROLLBAR_HIT`]）的空间，与滑块仍相隔 1 逻辑像素。
+pub const DIFF_LANES: [(f32, f32); 2] = [(12.0, 2.0), (10.0, 2.0)];
+
 /// 概览标尺中诊断、查找结果、选中文字出现位置与书签一列标记的参数（离轨道右边的距离，宽度），
 /// 逻辑像素。
 ///
@@ -596,6 +619,32 @@ impl Ruler {
     }
 }
 
+/// 自绘窗口的四边和四角。应用光标和系统命中测试共用同一组边界。
+pub fn resize_direction(
+    window: Rect,
+    edge: f32,
+    x: f32,
+    y: f32,
+) -> Option<winit::window::ResizeDirection> {
+    use winit::window::ResizeDirection::*;
+    if edge <= 0.0 || !window.contains(x, y) {
+        return None;
+    }
+    let (left, right) = (x < window.x + edge, x >= window.right() - edge);
+    let (top, bottom) = (y < window.y + edge, y >= window.bottom() - edge);
+    Some(match (top, bottom, left, right) {
+        (true, _, true, _) => NorthWest,
+        (true, _, _, true) => NorthEast,
+        (_, true, true, _) => SouthWest,
+        (_, true, _, true) => SouthEast,
+        (true, ..) => North,
+        (_, true, ..) => South,
+        (_, _, true, _) => West,
+        (_, _, _, true) => East,
+        _ => return None,
+    })
+}
+
 /// 是否位于某个控件所在的列：横坐标 `x` 落在 `controls` 中某个控件向两侧各扩 `gap` 后的
 /// 横向范围内。
 ///
@@ -660,6 +709,26 @@ pub enum Scrollbar {
     Settings,
     /// 设置浮层的分类列表滚动条。
     SettingsNav,
+    /// 调试面板的一个列表。调试面板随应用侧调试子系统移植，现为休眠变体。
+    Debug(DebugPane),
+    /// 问题面板的列表。问题面板尚未移植，现为休眠变体。
+    Problems,
+}
+
+/// 调试面板的三个列表。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DebugPane {
+    /// 调用栈。
+    Stack,
+    /// 变量。
+    Variables,
+    /// 输出。
+    Console,
+}
+
+impl DebugPane {
+    /// 全部列表，按显示的顺序。
+    pub const ALL: [Self; 3] = [Self::Stack, Self::Variables, Self::Console];
 }
 
 /// 返回缩略图最上方显示的行：`total` 行超出 `shown` 行时，随滚动位置 `scroll`（最大为 `max`）

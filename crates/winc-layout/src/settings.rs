@@ -282,8 +282,21 @@ pub enum Setting {
     Version,
     /// 「关于」页的更新状态和「检查更新」按钮。
     Updates,
+    /// 「关于」页的「更新日志」：在阅读标签中打开，列出各版的更改。
+    ReleaseNotes,
+    /// 「关于」页的官网链接。forge 的 `homepage` 与仓库同址，关于页暂不列出此行。
+    Website,
     /// 「关于」页的源代码仓库（GitHub）链接。
     Repository,
+    /// 「关于」页的社区群组（Telegram）链接。
+    Community,
+    /// 「关于」页的 Discord 邀请链接。
+    Discord,
+    /// 「关于」页的赞助页链接。
+    Sponsor,
+    /// 「关于」页的开源许可：许可证名称，链接到许可证全文。
+    /// forge 仓库尚无 `LICENSE` 文件，关于页暂不列出此行。
+    License,
     /// 界面字体。
     UiFont,
     /// 界面字号。
@@ -400,6 +413,7 @@ pub enum Setting {
     GitLineCounts,
     /// 定时在后台获取（`git.autoFetch`）。
     GitAutoFetch,
+    /// Git 历史默认列出全部分支。
     GitLogAllBranches,
     /// 提交视图的更改列表按目录排成树；记在状态文件里，与「⋯」菜单中的是同一个开关。
     GitTree,
@@ -456,6 +470,8 @@ pub enum Setting {
     PluginsModule,
     /// 调试模块的开关（`debug.enabled`）。
     DebugModule,
+    /// 一个内置调试适配器在本机的命令（`debug.adapters` 中的一项）。
+    DebugAdapter(&'static str),
     /// 选择安装来源。
     InstallPlugin,
     /// 插件列表的筛选框，供键盘导航定位。
@@ -548,8 +564,11 @@ pub enum Setting {
     ExplorerMenu,
     /// 把 Winc 列为各文件类型的候选程序（Windows 上由安装程序装在当前用户之下时）。
     FileAssociations,
+    /// 登记 Forge 并打开 Windows 的「默认应用」设置页（Windows）。
+    DefaultApps,
     /// 把配置文件导出为一个文件。
     OpenConfig,
+    /// 导出设置。
     ExportSettings,
     /// 用导出的文件替换当前的配置。
     ImportSettings,
@@ -620,6 +639,8 @@ pub struct SettingsView<'a> {
     pub remote: f32,
     /// 分类栏中「语言服务器」一项的显示比例，同 [`Self::terminal`]。
     pub lsp: f32,
+    /// 同上，分类栏中的「调试」一项。
+    pub debug: f32,
     /// 是否显示插件页。
     pub plugins: bool,
     /// 正在输入的设置项：输入格式化命令时换成更宽的输入框。
@@ -705,6 +726,8 @@ pub struct SettingsLayout {
     pub rows: Vec<SettingRow>,
     /// 插件列表页的顶部标签与左右分栏几何；非插件列表页时为 `None`。
     pub plugin_split: Option<PluginSplit>,
+    /// 「关于」页最下方版权与许可声明所在的行；其他页和搜索时为 `None`。
+    pub footer: Option<Rect>,
     /// 内容的总高度（像素），用于计算最大滚动量。
     pub content_h: f32,
 }
@@ -743,6 +766,7 @@ impl SettingsLayout {
             git,
             remote,
             lsp,
+            debug,
             plugins,
             editing,
             nav_scroll,
@@ -763,7 +787,7 @@ impl SettingsLayout {
         let nav = Rect::new(card.x, card.y, SETTINGS_NAV_W.min(card.w), card.h);
         let right = Rect::new(nav.right(), card.y, (card.w - nav.w).max(0.0), card.h);
         let (header, close, search_x) = header::parts(card, right, close_on_left, view);
-        // 「语言服务器」「Git」「终端」「远程」四项的高度按显示比例收放，下方各项随之滑动。
+        // 「语言服务器」「Git」「终端」「调试」「远程」五项的高度按显示比例收放，下方各项随之滑动。
         let nav::NavParts {
             search,
             list: nav_body,
@@ -775,6 +799,7 @@ impl SettingsLayout {
             SettingsPage::Git => git,
             SettingsPage::Remote => remote,
             SettingsPage::LanguageServices => lsp,
+            SettingsPage::Debug => debug,
             SettingsPage::Plugins => f32::from(u8::from(plugins)),
             _ => 1.0,
         });
@@ -840,6 +865,7 @@ impl SettingsLayout {
                     separators,
                     rows,
                     plugin_split: Some(res.split),
+                    footer: None,
                     content_h,
                 };
             }
@@ -853,6 +879,7 @@ impl SettingsLayout {
                 terminal: terminal > 0.0,
                 remote: remote > 0.0,
                 lsp: lsp > 0.0,
+                debug: debug > 0.0,
                 plugins,
             };
             search_sections(query, listed, modules)
@@ -934,6 +961,14 @@ impl SettingsLayout {
             }
         }
 
+        // 「关于」页最下方：版权与许可声明，不可点击。
+        let footer = (page == SettingsPage::About && !searching).then(|| {
+            y += SETTINGS_FOOTER_GAP;
+            let line = Rect::new(x, y, group_w, SETTINGS_DESC_LINE);
+            y += SETTINGS_DESC_LINE;
+            line
+        });
+
         SettingsLayout {
             card,
             nav,
@@ -953,6 +988,7 @@ impl SettingsLayout {
             separators,
             rows,
             plugin_split,
+            footer,
             content_h: y + scroll - body.y + SETTINGS_BOTTOM,
         }
     }

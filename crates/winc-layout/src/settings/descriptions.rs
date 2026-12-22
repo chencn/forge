@@ -16,11 +16,11 @@ impl Setting {
         }
         // 冲突的键：说明它在编辑区对应的命令。
         if let Setting::VimKey(c) = self {
-            let stroke = keymap::Stroke {
-                key: keymap::KeyCode::Char(c),
-                mods: keymap::Mods::CTRL,
+            let stroke = winc_keymap::Stroke {
+                key: winc_keymap::KeyCode::Char(c),
+                mods: winc_keymap::Mods::CTRL,
             };
-            let binding = keymap::editor_binding(stroke)?;
+            let binding = winc_keymap::editor_binding(stroke)?;
             let action = binding.action.title();
             return Some(Cow::Owned(t!("settings-vim-key-desc", action = action)));
         }
@@ -158,6 +158,7 @@ impl Setting {
             Setting::RemoteRememberPasswords => Some(t!("settings-remote-remember-passwords-desc")),
             Setting::ExplorerMenu => Some(t!("settings-explorer-menu-desc")),
             Setting::FileAssociations => Some(t!("settings-file-associations-desc")),
+            Setting::DefaultApps => Some(t!("settings-default-apps-desc")),
             Setting::OpenConfig => Some(t!("settings-open-config-desc")),
             Setting::ExportSettings => Some(t!("settings-export-desc")),
             Setting::ImportSettings => Some(t!("settings-import-desc")),

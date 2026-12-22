@@ -17,6 +17,7 @@ const COMMUNITY_ITEM_H: f32 = 64.0;
 const INSTALLED_ITEM_H: f32 = 56.0;
 /// 右侧详情区内边距。
 pub const DETAIL_PAD_X: f32 = 20.0;
+/// 插件详情区上下的内边距（逻辑像素）。
 pub const DETAIL_PAD_Y: f32 = 18.0;
 /// 右侧详情区合并工具栏（左侧原生分段标签 + 右侧主操作与菜单）距离详情顶部的偏移。
 const DETAIL_TOOLBAR_TOP: f32 = DETAIL_PAD_Y + 24.0 + 4.0 + 18.0 + 10.0;

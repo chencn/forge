@@ -94,6 +94,8 @@ pub struct ModuleFx {
     pub git: Presence,
     /// 设置分类栏中的「语言服务器」一项，随语言服务器模块出现、消失。
     pub lsp: Presence,
+    /// 设置分类栏中的「调试」一项，随调试模块出现、消失。
+    pub debug: Presence,
     /// 状态栏的分支名。
     pub branch: Presence,
     /// 最近一帧画的分支名：分支名消失（模块关了、仓库状态清掉了）以后淡出用。
@@ -118,6 +120,7 @@ impl ModuleFx {
             || self.git_panel.moving()
             || self.git.moving()
             || self.lsp.moving()
+            || self.debug.moving()
             || self.branch.moving()
             || self.preview.moving()
             || self.browser.moving()
@@ -134,6 +137,7 @@ impl App {
         let remote = self.remote_enabled();
         let git = self.git_enabled();
         let lsp = self.lsp_enabled();
+        let debug = self.debug_enabled();
         let other_terminal = self.other_terminal_button();
         let git_panel = self.git_panel_button();
         let branch = self.git.status.as_ref().is_some_and(|s| s.head.is_some());
@@ -148,6 +152,7 @@ impl App {
             || fx.git_panel.shown != git_panel
             || fx.git.shown != git
             || fx.lsp.shown != lsp
+            || fx.debug.shown != debug
             || fx.branch.shown != branch
             || fx.preview.shown != preview
             || fx.browser.shown != browser
@@ -167,6 +172,7 @@ impl App {
         fx.git_panel.track(git_panel, clock);
         fx.git.track(git, clock);
         fx.lsp.track(lsp, clock);
+        fx.debug.track(debug, clock);
         fx.branch.track(branch, clock);
         if !branch && !fx.branch.moving() {
             fx.branch_label = None;

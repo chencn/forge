@@ -171,6 +171,43 @@ impl InAppAlert {
 }
 
 impl App {
+    /// 展示表单错误。提示框不滚动，长输出只预览开头，复制保留收到的原文和换行。
+    pub(in crate::app) fn show_error_details<'a>(
+        &mut self,
+        title: &str,
+        error: &str,
+        lines: impl Iterator<Item = &'a str>,
+    ) {
+        // 按最小窗口也能容纳的行数预留按钮位置，长路径折行后仍能关闭提示框。
+        let font = cpui_render::Font::ui(self.fonts.ui_small);
+        let width = (self.layout.window.w - 2.0 * crate::theme::SETTINGS_MARGIN)
+            .min(crate::theme::DIALOG_W)
+            - 2.0 * crate::theme::SETTINGS_PAD;
+        let mut rows: Vec<_> = lines
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .flat_map(|line| {
+                crate::layout::wrap_text(line, width, |s| self.frame.fonts.measure(font, s))
+            })
+            .take(9)
+            .collect();
+        if let Some(last) = rows.get_mut(8) {
+            *last = "…";
+        }
+        let detail = rows.join("\n");
+        let buttons = vec![
+            AlertButton::cancel(t!("common-close")),
+            AlertButton {
+                key: Some(AlertKey::Command('c')),
+                ..AlertButton::new(t!("common-dialog-copy-error"))
+            },
+        ];
+        let error = error.to_owned();
+        self.show_alert(title, &detail, buttons, None, move |i, _| {
+            (i == 1).then(|| UserEvent::CopyError(error.clone()))
+        });
+    }
+
     /// 弹出提示框，返回是否弹出；已经有一个提示框或面板时不弹出，并提示用户先关掉它。
     ///
     /// `message` 是粗体的主句，`detail` 是下方的说明（空串不显示）。`buttons` 的第一个是默认

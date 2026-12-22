@@ -731,6 +731,7 @@ impl App {
             git: self.motion.module_fx.git.share(self.git_enabled()),
             remote: self.motion.module_fx.remote.share(self.remote_enabled()),
             lsp: self.motion.module_fx.lsp.share(self.lsp_enabled()),
+            debug: self.motion.module_fx.debug.share(self.debug_enabled()),
             plugins: self.plugins_enabled(),
             editing: self.settings.editing.as_ref().map(|(s, _)| *s),
             nav_scroll: self.settings.nav_scroll,
@@ -771,7 +772,13 @@ impl App {
             remote: self.remote_enabled(),
             lsp: self.lsp_enabled(),
             plugins: self.plugins_enabled(),
+            debug: self.debug_enabled(),
         }
+    }
+
+    /// 调试模块是否开启：配置中开启且终端模块开启（调试面板在终端面板中）。
+    pub(crate) fn debug_enabled(&self) -> bool {
+        self.config.debug_enabled == Some(true) && self.terminal_enabled()
     }
 
     /// 返回键盘上下移动经过的设置项：搜索时为搜索结果，否则为各页的全部设置项。

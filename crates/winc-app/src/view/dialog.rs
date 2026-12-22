@@ -3,7 +3,7 @@
 //! 淡遮罩上方是编辑区底色的卡片：标题行与关闭按钮，表单（标签、输入框、勾选框），右下角「取消」
 //! 「创建」。输入框与按钮使用提交视图的样式（[`field_box`]）；名称不可用时外圈为错误色、「创建」
 //! 置灰，原因显示在输入框右端（[`FormPlan`]）。`Tab` 焦点在名称以外的部件上时绘制强调色细线，
-//! `git` 执行期间主按钮显示「正在创建…」，`git` 拒绝时原因以错误色显示在底部按钮左侧。
+//! `git` 执行期间主按钮显示「正在创建…」，`git` 拒绝时原因显示在表单和操作按钮之间。
 
 use std::f32::consts::{FRAC_PI_2, PI};
 
@@ -12,7 +12,9 @@ use winc_i18n::t;
 
 use super::*;
 use crate::app::git::form::{Direction, FormKind, FormPlan, PushSource};
-use crate::layout::{DialogLayout, DialogPart, QUESTION_LINE_H, REBASE_PILL_W, REBASE_ROW_H};
+use crate::layout::{
+    DIALOG_LINK_PAD, DialogLayout, DialogPart, QUESTION_LINE_H, REBASE_PILL_W, REBASE_ROW_H,
+};
 
 /// 绘制对话框：遮罩，再绘制卡片（淡入途中按 [`draw_moving_card`] 整张叠上去）。
 pub(super) fn draw(app: &mut App, frame: &mut Frame<'_>) {
@@ -289,8 +291,8 @@ fn draw_card(app: &mut App, frame: &mut Frame<'_>, layout: &DialogLayout) {
         false => (plan.confirm, plan.enabled),
     };
     draw_action(app, frame, layout.confirm, confirm, true, enabled, hover);
-    if let Some(error) = error {
-        draw_error(app, frame, layout, &error);
+    if error.is_some() {
+        draw_error(app, frame, layout);
     }
 
     // 键盘焦点（经 `Tab` 移入）在名称以外的部件上时，部件外绘制一圈强调色细线；
@@ -422,8 +424,8 @@ fn draw_question(app: &mut App, frame: &mut Frame<'_>, layout: &DialogLayout) {
         enabled,
         hover,
     );
-    if let Some(error) = error {
-        draw_error(app, frame, layout, &error);
+    if error.is_some() {
+        draw_error(app, frame, layout);
     }
     let ring = match focus {
         DialogPart::Change => layout.choose,
@@ -954,8 +956,8 @@ fn draw_clone(app: &mut App, frame: &mut Frame<'_>, layout: &DialogLayout) {
             );
         }
     }
-    if let Some(error) = error {
-        draw_error(app, frame, layout, &error);
+    if error.is_some() {
+        draw_error(app, frame, layout);
     }
     let ring = match focus {
         DialogPart::Change => layout.location.map(|(_, change)| change),
@@ -991,47 +993,63 @@ pub(super) fn focus_outline(frame: &mut Frame<'_>, rect: Rect, r: f32, color: Co
     frame.stroke(&edges, 1.5, color, clip);
 }
 
-/// 以错误色小字在底部按钮左侧绘制创建失败的原因，最多两行，超出部分截短。
-fn draw_error(app: &App, frame: &mut Frame<'_>, layout: &DialogLayout, error: &str) {
+/// 表单提交失败时显示简短原因，详细输出由右侧的「详情」链接打开。
+fn draw_error(app: &App, frame: &mut Frame<'_>, layout: &DialogLayout) {
+    let (Some(dialog), Some((area, link))) = (&app.overlays.form_dialog, layout.error) else {
+        return;
+    };
+    let Some(error) = dialog.error.as_deref() else {
+        return;
+    };
+    let summary = match dialog.kind {
+        FormKind::Connect => crate::app::remote::connection_summary(error),
+        _ => error
+            .lines()
+            .map(str::trim)
+            .find(|s| !s.is_empty())
+            .unwrap_or(error),
+    };
     let p = &*app.palette;
+    let x = area.x + 20.0;
+    let width = (area.right() - x).max(0.0);
     let size = app.fonts.ui_small;
-    let left = layout.card.x + SETTINGS_PAD;
-    let room = (layout.cancel.x - 16.0 - left).max(0.0);
-    // 逐字符测量宽度，放不下时换行；第二行仍放不下时截短。
-    let text = error.split_whitespace().collect::<Vec<_>>().join(" ");
-    let mut lines = vec![String::new()];
-    let mut width = 0.0;
-    for c in text.chars() {
-        let w = frame.measure(Font::ui(size), c.encode_utf8(&mut [0; 4]));
-        if width + w > room && lines.len() < 2 {
-            // 拉丁文字在空格处换行，不拆开单词；没有空格（例如中文）时在放不下的字处换行。
-            let line = lines.last_mut().map(std::mem::take).unwrap_or_default();
-            let (head, tail) = match line.rfind(' ') {
-                Some(at) if c != ' ' && at > 0 => (&line[..at], &line[at + 1..]),
-                _ => (line.as_str(), ""),
-            };
-            let last = lines.len() - 1;
-            lines[last] = head.to_owned();
-            lines.push(tail.to_owned());
-            width = frame.measure(Font::ui(size), tail);
-        }
-        width += w;
-        if let Some(line) = lines.last_mut() {
-            line.push(c);
-        }
+    let lines = crate::layout::wrap_text(summary, width, |s| frame.measure(Font::ui(size), s));
+    let cy = center(link).1;
+    let top = cy - QUESTION_LINE_H * lines.len().min(2) as f32 / 2.0;
+    icons::error(
+        frame,
+        (area.x + 6.0, top + QUESTION_LINE_H / 2.0),
+        p.error,
+        layout.card,
+    );
+    for (i, &line) in lines.iter().take(2).enumerate() {
+        let row = Rect::new(x, top + i as f32 * QUESTION_LINE_H, width, QUESTION_LINE_H);
+        let text = if i == 1 && lines.len() > 2 {
+            truncate_end(frame, summary[lines[0].len()..].trim_start(), size, width)
+        } else {
+            Cow::Borrowed(line)
+        };
+        ui_text_small(frame, app, x, row, &text, p.text, layout.card);
     }
-    let last = lines.len() - 1;
-    lines[last] = ellipsize(frame, &lines[last], size, room).into_owned();
-    let h = 16.0;
-    let top = layout.cancel.y + (layout.cancel.h - h * lines.len() as f32) / 2.0;
-    for (i, line) in lines.iter().enumerate() {
-        let row = Rect::new(left, top + i as f32 * h, room, h);
-        ui_text_small(frame, app, left, row, line, p.error, layout.card);
+    if dialog.hover == Some(DialogPart::ErrorDetails) {
+        frame.rounded(link, RADIUS_ROW, p.hover);
+    }
+    let label = t!("common-dialog-error-details");
+    let w = frame.measure(Font::ui(size), label);
+    ui_text_small(
+        frame,
+        app,
+        link.right() - w - DIALOG_LINK_PAD,
+        link,
+        label,
+        p.accent,
+        layout.card,
+    );
+    if dialog.focus == DialogPart::ErrorDetails {
+        focus_outline(frame, link, RADIUS_ROW, p.accent, layout.card);
     }
 }
 
-/// 绘制 `part` 对应的输入框：有焦点时与设置中正在编辑的输入框相同，编辑区底色、外圈强调色。
-///
 /// 名字不可用时外圈是错误色，原因用错误色小字写在框的右端（最多占框的六成，输入的字在它左边）。
 fn draw_field(
     app: &mut App,

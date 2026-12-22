@@ -615,6 +615,11 @@ impl App {
                 bar: Scrollbar::Settings | Scrollbar::SettingsNav,
                 ..
             } => {}
+            // 调试/问题面板尚未移植，这两个滚动条不会出现。
+            Drag::Scrollbar {
+                bar: Scrollbar::Debug(_) | Scrollbar::Problems,
+                ..
+            } => {}
             Drag::Minimap { from, scroll } => self.drag_minimap(y, from, scroll),
             Drag::LogText => self.drag_log_text(x, y),
             Drag::Hex => self.drag_hex(x, y),

@@ -55,10 +55,14 @@ pub enum CommunityView {
     Error(String),
 }
 
+/// 插件单个配置项的展示数据。
 #[derive(Debug, Clone, PartialEq)]
 pub struct PluginValueRow {
+    /// 配置项类型。
     pub kind: winc_config::plugin::SettingType,
+    /// 显示标题。
     pub title: String,
+    /// 详细说明。
     pub description: String,
     /// 多选设置的选项数，其他类型为 0。
     pub checks: usize,
@@ -102,12 +106,19 @@ pub struct PluginKeysListed {
 /// 插件设置页用于绘制标题和问题的展示数据。
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct PluginPageRow {
+    /// 插件名称。
     pub name: String,
+    /// 插件简介。
     pub description: String,
+    /// 当前状态文案。
     pub status: String,
+    /// 插件版本号。
     pub version: Option<String>,
+    /// 插件唯一标识。
     pub id: Option<String>,
+    /// 插件配置或加载问题列表。
     pub problems: Vec<String>,
+    /// 开关或配置较上次保存是否已变动。
     pub changed: bool,
     /// 插件的开关是否开启。
     pub on: bool,
@@ -169,50 +180,61 @@ impl Listed {
         sections.extend(self.plugin_provides_section(plugin));
         sections.extend(self.plugin_required_section(plugin));
         sections.extend(self.plugin_runs_section(plugin));
-        // 没有设置项的插件不显示「全局设置」一组。
-        if self
-            .plugin_values
-            .get(plugin)
-            .is_some_and(|values| !values.is_empty())
-        {
-            let mut globals = Vec::new();
-            if details.is_some_and(|row| row.changed) {
-                globals.push(Setting::PluginResetAll(plugin));
-            }
-            globals.push(Setting::PluginGlobalScope);
-            globals.extend(self.plugin_value_rows(plugin));
-            sections.push(Section {
-                title: Some(t!("settings-plugin-global")),
-                items: globals,
-            });
-        }
-        if let Some(keys) = self
-            .plugin_keys
-            .get(plugin)
-            .filter(|keys| !keys.lines.is_empty())
-        {
-            let mut items = vec![Setting::PluginKeysNote(keys.off)];
-            items.extend((0..keys.lines.len()).map(|index| Setting::PluginKey(plugin, index)));
-            sections.push(Section {
-                title: Some(t!("settings-plugin-keys")),
-                items,
-            });
-        }
-        if self.plugin_has_inputs(plugin) {
-            // 「编辑…」和「清除」放在组标题的右侧，与「全部恢复默认」相同。
-            let (actions, values): (Vec<Setting>, Vec<Setting>) =
-                (self.plugin_remembered_rows(plugin).into_iter())
-                    .partition(|setting| setting.heading_action());
-            let mut items = actions;
-            items.push(Setting::PluginProject);
-            items.extend(values);
-            sections.push(Section {
-                title: Some(t!("settings-plugin-remembered-project")),
-                items,
-            });
-        }
+        sections.extend(self.plugin_global_section(plugin));
+        sections.extend(self.plugin_keys_section(plugin));
+        sections.extend(self.plugin_inputs_section(plugin));
         sections.extend(self.plugin_shown_section(plugin));
         sections
+    }
+
+    fn plugin_global_section(&self, plugin: usize) -> Option<Section> {
+        self.plugin_values
+            .get(plugin)
+            .filter(|values| !values.is_empty())?;
+        let mut items = Vec::new();
+        if self
+            .plugin_details_page
+            .get(plugin)
+            .is_some_and(|row| row.changed)
+        {
+            items.push(Setting::PluginResetAll(plugin));
+        }
+        items.push(Setting::PluginGlobalScope);
+        items.extend(self.plugin_value_rows(plugin));
+        Some(Section {
+            title: Some(t!("settings-plugin-global")),
+            items,
+        })
+    }
+
+    fn plugin_keys_section(&self, plugin: usize) -> Option<Section> {
+        let keys = self
+            .plugin_keys
+            .get(plugin)
+            .filter(|keys| !keys.lines.is_empty())?;
+        let mut items = vec![Setting::PluginKeysNote(keys.off)];
+        items.extend((0..keys.lines.len()).map(|index| Setting::PluginKey(plugin, index)));
+        Some(Section {
+            title: Some(t!("settings-plugin-keys")),
+            items,
+        })
+    }
+
+    fn plugin_inputs_section(&self, plugin: usize) -> Option<Section> {
+        if !self.plugin_has_inputs(plugin) {
+            return None;
+        }
+        // 「编辑…」和「清除」放在组标题右侧。
+        let (mut items, values): (Vec<_>, Vec<_>) = self
+            .plugin_remembered_rows(plugin)
+            .into_iter()
+            .partition(|setting| setting.heading_action());
+        items.push(Setting::PluginProject);
+        items.extend(values);
+        Some(Section {
+            title: Some(t!("settings-plugin-remembered-project")),
+            items,
+        })
     }
 
     /// 返回「已安装」右侧详情某个子标签对应的设置分组。
@@ -221,60 +243,16 @@ impl Listed {
         plugin: usize,
         tab: InstalledDetailTab,
     ) -> Vec<Section> {
-        let details = self.plugin_details_page.get(plugin);
         let mut sections = Vec::new();
         match tab {
             InstalledDetailTab::Overview => {}
             InstalledDetailTab::Settings => {
                 sections.extend(self.plugin_required_section(plugin));
-                if self
-                    .plugin_values
-                    .get(plugin)
-                    .is_some_and(|values| !values.is_empty())
-                {
-                    let mut globals = Vec::new();
-                    if details.is_some_and(|row| row.changed) {
-                        globals.push(Setting::PluginResetAll(plugin));
-                    }
-                    globals.push(Setting::PluginGlobalScope);
-                    globals.extend(self.plugin_value_rows(plugin));
-                    sections.push(Section {
-                        title: Some(t!("settings-plugin-global")),
-                        items: globals,
-                    });
-                }
-                if self.plugin_has_inputs(plugin) {
-                    let (actions, values): (Vec<Setting>, Vec<Setting>) =
-                        (self.plugin_remembered_rows(plugin).into_iter())
-                            .partition(|setting| setting.heading_action());
-                    let mut items = actions;
-                    items.push(Setting::PluginProject);
-                    items.extend(values);
-                    sections.push(Section {
-                        title: Some(t!("settings-plugin-remembered-project")),
-                        items,
-                    });
-                }
+                sections.extend(self.plugin_global_section(plugin));
+                sections.extend(self.plugin_inputs_section(plugin));
             }
-            InstalledDetailTab::Keys => {
-                if let Some(keys) = self
-                    .plugin_keys
-                    .get(plugin)
-                    .filter(|keys| !keys.lines.is_empty())
-                {
-                    let mut items = vec![Setting::PluginKeysNote(keys.off)];
-                    items.extend(
-                        (0..keys.lines.len()).map(|index| Setting::PluginKey(plugin, index)),
-                    );
-                    sections.push(Section {
-                        title: Some(t!("settings-plugin-keys")),
-                        items,
-                    });
-                }
-            }
-            InstalledDetailTab::Runs => {
-                sections.extend(self.plugin_runs_section(plugin));
-            }
+            InstalledDetailTab::Keys => sections.extend(self.plugin_keys_section(plugin)),
+            InstalledDetailTab::Runs => sections.extend(self.plugin_runs_section(plugin)),
         }
         sections
     }
@@ -384,6 +362,7 @@ impl Listed {
         self.installed_order = order;
     }
 
+    /// 按当前搜索词重新筛选已安装与市场插件列表。
     pub fn refresh_plugin_filter(&mut self) {
         self.installed_matches.clear();
         self.community_matches.clear();
@@ -444,6 +423,7 @@ impl Listed {
         }
     }
 
+    /// 返回插件配置项对应的展示行。
     pub fn plugin_value(&self, setting: Setting) -> Option<&PluginValueRow> {
         let Setting::PluginValue(plugin, index, _) = setting else {
             return None;
@@ -451,16 +431,19 @@ impl Listed {
         self.plugin_values.get(plugin)?.get(index)
     }
 
+    /// 插件是否声明了运行时输入。
     pub fn plugin_has_inputs(&self, plugin: usize) -> bool {
         self.plugin_inputs
             .get(plugin)
             .is_some_and(|info| info.has_inputs)
     }
 
+    /// 返回插件在当前项目中记住的运行时输入信息。
     pub fn plugin_remembered(&self, plugin: usize) -> Option<&PluginInputsListed> {
         self.plugin_inputs.get(plugin)
     }
 
+    /// 返回插件详情页「已记住的输入」一组的全部设置项行。
     pub fn plugin_remembered_rows(&self, plugin: usize) -> Vec<Setting> {
         let Some(info) = self
             .plugin_inputs
@@ -486,6 +469,7 @@ impl Listed {
         rows
     }
 
+    /// 迭代插件声明的全部配置项行。
     pub fn plugin_value_rows(&self, plugin: usize) -> impl Iterator<Item = Setting> {
         self.plugin_values
             .get(plugin)

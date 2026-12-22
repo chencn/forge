@@ -292,20 +292,7 @@ impl App {
         {
             return None;
         }
-        let w = self.layout.window;
-        let (left, right) = (x < RESIZE_EDGE, x >= w.right() - RESIZE_EDGE);
-        let (top, bottom) = (y < RESIZE_EDGE, y >= w.bottom() - RESIZE_EDGE);
-        Some(match (top, bottom, left, right) {
-            (true, _, true, _) => ResizeDirection::NorthWest,
-            (true, _, _, true) => ResizeDirection::NorthEast,
-            (_, true, true, _) => ResizeDirection::SouthWest,
-            (_, true, _, true) => ResizeDirection::SouthEast,
-            (true, ..) => ResizeDirection::North,
-            (_, true, ..) => ResizeDirection::South,
-            (_, _, true, _) => ResizeDirection::West,
-            (_, _, _, true) => ResizeDirection::East,
-            _ => return None,
-        })
+        crate::layout::resize_direction(self.layout.window, RESIZE_EDGE, x, y)
     }
 
     /// 按下窗口边缘：交给系统拖动改变窗口大小。

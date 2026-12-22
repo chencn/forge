@@ -10,6 +10,7 @@ impl Setting {
             self,
             Setting::GitPath
                 | Setting::LatexPath
+                | Setting::DebugAdapter(_)
                 | Setting::TerminalStartFolder
                 | Setting::EditorRulers
                 | Setting::WordSeparators
@@ -202,9 +203,9 @@ impl Setting {
             | Setting::LspAutoStart
             | Setting::LspInlayHints
             | Setting::LspProblems
+            | Setting::GitModule
             | Setting::ProxyGit
             | Setting::ProxyAi
-            | Setting::GitModule
             | Setting::GitConfirmPush
             | Setting::GitRememberCredentials
             | Setting::GitTrustAllRepositories
@@ -247,6 +248,7 @@ impl Setting {
             | Setting::Proxy
             | Setting::GitPath
             | Setting::LatexPath
+            | Setting::DebugAdapter(_)
             | Setting::MarkdownImageFolder
             | Setting::MarkdownImageName
             | Setting::TerminalStartFolder
@@ -334,7 +336,13 @@ impl Setting {
             Setting::KeySearch | Setting::PluginSearch => SettingControl::Search,
             Setting::Version => SettingControl::Product,
             Setting::ThemePreview => SettingControl::Preview,
-            Setting::Repository => SettingControl::Link,
+            Setting::ReleaseNotes
+            | Setting::Website
+            | Setting::Repository
+            | Setting::Community
+            | Setting::Discord
+            | Setting::Sponsor
+            | Setting::License => SettingControl::Link,
             Setting::Updates
             | Setting::KeyMatches
             | Setting::InstallPlugin
@@ -347,6 +355,7 @@ impl Setting {
             | Setting::PluginLog(_)
             | Setting::CommunityPlugin(_) => SettingControl::Button,
             Setting::OpenConfig
+            | Setting::DefaultApps
             | Setting::ExportSettings
             | Setting::ImportSettings
             | Setting::GitTrustedRepo(_)
@@ -499,6 +508,7 @@ pub(super) fn control_rect(setting: Setting, row: Rect, editing: bool) -> Rect {
                     Setting::FormatCommand(_)
                         | Setting::FixCommand(_)
                         | Setting::LspCommand(..)
+                        | Setting::DebugAdapter(_)
                         | Setting::Proxy
                 ) =>
         {

@@ -130,3 +130,22 @@ fn listing_the_file_types_keeps_other_programs_entries() {
     // 记为关：安装程序默认会列入，升级时据此保持关着。
     assert_eq!(registry.value(CHOICES, "FileTypes"), Some("0"));
 }
+
+#[test]
+fn registering_default_apps_writes_no_default_program() {
+    let mut registry = Fake::default();
+    let exe = Path::new(r"C:\Portable\forge.exe");
+    register_default_apps(&mut registry, exe, capability_description(Locale::EnUs));
+
+    // 默认程序记在 `Software\Classes\.<扩展名>` 下，登记不能写到那里。
+    assert!(
+        registry
+            .0
+            .keys()
+            .all(|(_, key)| !key.starts_with(r"Software\Classes\."))
+    );
+    let files = format!(r"{CAPABILITIES}\FileAssociations");
+    assert_eq!(registry.value(&files, ".txt"), Some("forge.file"));
+    let command = registry.value(r"Software\Classes\forge.file\shell\open\command", "");
+    assert_eq!(command, Some(r#""C:\Portable\forge.exe" "%1""#));
+}

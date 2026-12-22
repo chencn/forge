@@ -68,13 +68,13 @@ pub enum SettingsPart {
     /// 「快捷键」页「键位方案」一行的值：点击后弹出方案和导入的菜单。
     Keymap,
     /// 「快捷键」页列表中的一行：点击后修改该行的快捷键，插件指定而不能修改的行除外。
-    KeyRow(keymap::RowId),
+    KeyRow(winc_keymap::RowId),
     /// 悬停在一行上时出现的「编辑」。
-    KeyEdit(keymap::RowId),
+    KeyEdit(winc_keymap::RowId),
     /// 悬停在改过的一行上时出现的「恢复默认」。
-    KeyReset(keymap::RowId),
+    KeyReset(winc_keymap::RowId),
     /// 悬停在被 Vim 占用的一行上时出现的「查看冲突」：打开设置中这个 `Ctrl` 键的归属。
-    KeyVim(keymap::RowId, char),
+    KeyVim(winc_keymap::RowId, char),
     /// 修改快捷键时第几个已有的键上的 ×。
     KeyRemove(usize),
     /// 修改快捷键时的「保存」。

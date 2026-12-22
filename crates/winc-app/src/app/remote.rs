@@ -628,6 +628,59 @@ fn rebase(files: &[crate::cli::Target], wanted: &Path, folder: &Path) -> Vec<cra
         .collect()
 }
 
+/// OpenSSH 的警告以整行 `@` 作边框，正文两端也可能带有 `@`。保留用户名中的 `@`。
+fn diagnostic_lines(error: &str) -> impl Iterator<Item = &str> {
+    error
+        .lines()
+        .map(str::trim)
+        .map(|line| {
+            if line.starts_with('@') && line.ends_with('@') {
+                line.trim_matches('@').trim()
+            } else {
+                line
+            }
+        })
+        .filter(|line| !line.is_empty())
+}
+
+/// 连接失败时优先说明具体原因。私钥被忽略之后还会有一行笼统的认证失败。
+pub(crate) fn connection_summary(error: &str) -> &str {
+    // 远端服务程序下载失败的离线指引首行即错误原因，其余行是下载地址与手动导入步骤。
+    let mut lines = diagnostic_lines(error);
+    if let Some(first) = lines.next()
+        && lines.any(|line| line.contains("http://") || line.contains("https://"))
+    {
+        return first;
+    }
+    let mut last = None;
+    let mut key_error = None;
+    for line in diagnostic_lines(error) {
+        if line.starts_with("WARNING: REMOTE HOST IDENTIFICATION HAS CHANGED") {
+            return t!("workspace-remote-host-key-changed");
+        }
+        if line == "Host key verification failed." {
+            return t!("workspace-remote-host-key-failed");
+        }
+        if line.starts_with("WARNING: UNPROTECTED PRIVATE KEY FILE")
+            || (line.starts_with("Permissions ") && line.contains(" are too open"))
+            || (line.starts_with("Load key ") && line.ends_with(": bad permissions"))
+        {
+            key_error = Some(t!("workspace-remote-key-permissions"));
+        } else if line.starts_with("Load key ") {
+            key_error.get_or_insert(line);
+        }
+        last = Some(line);
+    }
+    match key_error.or(last) {
+        None => t!("workspace-remote-connection-failed"),
+        Some(line) if line.ends_with("Permission denied (publickey).") => {
+            t!("workspace-remote-publickey-failed")
+        }
+        Some(line) if line.contains("Permission denied (") => t!("workspace-remote-auth-failed"),
+        Some(line) => line,
+    }
+}
+
 /// 各主机正在进行的连接：同一台主机同时只建立一条，见 [`turn`]。
 static TURNS: Mutex<Vec<(Target, Arc<Mutex<()>>)>> = Mutex::new(Vec::new());
 
@@ -738,6 +791,15 @@ impl App {
         if start {
             self.submit_form_dialog();
         }
+    }
+
+    /// 详情中去掉警告边框，复制时保留收到的原文。
+    pub(in crate::app) fn show_connection_error(&mut self, error: String) {
+        self.show_error_details(
+            t!("workspace-remote-connection-failed"),
+            &error,
+            diagnostic_lines(&error),
+        );
     }
 
     /// 连接对话框按当前填写的内容能不能连接，以及主按钮上的字。

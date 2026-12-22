@@ -446,10 +446,8 @@ fn draw_combined_scrollbar(
             continue;
         };
         let base = starts[i] + app.combined_header_rows(i);
-        for (h, hunk) in view.hunks.iter().enumerate() {
-            let span = view.hunk_span(h);
-            let rows = (base + span.start).floor() as usize..(base + span.end).ceil() as usize;
-            ruler.mark(frame, GIT_LANE, rows, hunk_shade(p, hunk).mark);
+        for h in 0..view.hunks.len() {
+            mark_hunk(frame, &ruler, p, view, h, base);
         }
     }
     draw_scrollbar(

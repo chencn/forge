@@ -39,7 +39,7 @@ pub const TIP_KEY: char = '\0';
 /// 返回悬停提示文字：名字，后面隔着 [`TIP_KEY`] 是快捷键（取自键位表）；没有快捷键时只返回
 /// 名字。
 pub fn with_key(name: &str, action: Option<Action>) -> String {
-    match action.and_then(keymap::shortcut) {
+    match action.and_then(winc_keymap::shortcut) {
         Some(key) => format!("{name}{TIP_KEY}{key}"),
         None => name.to_owned(),
     }

@@ -22,16 +22,16 @@ pub struct KeysHeader {
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 pub struct KeyRows {
     /// 正在修改快捷键的一行。
-    pub open: Option<keymap::RowId>,
+    pub open: Option<winc_keymap::RowId>,
     /// 正在收起的一行。
-    pub closing: Option<keymap::RowId>,
+    pub closing: Option<winc_keymap::RowId>,
     /// 过渡的进度，1 表示已结束。
     pub t: f32,
 }
 
 impl KeyRows {
     /// 返回 `row` 一行的高度：展开的行由 [`KEYS_ROW`] 过渡到 [`KEYS_EDIT_H`]，收起的行相反。
-    pub fn height(self, row: keymap::RowId) -> f32 {
+    pub fn height(self, row: winc_keymap::RowId) -> f32 {
         let extra = KEYS_EDIT_H - KEYS_ROW;
         if self.open == Some(row) {
             KEYS_ROW + extra * self.t
@@ -65,13 +65,13 @@ pub struct KeysLayout {
     /// 筛选前内置命令的全部键位行。
     pub source: GroupRows,
     /// 筛选前「插件」一组的全部行。
-    pub plugins: Arc<[keymap::Row]>,
+    pub plugins: Arc<[winc_keymap::Row]>,
     /// 内容的总高度（像素），用于计算最大滚动量。
     pub content_h: f32,
 }
 
 /// 按组排列的内置命令键位行。
-pub type GroupRows = Arc<[(keymap::Group, Vec<keymap::Row>)]>;
+pub type GroupRows = Arc<[(winc_keymap::Group, Vec<winc_keymap::Row>)]>;
 
 impl KeysLayout {
     /// 计算「快捷键」页的几何。
@@ -80,8 +80,8 @@ impl KeysLayout {
     /// 只列出 `keep` 为真的行。各行的高度见 `edit`。`scroll` 是列表的滚动量（像素）。
     pub fn compute(
         settings: &SettingsLayout,
-        (source, plugins): (GroupRows, Arc<[keymap::Row]>),
-        keep: impl Fn(&keymap::Row) -> bool,
+        (source, plugins): (GroupRows, Arc<[winc_keymap::Row]>),
+        keep: impl Fn(&winc_keymap::Row) -> bool,
         edit: KeyRows,
         scroll: f32,
     ) -> Self {
@@ -101,7 +101,7 @@ impl KeysLayout {
         };
         let mut y = list.y - scroll;
         let mut shown = 0;
-        let extra = (!plugins.is_empty()).then_some((keymap::Group::Plugins, &plugins[..]));
+        let extra = (!plugins.is_empty()).then_some((winc_keymap::Group::Plugins, &plugins[..]));
         let groups = (source.iter()).map(|(group, rows)| (*group, rows.as_slice()));
         for (g, (group, rows)) in groups.chain(extra).enumerate() {
             let kept: Vec<usize> = (0..rows.len()).filter(|&r| keep(&rows[r])).collect();
@@ -172,7 +172,7 @@ impl KeysLayout {
     }
 
     /// 返回各命令行的位置和对应的键位行。
-    pub fn rows(&self) -> impl Iterator<Item = (Rect, &keymap::Row)> {
+    pub fn rows(&self) -> impl Iterator<Item = (Rect, &winc_keymap::Row)> {
         (self.rows.iter()).map(|&(rect, (g, r))| match self.source.get(g) {
             Some((_, rows)) => (rect, &rows[r]),
             None => (rect, &self.plugins[r]),

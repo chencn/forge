@@ -368,6 +368,8 @@ pub enum UserEvent {
     Copied(Vec<PathBuf>, Vec<String>, Arc<winc_editor::Copying>),
     /// 文件树中选中的文件已在后台整理成提示词，待写入剪贴板。
     PromptCopied(Result<winc_editor::Prompt, workspace::PromptCopyError>),
+    /// 把错误详情的原文写入剪贴板。
+    CopyError(String),
     /// 窗口已关闭时点击了程序坞中的图标（macOS）：重新显示窗口。
     #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
     Reopen,

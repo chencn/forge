@@ -207,13 +207,16 @@ impl Setting {
             | S::FixCommand(_)
             | S::AddLanguage
             | S::AddLspLanguage
-            | S::LspCommand(..) => return None,
+            | S::LspCommand(..)
+            | S::DebugAdapter(_) => return None,
             // 各请求头合在 `ai.headers` 一项中，清空值即移除这一项。
             S::AiHeader(_) | S::AddAiHeader => return None,
             // 各键的归属合在 `vim.handleKeys` 一项中，逐键改写和恢复默认。
             S::VimKey(_) => return None,
-            S::AddFixLanguage | S::Version | S::Updates => return None,
-            S::Repository => return None,
+            S::AddFixLanguage | S::Version | S::Updates | S::ReleaseNotes => return None,
+            S::Website | S::Repository | S::Community | S::Discord | S::Sponsor | S::License => {
+                return None;
+            }
             S::KeySearch => return None,
             S::Keymap
             | S::KeyMatches
@@ -223,7 +226,7 @@ impl Setting {
             | S::SaveTheme
             | S::ReplaceTheme
             | S::CancelTheme => return None,
-            S::ExplorerMenu | S::FileAssociations => return None,
+            S::ExplorerMenu | S::FileAssociations | S::DefaultApps => return None,
             S::OpenConfig
             | S::ExportSettings
             | S::ImportSettings
@@ -372,8 +375,14 @@ impl Setting {
             Setting::MarkdownImageName => t!("settings-markdown-image-name"),
             Setting::CheckUpdates => t!("settings-check-updates"),
             Setting::Version => t!("settings-version"),
+            Setting::Website => t!("settings-website"),
             Setting::Repository => "GitHub",
+            Setting::Community => "Telegram",
+            Setting::Discord => "Discord",
+            Setting::Sponsor => t!("settings-sponsor"),
+            Setting::License => t!("settings-license"),
             Setting::Updates => t!("settings-updates"),
+            Setting::ReleaseNotes => t!("settings-release-notes"),
             Setting::TrimTrailingWhitespace => t!("settings-trim-trailing-whitespace"),
             Setting::InsertFinalNewline => t!("settings-insert-final-newline"),
             Setting::FormatOnSave => t!("settings-format-on-save"),
@@ -495,7 +504,7 @@ impl Setting {
             Setting::RemoteRememberPasswords => t!("settings-remote-remember-passwords"),
             Setting::RemoteGitIdentity => t!("settings-remote-git-identity"),
             Setting::RemoteServerDir => t!("settings-host-server-dir"),
-            Setting::RemoteEnv(name) => name,
+            Setting::RemoteEnv(name) | Setting::DebugAdapter(name) => name,
             Setting::AddRemoteEnv => t!("settings-host-env-add"),
             Setting::HostShell => t!("settings-host-shell"),
             Setting::HostServerDir => t!("settings-host-server-dir"),
@@ -503,6 +512,7 @@ impl Setting {
             Setting::AddHostEnv => t!("settings-host-env-add"),
             Setting::ExplorerMenu => t!("settings-explorer-menu"),
             Setting::FileAssociations => t!("settings-file-associations"),
+            Setting::DefaultApps => t!("settings-default-apps"),
             Setting::OpenConfig => t!("settings-open-config"),
             Setting::ExportSettings => t!("settings-export"),
             Setting::ImportSettings => t!("settings-import"),

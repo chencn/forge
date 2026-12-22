@@ -1,4 +1,4 @@
-//! 资源管理器的右键菜单和文件类型的登记（Windows），供设置中的开关读取和修改。
+//! 资源管理器的右键菜单、文件类型和「默认应用」页的登记（Windows），供设置中的开关读取和修改。
 //!
 //! 写入的注册表项与安装程序相同（`release/windows/installer.nsi`），都在当前用户之下
 //! （`HKCU`），便携版同样可用。MSI 安装的写在全机之下，没有管理员权限改不了：关掉右键菜单时
@@ -55,4 +55,16 @@ pub(crate) fn list_types(on: bool) {
     windows::list_types(on);
     #[cfg(not(windows))]
     let _ = on;
+}
+
+/// 把 Forge 登记为 Windows「默认应用」页中的可选应用并打开该页，其他平台上什么也不做。
+///
+/// # Errors
+///
+/// 无法取得程序的路径或无法打开设置页时返回 `io::Error`。
+pub(crate) fn open_default_apps() -> std::io::Result<()> {
+    #[cfg(windows)]
+    return windows::open_default_apps();
+    #[cfg(not(windows))]
+    Ok(())
 }

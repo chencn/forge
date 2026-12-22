@@ -925,6 +925,7 @@ impl App {
                 self.downloaded(outcome, canceled);
             }
             UserEvent::PromptCopied(prompt) => self.prompt_copied(prompt),
+            UserEvent::CopyError(text) => self.set_clipboard(text, false),
             UserEvent::Copied(copies, failures, copying) => {
                 self.copy_finished(&copying);
                 self.copied_into_tree(copies, failures);
