@@ -521,6 +521,7 @@ pub fn sync_apple_languages(choice: &winc_i18n::LocaleChoice) {
                 let tag = match locale {
                     winc_i18n::Locale::EnUs => "en",
                     winc_i18n::Locale::ZhCn => "zh-Hans",
+                    winc_i18n::Locale::ZhHant => "zh-Hant",
                 };
                 let Some(lang) = ns_string(tag) else {
                     return;

@@ -622,6 +622,8 @@ pub(crate) fn installed_per_user() -> bool {
 mod appimage;
 #[cfg(windows)]
 mod installer;
+#[cfg(windows)]
+pub(crate) use installer::system_powershell;
 #[cfg(target_os = "macos")]
 mod macos_app;
 #[cfg(test)]

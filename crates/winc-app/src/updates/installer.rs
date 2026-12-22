@@ -129,6 +129,21 @@ fn prepare_in(
     }
 }
 
+/// 返回系统内置 `powershell.exe` 的绝对路径，避免按当前工作目录或篡改的 `PATH` 解析。
+pub(crate) fn system_powershell() -> PathBuf {
+    if let Some(root) = std::env::var_os("SystemRoot") {
+        let candidate = PathBuf::from(root)
+            .join("System32")
+            .join("WindowsPowerShell")
+            .join("v1.0")
+            .join("powershell.exe");
+        if candidate.is_file() {
+            return candidate;
+        }
+    }
+    PathBuf::from("powershell.exe")
+}
+
 /// 启动独立的更新进程，由它等待本进程退出后安装，并按 `relaunch` 决定是否重启。
 ///
 /// 脚本以 `-Command` 传入，参数经环境变量传递：执行策略只限制脚本文件，不限制命令行输入，
@@ -145,7 +160,7 @@ pub fn after_exit(setup: &Path, relaunch: bool) {
             .map(|(_, digest)| digest.clone())
             .ok_or_else(|| t!("settings-updates-error-signature").to_owned())?;
         drop(verified);
-        Command::new("powershell.exe")
+        Command::new(system_powershell())
             .args(["-NoProfile", "-NonInteractive", "-Command"])
             .arg(include_str!("installer/update.ps1"))
             .env("WINC_UPDATE_PARENT", std::process::id().to_string())

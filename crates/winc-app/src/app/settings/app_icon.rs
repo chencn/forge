@@ -163,9 +163,7 @@ impl App {
             use winit::window::Icon;
             let from = |size| Icon::from_rgba(render(icon, size), size, size).ok();
             let (small, taskbar) = if default {
-                let embedded = Icon::from_resource(1, None)
-                    .ok()
-                    .or_else(crate::app::lifecycle::window_icon::window_icon);
+                let embedded = Icon::from_resource(1, None).ok();
                 (embedded.clone(), embedded)
             } else {
                 (from(32), from(256))
