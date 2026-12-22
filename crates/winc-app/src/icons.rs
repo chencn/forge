@@ -12,7 +12,6 @@ mod entry;
 mod files;
 pub mod forge;
 mod forge_file_data;
-mod own;
 mod search;
 mod settings;
 mod symbols;
@@ -21,7 +20,6 @@ mod writing;
 pub use debug::*;
 pub use entry::{draw_entry_icon, draw_java_file_icon};
 pub use files::*;
-pub use own::{LineIcon, OwnIcon};
 pub use search::*;
 pub use settings::*;
 pub use symbols::*;
@@ -392,12 +390,6 @@ pub fn add_file(frame: &mut Frame<'_>, center: (f32, f32), color: Color, clip: R
 /// 绘制「打开文件」图标，10×12：右上角折起的纸，纸上一个指向右上方的箭头（同 [`external`]）。
 pub fn open_file(frame: &mut Frame<'_>, center: (f32, f32), color: Color, clip: Rect) {
     let (icon, extent) = (Icon::FileOpen, 12.0);
-    draw(frame, icon, center, extent, RING_STROKE, color, clip);
-}
-
-/// 绘制「新建目录」图标，13×11：左上角带标签的目录，中部一个加号。
-pub fn add_folder(frame: &mut Frame<'_>, center: (f32, f32), color: Color, clip: Rect) {
-    let (icon, extent) = (Icon::FolderPlus, 13.0);
     draw(frame, icon, center, extent, RING_STROKE, color, clip);
 }
 

@@ -20,11 +20,6 @@ pub(crate) struct Integration {
     pub types: bool,
 }
 
-/// 设置中是否列出「系统集成」一组：只在 Windows 上。
-pub(crate) fn available() -> bool {
-    cfg!(windows)
-}
-
 /// 设置中是否列出「关联文件类型」：由安装程序装在当前用户之下时才有各类型的登记可列。
 pub(crate) fn types_available() -> bool {
     #[cfg(windows)]

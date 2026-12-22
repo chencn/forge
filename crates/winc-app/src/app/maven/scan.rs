@@ -56,7 +56,6 @@ pub struct MavenProject {
     pub version: String,
     pub packaging: String,
     pub invoke: String,
-    pub has_wrapper: bool,
     pub profiles: Vec<MavenProfile>,
     pub source_roots: Vec<MavenSourceRoot>,
     pub dependencies: Vec<MavenDependency>,
@@ -80,7 +79,7 @@ pub fn scan(root: &Path) -> Result<Option<MavenProject>, String> {
     let mut count = 0usize;
     let node = read_module(&reactor, root, "", "", 0, &mut visited, &mut count)?;
     let profiles = read_profiles(&reactor)?;
-    let (invoke, has_wrapper) = wrapper_invoke(&reactor);
+    let invoke = wrapper_invoke(&reactor);
     Ok(Some(MavenProject {
         relative_path: rel_of(root, &reactor),
         artifact_id: node.artifact_id.clone(),
@@ -88,7 +87,6 @@ pub fn scan(root: &Path) -> Result<Option<MavenProject>, String> {
         version: node.version.clone(),
         packaging: node.packaging.clone(),
         invoke,
-        has_wrapper,
         profiles,
         source_roots: node.source_roots,
         dependencies: node.dependencies,
@@ -96,7 +94,7 @@ pub fn scan(root: &Path) -> Result<Option<MavenProject>, String> {
     }))
 }
 
-fn wrapper_invoke(reactor: &Path) -> (String, bool) {
+fn wrapper_invoke(reactor: &Path) -> String {
     for name in ["mvnw.cmd", "mvnw"] {
         if fs::is_file(reactor.join(name)) {
             let invoke = if cfg!(windows) {
@@ -105,10 +103,10 @@ fn wrapper_invoke(reactor: &Path) -> (String, bool) {
             } else {
                 format!("./{name}")
             };
-            return (invoke, true);
+            return invoke;
         }
     }
-    ("mvn".to_string(), false)
+    "mvn".to_string()
 }
 
 fn find_reactor(root: &Path) -> Option<PathBuf> {

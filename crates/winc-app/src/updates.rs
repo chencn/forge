@@ -6,18 +6,26 @@
 //! 应用在启动后 [`FIRST_CHECK`]、之后每隔 [`CHECK_INTERVAL`] 检查一次。用户选择状态栏的提示
 //! 后才下载（[`install`]），核对签名后提示重新启动（[`restart`]）。
 
+#[cfg(not(target_os = "macos"))]
 use std::io;
 use std::path::{Path, PathBuf};
+#[cfg(not(target_os = "macos"))]
 use std::process::{Child, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, OnceLock, PoisonError, mpsc};
 use std::time::Duration;
 
+#[cfg(not(target_os = "macos"))]
 use blake2::{Blake2b512, Digest as _};
-use ed25519_dalek::{Signature, VerifyingKey};
+#[cfg(not(target_os = "macos"))]
+use ed25519_dalek::Signature;
+use ed25519_dalek::VerifyingKey;
+#[cfg(not(target_os = "macos"))]
 use winc_i18n::t;
 
-use crate::web::{Failure, curl, fetch, wget};
+use crate::web::{Failure, fetch};
+#[cfg(not(target_os = "macos"))]
+use crate::web::{curl, wget};
 use crate::winc::UpdateState;
 #[cfg(all(unix, not(target_os = "macos")))]
 use appimage as platform;
@@ -45,10 +53,12 @@ const FEED_TIMEOUT: u64 = 15;
 /// 下载时读取已下载大小的间隔。
 ///
 /// 取 200 毫秒：进度每秒更新五次，看起来是连续的，读取文件大小的开销可以忽略。
+#[cfg(not(target_os = "macos"))]
 const PROGRESS_POLL: Duration = Duration::from_millis(200);
 /// 下载更新包的等待上限（秒）。
 ///
 /// 超过该时长仍未返回时按下载失败处理；该时长按慢速网络下传输完整个安装包留出余量。
+#[cfg(not(target_os = "macos"))]
 const DOWNLOAD_TIMEOUT: u64 = 1800;
 /// Forge 更新清单（latest.json）的地址，全平台共用。
 const FORGE_LATEST_URL: &str =
@@ -170,7 +180,11 @@ pub fn start(
     if UPDATER.set(updater).is_err() {
         return true;
     }
-    report(UpdateState::Idle);
+    if let Some(error) = platform::take_last_error() {
+        report(UpdateState::InstallFailed(error));
+    } else {
+        report(UpdateState::Idle);
+    }
     std::thread::spawn(move || {
         std::thread::sleep(FIRST_CHECK);
         loop {
@@ -310,6 +324,7 @@ pub fn cancel_restart() {
 
 /// 外部安装器要求应用退出（`--quit-for-update`）：取消退出后的重启，并丢弃应用内已准备好的
 /// 更新，避免旧进程退出后和外部安装器同时运行两个升级。
+#[cfg(not(target_os = "macos"))]
 pub fn cancel_for_installer() {
     INSTALLER_HANDLES_UPDATE.store(true, Ordering::Relaxed);
     RELAUNCH.store(false, Ordering::Relaxed);
@@ -440,6 +455,7 @@ fn forge_latest(endpoint: &str, _key: &VerifyingKey) -> Result<Option<Item>, Fai
 /// 签名文件为 base64 文本：第一行说明，第二行 74 字节签名结构（算法 + key id + 64 字节
 /// Ed25519 签名），第三行 trusted comment，第四行对签名结构 + trusted comment 的全局签名。
 /// 算法 `ED` 对 Blake2b-512(文件) 签名，`Ed` 直接对文件签名。
+#[cfg(not(target_os = "macos"))]
 pub(super) fn verify_tauri_signature(
     bytes: &[u8],
     signature_b64: &str,
@@ -513,6 +529,7 @@ fn decode_base64(text: &str) -> Option<Vec<u8>> {
 /// # Errors
 ///
 /// 命令无法运行或下载失败时返回给用户看的原因。
+#[cfg(not(target_os = "macos"))]
 fn download(url: &str, path: &Path, length: u64, progress: &dyn Fn(u8)) -> Result<(), String> {
     let timeout = DOWNLOAD_TIMEOUT.to_string();
     let mut curl = curl();
@@ -555,6 +572,7 @@ fn download(url: &str, path: &Path, length: u64, progress: &dyn Fn(u8)) -> Resul
 ///
 /// 两个命令都只在出错时写标准错误，内容很少，结束前不读也不会写满管道。
 #[allow(clippy::disallowed_methods, reason = "只访问本机：更新包下载到本机")]
+#[cfg(not(target_os = "macos"))]
 fn watch(
     mut child: Child,
     path: &Path,
@@ -570,6 +588,7 @@ fn watch(
 }
 
 /// 已下载 `done` 字节、共 `length` 字节时的百分比，0 到 100；`length` 为 0 时为 0。
+#[cfg(not(target_os = "macos"))]
 pub(crate) fn percent(done: u64, length: u64) -> u8 {
     if length == 0 {
         return 0;
@@ -582,6 +601,7 @@ pub(crate) fn percent(done: u64, length: u64) -> u8 {
 /// # Errors
 ///
 /// 长度或签名不符时返回错误信息。
+#[cfg(not(target_os = "macos"))]
 fn verify(item: &Item, bytes: &[u8], key: &VerifyingKey) -> Result<(), String> {
     if let Some(signature) = &item.tauri_signature {
         return verify_tauri_signature(bytes, signature, key);
@@ -598,6 +618,7 @@ fn verify(item: &Item, bytes: &[u8], key: &VerifyingKey) -> Result<(), String> {
 }
 
 /// 无法写入更新包存放的目录 `dir` 时给用户看的原因。
+#[cfg(not(target_os = "macos"))]
 fn cannot_write(dir: &Path, error: &io::Error) -> String {
     let path = dir.display().to_string();
     t!(

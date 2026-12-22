@@ -26,6 +26,11 @@ pub fn prepare(
     Err("macOS 更新请从 GitHub Releases 下载".to_owned())
 }
 
+/// macOS 不由应用自己安装，没有退出后异步安装的错误日志。
+pub fn take_last_error() -> Option<String> {
+    None
+}
+
 /// 进程退出前不做任何事：新版本由用户手动安装。
 pub fn after_exit(_program: &Path, _relaunch: bool) -> bool {
     false

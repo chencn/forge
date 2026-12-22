@@ -44,8 +44,8 @@ pub(crate) use menu_icon::MenuIcon;
 pub use menus::*;
 pub(crate) use popup::{
     CHECK_COLUMN, GRID_COLS, ICON_COLUMN, POPUP_PAD, PopupCell, PopupLevel, PopupMenu, PopupRow,
-    ProjectAction, ProjectActionRow, ProjectRow, RecentProjectRow, RunRow, folder_level,
-    grid_below, grid_from_below,
+    ProjectAction, ProjectActionRow, ProjectRow, RecentProjectRow, folder_level, grid_below,
+    grid_from_below,
 };
 
 /// 返回跳转目标对应的快捷键命令。

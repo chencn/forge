@@ -416,13 +416,6 @@ impl PdfPreview {
             .flatten()
     }
 
-    /// 各页在当前倍数下的位置；文档还没打开时为 `None`。
-    /// 第 `page` 页（从 0 起）内比例 `top` 处的滚动位置，上方留出页间距；还没排版时为 `None`。
-    pub(crate) fn place_y(&self, page: usize, top: f32) -> Option<f32> {
-        let rect = *self.current_rects()?.get(page)?;
-        Some((rect.y + top * rect.h - GAP).max(0.0))
-    }
-
     fn current_rects(&self) -> Option<Vec<Rect>> {
         let Some(Ok(pages)) = self.pages.as_ref() else {
             return None;

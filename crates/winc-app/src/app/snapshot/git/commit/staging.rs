@@ -219,7 +219,9 @@ fn rolling_back_changes_keeps_what_is_staged() {
     let Some((mut app, root)) = git_app("git-staging-group-rollback", false) else {
         return;
     };
-    app.settings_toggle(Setting::GitStagingArea);
+    // Forge 默认随 Git 模块开启暂存区布局，这里显式打开，不靠切换开关的当前状态。
+    app.config.git_staging_area = Some(true);
+    app.apply_staging_view();
     app.trash = |path| std::fs::remove_file(path);
     let main = root.join("src/main.rs");
     let added = root.join("src/added.rs");

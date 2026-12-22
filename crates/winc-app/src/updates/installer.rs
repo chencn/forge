@@ -129,6 +129,26 @@ fn prepare_in(
     }
 }
 
+/// 读取并清除上次退出安装留下的错误日志（`install-error.log`），返回首行摘要。
+///
+/// 避免安装失败后静默重启旧版又立刻进入下一轮更新死循环。
+pub fn take_last_error() -> Option<String> {
+    let dir = std::env::temp_dir().join("forge-update");
+    take_last_error_in(&dir)
+}
+
+fn take_last_error_in(dir: &Path) -> Option<String> {
+    let log = dir.join("install-error.log");
+    let text = std::fs::read_to_string(&log).ok()?;
+    let _ = std::fs::remove_file(&log);
+    let line = text
+        .trim_start_matches('\u{feff}')
+        .lines()
+        .map(str::trim)
+        .find(|line| !line.is_empty())?;
+    Some(line.chars().take(200).collect())
+}
+
 /// 返回系统内置 `powershell.exe` 的绝对路径，避免按当前工作目录或篡改的 `PATH` 解析。
 pub(crate) fn system_powershell() -> PathBuf {
     if let Some(root) = std::env::var_os("SystemRoot") {

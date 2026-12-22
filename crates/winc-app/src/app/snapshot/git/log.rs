@@ -228,7 +228,7 @@ fn an_open_log_follows_new_commits_and_moved_remote_branches() {
     app.run_action(Action::GitShowLog);
     paint(&mut app);
     let log = app.editor.active().unwrap().log.as_deref().unwrap();
-    assert_eq!(log.query.branches, ["main"]);
+    assert_eq!(log.query.branches, ["HEAD"]);
     assert!(
         log.commits
             .iter()

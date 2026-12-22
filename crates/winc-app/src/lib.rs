@@ -97,7 +97,10 @@ pub fn run() {
         }
     });
     #[cfg(windows)]
-    windows::attach_console();
+    {
+        windows::set_app_user_model_id();
+        windows::attach_console();
+    }
     // `--help` 和无法识别的选项不需要窗口，先处理参数。用法与错误信息写到终端，按终端的语言
     // 环境变量选择语言。
     winc_i18n::set_locale(winc_i18n::Locale::terminal());
@@ -497,6 +500,25 @@ pub fn run() {
     if !relaunched {
         relaunch::after_exit();
     }
+    #[cfg(windows)]
+    if winc_preview::pdf::windows_pdf_used() {
+        exit_after_cleanup(0);
+    }
+}
+
+/// 清理完成后以 `code` 结束进程。
+///
+/// Windows 上只要本次运行调用过 `Windows.Data.Pdf`，就以 `TerminateProcess` 结束，绕过部分
+/// 显卡驱动在 `ExitProcess` 卸载 DLL 时的访问冲突；其余情况走标准退出流程。
+#[cfg(windows)]
+fn exit_after_cleanup(code: u32) -> ! {
+    use std::io::Write;
+    let _ = std::io::stdout().flush();
+    let _ = std::io::stderr().flush();
+    if winc_preview::pdf::windows_pdf_used() {
+        windows::terminate_process(code);
+    }
+    std::process::exit(i32::try_from(code).unwrap_or(1));
 }
 
 /// 按命令行参数打开目录和文件的结果。

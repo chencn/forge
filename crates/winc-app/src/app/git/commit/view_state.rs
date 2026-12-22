@@ -40,18 +40,6 @@ impl App {
         }
     }
 
-    /// 侧栏视图切换中 `view` 一段图标的不透明度，0 到 1；只有「提交」一段会出现、消失。
-    pub(crate) fn view_tab_opacity(&self, view: winc_layout::SidebarView) -> f32 {
-        match view {
-            winc_layout::SidebarView::Commit => self
-                .motion
-                .module_fx
-                .commit_tab
-                .opacity(self.git.root.is_some()),
-            _ => 1.0,
-        }
-    }
-
     /// 「提交」视图图标角上的改动文件数；没有改动、还没读到状态时为 `None`。
     pub(crate) fn commit_count_text(&self) -> Option<String> {
         let n = self.git.status.as_ref()?.entries.len();

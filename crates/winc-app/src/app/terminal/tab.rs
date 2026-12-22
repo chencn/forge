@@ -629,6 +629,7 @@ impl TermTab {
     }
 
     /// 记下这个终端连接的 SSH 主机。
+    #[cfg(test)]
     pub(crate) fn set_remote_target(&mut self, target: Option<winc_backend::Target>) {
         self.remote_target = target;
         self.refresh_remote_label();

@@ -334,14 +334,6 @@ impl App {
         }
     }
 
-    /// 窗口是否最大化。
-    pub(crate) fn is_maximized(&self) -> bool {
-        self.window
-            .handle
-            .as_ref()
-            .is_some_and(|window| window.is_maximized())
-    }
-
     /// 窗口是否处于全屏；隐藏的窗口不算。
     pub(crate) fn is_fullscreen(&self) -> bool {
         self.window.fullscreen && !self.window.hidden

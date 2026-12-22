@@ -1101,11 +1101,7 @@ impl Winc {
                         self.open_targets(event_loop, &[Target::path(file)], (&[], &[]), None);
                     }
                     Request::MoveToNewWindow(from, documents) => {
-                        // 不能新建窗口（临时打开）时放回原来的窗口，文档不会丢。
-                        let key = self.new_window(event_loop, None, None, true);
-                        if let Some(app) = self.by_key(key.unwrap_or(from)) {
-                            app.adopt_documents(documents.take());
-                        }
+                        self.move_to_new_window(event_loop, from, documents);
                     }
                     Request::PickTabWindow(from, ids) => self.pick_tab_window(from, ids),
                     Request::MoveTabs(from, to, tabs) => self.move_tabs(from, to, tabs),

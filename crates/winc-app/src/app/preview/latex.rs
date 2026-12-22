@@ -694,8 +694,7 @@ impl App {
             return;
         };
         let top = ((v - SYNC_LEAD) / size.height as f32).clamp(0.0, 1.0);
-        if let Some(y) = self.preview.pdf.place_y(page, top) {
-            self.preview.pdf.scroll = y.clamp(0.0, self.preview.pdf.max_scroll());
+        if self.preview.pdf.scroll_to_place(page, top) {
             self.preview.latex.synced = Some(key);
             self.request_redraw();
         }

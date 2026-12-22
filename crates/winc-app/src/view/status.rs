@@ -22,14 +22,11 @@ const STATUS_GAP: f32 = 15.0;
 const ICON_GAP: f32 = 16.0;
 /// 状态栏右侧按钮区左界距栏左边的最小距离（逻辑像素）：窄窗口下按钮排不下就不再排。
 pub(super) const MIN_RIGHT_X: f32 = 6.0;
-/// 状态栏各图标墨迹的宽度（逻辑像素），按 2 倍缩放渲染实测：设置的齿轮、锁、查看提交记录的
-/// 时钟，以及终端和远端主机共用的圆角框。
-const GEAR_INK: f32 = 14.0;
-/// 见 [`GEAR_INK`]。
+/// 状态栏各图标墨迹的宽度（逻辑像素），按 2 倍缩放渲染实测：锁，以及终端和远端主机共用的
+/// 圆角框。
+/// 状态栏图标墨迹的宽度（逻辑像素），按 2 倍缩放渲染实测。
 const LOCK_INK: f32 = 12.0;
-/// 见 [`GEAR_INK`]。
-const HISTORY_INK: f32 = 13.0;
-/// 见 [`GEAR_INK`]。
+/// 状态栏图标墨迹的宽度（逻辑像素），按 2 倍缩放渲染实测。
 const BOX_INK: f32 = 16.0;
 /// 提示种类图标的墨迹宽度（逻辑像素），与图标的绘制大小 11×11 相同。
 const MARK_INK: f32 = 11.0;
@@ -779,31 +776,6 @@ pub(super) fn icon_slot(bar: Rect, right: &mut f32, ink: f32, share: f32) -> (Re
     (pill, (cx, bar.y + bar.h / 2.0))
 }
 
-/// 绘制最近的提示的按钮：始终排在终端、Git 面板和远程按钮的左边，点击打开本窗口的提示历史。
-/// 有未经查看即收起的警告或出错时图标换成其中最严重的种类，其余时候是淡色的铃铛。`right` 是
-/// 左边剩下的右沿，画完后左移。
-fn draw_notices_button(
-    app: &App,
-    frame: &mut Frame<'_>,
-    bar: Rect,
-    right: &mut f32,
-    hits: &mut Vec<(Rect, StatusItem)>,
-) {
-    let p = &*app.palette;
-    let item = StatusItem::Notices;
-    let (pill, center) = icon_slot(bar, right, MARK_INK, 1.0);
-    let hovered = app.pointer.hover == Hover::Status(item);
-    draw_button(frame, p, pill, bar, hovered, false);
-    match app.notices.missed() {
-        Some(kind) => super::overlays::draw_kind_icon(app, frame, kind, center, bar),
-        None => {
-            let ink = if hovered { p.text } else { p.text_muted };
-            icons::bell(frame, center, ink, bar);
-        }
-    }
-    hits.push((pill, item));
-}
-
 /// 「最近提示」右边的 Maven 入口：工作区是 Maven 工程（或扫描失败）时才显示，
 /// 点击展开/收起右侧 Maven 工具窗口。
 fn draw_maven_button(
@@ -828,69 +800,6 @@ fn draw_maven_button(
     // 16），并且按墨迹居中，和铃铛、终端、齿轮落在同一条中线上。
     icons::forge::maven_ink(frame, center, 11.0, color, bar);
     hits.push((pill, item));
-}
-
-/// 绘制状态栏上另一侧终端面板的开关：该面板中有终端时位于终端面板的开关左边，图标是该面板所在
-/// 一侧（右侧或下方）的面板，面板开着时亮，否则灰；出现、消失的方式与终端开关相同。`right` 是
-/// 左边剩下的右沿，画完后左移；位置记入 `hits`。
-fn draw_other_terminal_toggle(
-    app: &App,
-    frame: &mut Frame<'_>,
-    bar: Rect,
-    right: &mut f32,
-    hits: &mut Vec<(Rect, StatusItem)>,
-) {
-    use crate::app::terminal::Dock;
-    let p = &*app.palette;
-    let enabled = app.other_terminal_button();
-    let share = app.motion.module_fx.other_terminal.share(enabled);
-    if share <= 0.0 {
-        return;
-    }
-    let opacity = app.motion.module_fx.other_terminal.opacity(enabled);
-    let item = StatusItem::OtherTerminal;
-    let (pill, center) = icon_slot(bar, right, BOX_INK, share);
-    let hovered = enabled && app.pointer.hover == Hover::Status(item);
-    frame.with_opacity(opacity, |frame| {
-        draw_button(frame, p, pill, bar, hovered, false);
-    });
-    let lit = app.terminal.other.open || hovered;
-    let color = if lit { p.text } else { p.text_muted };
-    let side = app.dock_right(Dock::Other);
-    icons::panel(frame, center, side, color.alpha(opacity), bar);
-    if enabled {
-        hits.push((pill, item));
-    }
-}
-
-/// 绘制状态栏上 Git 面板的开关：日志在 Git 面板中时位于终端开关左边，面板显示着时图标亮，否则
-/// 灰；出现、消失的方式与终端开关相同。`right` 是左边剩下的右沿，画完后左移；位置记入 `hits`。
-fn draw_git_panel_toggle(
-    app: &App,
-    frame: &mut Frame<'_>,
-    bar: Rect,
-    right: &mut f32,
-    hits: &mut Vec<(Rect, StatusItem)>,
-) {
-    let p = &*app.palette;
-    let enabled = app.git_panel_button();
-    let share = app.motion.module_fx.git_panel.share(enabled);
-    if share <= 0.0 {
-        return;
-    }
-    let opacity = app.motion.module_fx.git_panel.opacity(enabled);
-    let item = StatusItem::GitPanel;
-    let (pill, center) = icon_slot(bar, right, HISTORY_INK, share);
-    let hovered = enabled && app.pointer.hover == Hover::Status(item);
-    frame.with_opacity(opacity, |frame| {
-        draw_button(frame, p, pill, bar, hovered, false);
-    });
-    let lit = app.git_panel_shown() || hovered;
-    let color = if lit { p.text } else { p.text_muted };
-    icons::history(frame, center, color.alpha(opacity), bar);
-    if enabled {
-        hits.push((pill, item));
-    }
 }
 
 /// 调试会话进行中或正在构建时，在状态栏绘制紧凑的状态胶囊；点击重新呼出调试面板。

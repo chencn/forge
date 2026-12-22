@@ -190,14 +190,6 @@ fn maven_warning(app: &App) -> Color {
     }
 }
 
-fn maven_destructive(app: &App) -> Color {
-    if app.palette.dark {
-        Color::hex(0xDB5C5C)
-    } else {
-        Color::hex(0xCF3F4F)
-    }
-}
-
 fn maven_accent(app: &App) -> Color {
     if app.palette.dark {
         Color::hex(0x33353B)

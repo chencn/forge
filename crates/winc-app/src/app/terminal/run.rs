@@ -345,6 +345,7 @@ impl RunEntry {
 
 impl RunIconKind {
     /// 这种类型在运行配置下拉里的分组标题。
+    #[allow(dead_code, reason = "运行配置下拉分组标题保留，当前菜单走通用条目构造")]
     pub(in crate::app) fn label(self) -> String {
         match self {
             RunIconKind::Spring => t!("run-kind-spring").to_string(),
@@ -375,6 +376,7 @@ impl RunIconKind {
     }
 
     /// 分组与行图标的次序；命令行垫底。
+    #[allow(dead_code, reason = "运行配置下拉分组次序保留，当前菜单走通用条目构造")]
     pub(in crate::app) const ORDER: [RunIconKind; 24] = [
         RunIconKind::Spring,
         RunIconKind::Npm,
@@ -666,22 +668,6 @@ fn banner(config: &RunConfig, kind: ShellKind) -> Vec<u8> {
         .map(|c| if c.is_control() { ' ' } else { c })
         .collect();
     format!("\x1b]133;A\x07\x1b]133;B\x07\x1b[2m{line}\x1b[0m\r\n\x1b]133;C\x07").into_bytes()
-}
-
-/// 返回运行 `config` 的启动方式和完整的环境变量；`env` 是继承的环境。
-///
-/// 命令由用户的 shell 执行，和在终端里输入一样可以使用别名、管道和配置文件设置的 `PATH`。环境变量
-/// 不经 `wsl.exe` 传递，在发行版内的命令行中设置。`root` 在远端主机上时命令在那台主机上运行，
-/// 环境变量也在那里设置（见 [`remote::remote_run`]），`env` 原样交给本机的 `ssh`。
-#[cfg(test)]
-fn run_launch(
-    config: &RunConfig,
-    root: &Path,
-    shell: Option<&str>,
-    windows: bool,
-    env: Env,
-) -> (Launch, Env) {
-    run_launch_mode(config, root, shell, windows, env, true, None)
 }
 
 /// 返回运行 `config` 的启动方式和完整的环境变量。`terminal` 为假时 POSIX shell 以 `-c` 运行，
@@ -1018,25 +1004,6 @@ impl App {
         (self.run.current()).is_some_and(|entry| self.running_config(entry).is_some())
     }
 
-    /// 运行配置列表里第 `index` 条现在是否在跑（下拉里那条的绿点与停止按钮）。
-    pub(in crate::app) fn run_entry_running(&self, index: usize) -> bool {
-        self.run
-            .list
-            .get(index)
-            .is_some_and(|entry| self.running_config(entry).is_some())
-    }
-
-    /// 运行配置列表里第 `index` 条是否为当前选中的配置（Forge 给它铺选中底色）。
-    ///
-    /// 按列表里的位置认人：同名的配置不止一条时（不同子目录的同名脚本），只有被选中的
-    /// 那一条算数。没显式选过时当前配置就是第一条，和顶栏选择器显示的一致。
-    pub(in crate::app) fn run_entry_selected(&self, index: usize) -> bool {
-        let (Some(entry), Some(current)) = (self.run.list.get(index), self.run.current()) else {
-            return false;
-        };
-        std::ptr::eq(entry, current)
-    }
-
     /// 运行配置下拉行尾那颗按钮：`stop` 时停掉第 `index` 条正在跑的会话，否则选中并启动它。
     ///
     /// 运行会顺手把下拉收起（输出在底部的运行窗口里），停止则留在原地，
@@ -1094,6 +1061,7 @@ impl App {
     }
 
     /// 确认框上同意运行 `entry`：记下来，内容不变时不再询问。
+    #[cfg(test)]
     pub(crate) fn approved_run(&mut self, entry: RunEntry) {
         let key = trust_key(&entry.folder, &entry.config);
         let approval = entry.config.approval();
@@ -1953,14 +1921,6 @@ impl App {
         self.relayout();
         self.remember_session();
         self.request_redraw();
-    }
-
-    /// 关闭运行页签（点标签上的 ×、关闭其他标签等）时调用：文档已经由关闭流程从编辑区拿掉，
-    /// 这里只把会话放回后台隐藏，不结束任何运行进程。
-    pub(in crate::app) fn hide_run_pane_session(&mut self, document: DocumentId) {
-        let tabs = self.release_run_pane_group(document);
-        self.park_hidden_run_tabs(tabs);
-        self.tidy_terminal_groups();
     }
 
     /// 替换已退出的旧标签：新标签放回旧标签的位置，旧标签的终端随之关闭。

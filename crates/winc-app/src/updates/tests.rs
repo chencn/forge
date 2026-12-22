@@ -21,6 +21,7 @@ pub(super) fn file_url(path: &Path) -> String {
 }
 
 /// 有没有 `curl`：下载类的测试要用它，没有时跳过这些测试。
+#[cfg(windows)]
 pub(super) fn has_curl() -> bool {
     crate::web::command("curl")
         .arg("--version")

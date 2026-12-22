@@ -529,44 +529,6 @@ impl App {
         self.layout.picker = Rect::new(x, y, w, h);
     }
 
-    /// 返回面板 `rect` 出现时展开的位置：面板贴着触发它的按钮的那条边，其余的在上沿正中。
-    pub(crate) fn picker_origin(&self, rect: Rect) -> (f32, f32) {
-        let top = (rect.x + rect.w / 2.0, rect.y);
-        if !self.picker_is_git() {
-            return top;
-        }
-        let toward = |x: f32, y: f32| {
-            (
-                x.clamp(rect.x, rect.right()),
-                y.clamp(rect.y, rect.bottom()),
-            )
-        };
-        match self.overlays.picker.anchor {
-            GitAnchor::Status | GitAnchor::StatusWorktree => {
-                let status = self.status_anchor_item();
-                let item = (self.hits.status.iter()).find(|(_, i)| Some(*i) == status);
-                item.map_or((rect.right(), rect.bottom()), |(item, _)| {
-                    toward(item.x + item.w / 2.0, rect.bottom())
-                })
-            }
-            GitAnchor::FormBase => {
-                let layout = self.dialog_layout();
-                let field = if self.transfer_branch_remote().is_some() {
-                    layout.branch
-                } else {
-                    layout.base
-                };
-                let y = if rect.y >= field.y {
-                    rect.y
-                } else {
-                    rect.bottom()
-                };
-                toward(field.x + field.w / 2.0, y)
-            }
-            _ => top,
-        }
-    }
-
     /// 点击选择面板里的 `part`。
     pub(in crate::app) fn press_picker_part(&mut self, part: PickerPart) {
         match part {

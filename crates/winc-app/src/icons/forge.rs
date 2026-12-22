@@ -544,20 +544,6 @@ pub fn square_terminal(
     frame.stroke_path(&b.path, style, color, clip);
 }
 
-/// 运行配置选择器的终端图标（lucide `Terminal`）。
-pub fn terminal(frame: &mut Frame<'_>, center: (f32, f32), size: f32, color: Color, clip: Rect) {
-    stroke(
-        frame,
-        "M4 17l6-6-6-6M12 19h8",
-        24.0,
-        center,
-        size,
-        2.0,
-        color,
-        clip,
-    );
-}
-
 /// 活动栏运行（lucide `Play`，空心圆角三角；路径取 lucide-react 1.52.0 原文）。
 pub fn play_outline(
     frame: &mut Frame<'_>,
@@ -653,18 +639,6 @@ pub fn arrow_down(frame: &mut Frame<'_>, center: (f32, f32), size: f32, color: C
         color,
         clip,
     );
-}
-
-/// 分支（lucide `GitBranch`，lucide-react 1.52.0）。
-pub fn git_branch(frame: &mut Frame<'_>, center: (f32, f32), size: f32, color: Color, clip: Rect) {
-    let mut b = Builder::new(24.0, center, size);
-    b.parse("M15 6a9 9 0 0 0-9 9V3");
-    b.circle(18.0, 6.0, 3.0);
-    b.circle(6.0, 18.0, 3.0);
-    let style = StrokeStyle::new(2.0 * size / 24.0)
-        .cap(LineCap::Round)
-        .join(LineJoin::Round);
-    frame.stroke_path(&b.path, style, color, clip);
 }
 
 /// 新建文件（lucide `FilePlus`，lucide-react 1.52.0）。
@@ -967,17 +941,6 @@ pub fn panel_bottom(
     frame.stroke_path(&b.path, style, color, clip);
 }
 
-/// 面板在右侧（lucide `PanelRight`）。
-pub fn panel_right(frame: &mut Frame<'_>, center: (f32, f32), size: f32, color: Color, clip: Rect) {
-    let mut b = Builder::new(24.0, center, size);
-    b.rounded_rect(3.0, 3.0, 18.0, 18.0, 2.0);
-    b.parse("M15 3v18");
-    let style = StrokeStyle::new(2.0 * size / 24.0)
-        .cap(LineCap::Round)
-        .join(LineJoin::Round);
-    frame.stroke_path(&b.path, style, color, clip);
-}
-
 /// 左右拆分（lucide `Columns2`，终端标题行拆分按钮）。
 pub fn columns_2(frame: &mut Frame<'_>, center: (f32, f32), size: f32, color: Color, clip: Rect) {
     let mut b = Builder::new(24.0, center, size);
@@ -987,20 +950,6 @@ pub fn columns_2(frame: &mut Frame<'_>, center: (f32, f32), size: f32, color: Co
         .cap(LineCap::Round)
         .join(LineJoin::Round);
     frame.stroke_path(&b.path, style, color, clip);
-}
-
-/// 全部展开，viewBox 16，1.5 描边。
-pub fn expand_all(frame: &mut Frame<'_>, center: (f32, f32), size: f32, color: Color, clip: Rect) {
-    stroke(
-        frame,
-        "M4.5 5.5L8 2L11.5 5.5M4.5 10.5L8 14L11.5 10.5",
-        16.0,
-        center,
-        size,
-        1.5,
-        color,
-        clip,
-    );
 }
 
 // ---------------------------------------------------------------------------

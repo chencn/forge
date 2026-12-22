@@ -66,6 +66,7 @@ impl Default for ProjectIconState {
 }
 
 /// 解码后缓存像素的项目图标。
+#[allow(dead_code, reason = "项目徽章像素渲染保留，IDEA 侧栏当前不绘制徽章")]
 pub(crate) struct ProjectIcon {
     picture: Picture,
     /// 最近一次渲染的物理像素边长和像素。
@@ -83,6 +84,7 @@ impl ProjectIcon {
     /// 返回项目徽章大小 `size`（物理像素）的方形像素：
     ///
     /// 图片按比例缩放到方形中并居中，四角按徽章的圆角裁切（20 逻辑像素的徽章圆角为 6）。
+    #[allow(dead_code, reason = "项目徽章像素渲染保留，IDEA 侧栏当前不绘制徽章")]
     pub(crate) fn pixels(&self, size: u32) -> Rc<Pixels> {
         let cached = self
             .pixels
@@ -167,6 +169,7 @@ fn write_project_icon(root: &Path, source: &Path) -> Result<(), String> {
 }
 
 /// 把 `picture` 渲染为方形 `size`×`size` 的像素，按比例居中放入并裁出圆角。
+#[allow(dead_code, reason = "项目徽章像素渲染保留，IDEA 侧栏当前不绘制徽章")]
 fn render_badge(picture: &Picture, size: u32) -> Pixels {
     let size = size.max(1);
     let (src_w, src_h) = (picture.width.max(1), picture.height.max(1));
@@ -196,6 +199,7 @@ fn render_badge(picture: &Picture, size: u32) -> Pixels {
 }
 
 /// 按项目徽章的比例（20 逻辑像素宽、6 逻辑像素圆角）把方形像素的四角裁成圆角。
+#[allow(dead_code, reason = "项目徽章像素渲染保留，IDEA 侧栏当前不绘制徽章")]
 fn round_corners(rgba: &mut [u8], size: u32) {
     let half = size as f32 / 2.0;
     let radius = size as f32 * 6.0 / 20.0;

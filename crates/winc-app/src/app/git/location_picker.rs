@@ -175,11 +175,6 @@ impl App {
         self.request_redraw();
     }
 
-    /// 是否正从状态栏的工作树名展开着工作树选择器：状态栏项据此保持按下的样式。
-    pub(crate) fn worktree_picker_from_status(&self) -> bool {
-        self.picker_lists_worktrees() && self.overlays.picker.anchor == GitAnchor::StatusWorktree
-    }
-
     /// 状态栏的工作树名是否展开可搜索的工作树选择器：只有一个仓库（菜单直接列工作树）时是；多个
     /// 仓库时仍弹出按仓库分组的菜单。
     pub(in crate::app) fn status_opens_worktree_picker(&self) -> bool {
@@ -566,31 +561,6 @@ impl App {
             && !place.missing
             && self.place_state(&place.path).changes == 0
             && matches!(self.worktree_divergence(&place.path), Some((_, 0)))
-    }
-
-    /// 位置行上写的内容：仓库的名字，以及打开的是附属工作树时工作树的名字。
-    ///
-    /// 项目名已经写了仓库时位置行只写工作树：主工作树写「主工作树」，附属工作树写它自己的名字。
-    pub(crate) fn git_location_label(&self) -> (String, Option<String>) {
-        let groups = self.location_groups();
-        let current = groups.iter().find_map(|(label, _, places)| {
-            let place = places.iter().find(|p| p.current)?;
-            let main = self.git.worktrees.first().map(|w| w.path.as_path());
-            let project = self.editor.workspace.as_ref().map(|w| w.name.as_str());
-            if place.depth > 0 && Some(place.path.as_path()) != main {
-                if project == Some(place.label.as_str()) {
-                    return Some((place.label.clone(), None));
-                }
-                return Some((label.clone(), Some(place.label.clone())));
-            }
-            let name = if places.len() > 1 && project == Some(label.as_str()) {
-                &place.label
-            } else {
-                label
-            };
-            Some((name.clone(), None))
-        });
-        current.unwrap_or_default()
     }
 
     /// 所有位置，顺序和状态栏位置菜单的编号一致（[`App::location_menu`]）。

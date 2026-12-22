@@ -85,48 +85,6 @@ fn draw_opening(
     )
 }
 
-/// 绘制一张带出现、消失动画的浮层卡片（`⌘P` 面板、输入条）。
-///
-/// `draw` 绘制卡片内容，卡片位于 `rect`。淡入期间按 [`draw_opening`] 绘制，其余时间每帧也保存
-/// 一份快照，关闭后由 [`draw_card_ghost`] 用最后一份快照淡出。开着换页（[`App::turn_card`]）时，
-/// 换页之前的快照先在原处淡出，新的一页叠在其上淡入。
-pub(super) fn draw_moving_card(
-    app: &mut App,
-    frame: &mut Frame<'_>,
-    card: Card,
-    rect: Rect,
-    draw: impl FnOnce(&mut App, &mut Frame<'_>),
-) {
-    // 两份快照复用上一帧的缓冲区：面板打开期间每帧都要保存快照，若每帧新分配数 MB，
-    // macOS 的分配器会保留已释放的大块内存，物理内存占用增加数十 MB。
-    let mut shot = app
-        .card_fx(card)
-        .shot
-        .take()
-        .map(|(_, s)| s)
-        .unwrap_or_default();
-    let Some((true, clock)) = app.card_fx(card).motion else {
-        draw(app, frame);
-        frame.capture_into(rect, &mut shot);
-        app.card_fx(card).shot = Some((rect, shot));
-        return;
-    };
-    // 换页时旧的一页在新的一页之下淡出。
-    let palette = std::sync::Arc::clone(&app.palette);
-    let p = &*palette;
-    let scale = frame.scale();
-    if let Some((clock, at, old)) = &app.card_fx(card).turning
-        && !clock.done()
-        && old.covers(*at, scale)
-    {
-        let curve = dialog_curve(false, *clock);
-        blend_card(frame, p, (*at, old), card.radius(), curve);
-    }
-    let origin = app.card_origin(card, rect);
-    let at = draw_opening(app, frame, (card, rect, origin), (clock, &mut shot), draw);
-    app.card_fx(card).shot = Some((at, shot));
-}
-
 /// 绘制只有出现动画的卡片（窗口内的菜单），`origin` 是卡片展开的位置。
 ///
 /// 动画结束后直接绘制，不保存快照。
@@ -151,19 +109,4 @@ pub(super) fn draw_pop_in(
         .unwrap_or_default();
     let at = draw_opening(app, frame, (card, rect, origin), (clock, &mut shot), draw);
     app.card_fx(card).shot = Some((at, shot));
-}
-
-/// 在关闭后的淡出期间绘制卡片，使用最后一帧保存的快照。
-///
-/// 窗口尺寸或缩放倍数变化后快照与当前画面不再对应，此时不绘制。
-pub(super) fn draw_card_ghost(app: &mut App, frame: &mut Frame<'_>, card: Card) {
-    let palette = std::sync::Arc::clone(&app.palette);
-    let p = &*palette;
-    let scale = frame.scale();
-    if let Some((clock, rect, shot)) = app.card_fx(card).closing()
-        && shot.covers(rect, scale)
-    {
-        let curve = dialog_curve(false, clock);
-        blend_card(frame, p, (rect, shot), card.radius(), curve);
-    }
 }

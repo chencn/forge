@@ -111,6 +111,7 @@ pub(super) fn band_ink(p: &Palette) -> (Color, Color) {
 
 /// 绘制窗口内的菜单（打开着时），并把各级菜单的位置记回菜单。
 pub(super) fn draw(app: &mut App, frame: &mut Frame<'_>) {
+    app.track_card(Card::Menu, app.popup().is_some());
     let Some(mut popup) = app
         .overlays
         .context_menu

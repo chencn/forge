@@ -64,8 +64,7 @@ pub use hover::{Hover, RailButton, ToolbarButton};
 pub(crate) use input::context_menu::MenuLabel;
 pub(crate) use input::context_menu::{
     CHECK_COLUMN, GRID_COLS, ICON_COLUMN, MenuIcon, POPUP_PAD, PopupCell, PopupLevel, PopupMenu,
-    PopupRow, ProjectAction, ProjectActionRow, ProjectRow, RecentProjectRow, RunRow, folder_level,
-    grid_below, grid_from_below,
+    PopupRow, ProjectAction, folder_level, grid_below, grid_from_below,
 };
 pub use input::context_menu::{ContextMenu, MenuButton, MenuCommand};
 pub use input::palette::palette;
@@ -76,7 +75,7 @@ use lifecycle::appearance::{
     editor_font_weight, font_specs, forced_theme, terminal_font_weight, ui_font_weight,
     unusable_font,
 };
-pub(crate) use lifecycle::appearance::{font_set, font_system_from_preload, new_font_system};
+pub(crate) use lifecycle::appearance::{font_set, new_font_system};
 pub(crate) use lifecycle::backup::{
     Prepared, prepare_restore, restore_at_launch, restore_prepared,
 };
@@ -326,8 +325,6 @@ pub enum UserEvent {
     HttpDone,
     /// 提示框中回答了是否允许运行项目自带的格式化工具。
     ToolChoice(Box<ToolAnswer>),
-    /// 确认框中同意运行参数所指的运行配置。
-    RunApproved(Box<terminal::run::RunEntry>),
     /// 调试适配器有消息等待处理。
     Debug,
     /// 确认框中同意按参数所指的调试配置开始调试。

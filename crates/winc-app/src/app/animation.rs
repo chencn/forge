@@ -355,15 +355,6 @@ impl App {
         fx.motion = Some((true, enter));
     }
 
-    /// 返回 `card` 出现时展开的位置（逻辑像素）：从触发它的菜单或按钮那一侧长大，居中的卡片从中心。
-    pub(crate) fn card_origin(&self, card: Card, rect: cpui_render::Rect) -> (f32, f32) {
-        match card {
-            Card::Picker => self.picker_origin(rect),
-            Card::Bar => (rect.x + rect.w / 2.0, rect.y),
-            _ => (rect.x + rect.w / 2.0, rect.y + rect.h / 2.0),
-        }
-    }
-
     /// 返回 `card` 的动画状态。
     pub(crate) fn card_fx(&mut self, card: Card) -> &mut CardFx {
         match card {
