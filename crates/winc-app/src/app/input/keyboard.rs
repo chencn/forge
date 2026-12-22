@@ -625,6 +625,7 @@ impl App {
             Key::Named(NamedKey::Enter) if !shift && self.source_markdown_enter() => return,
             Key::Named(NamedKey::Enter) => Command::Newline,
             Key::Named(NamedKey::Tab) if shift => Command::Outdent,
+            Key::Named(NamedKey::Tab) if self.expand_snippet_prefix() => return,
             Key::Named(NamedKey::Tab) => Command::Indent,
             Key::Named(NamedKey::Backspace) => Command::Backspace { word },
             Key::Named(NamedKey::Delete) => Command::Delete { word },

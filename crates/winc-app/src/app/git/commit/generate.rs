@@ -209,7 +209,7 @@ impl App {
                 let (system, input) =
                     request(template.as_deref(), language, branch, &subjects, &changes);
                 // 以本应用的名称和版本表明客户端；`ai.headers` 中的同名请求头优先。
-                let mut curl = crate::web::curl();
+                let mut curl = crate::web::ai_curl();
                 curl.args(["--user-agent", &format!("Winc/{}", winc_version::VERSION)]);
                 let reply = ai::complete(&endpoint, &system, &input, curl, &cancel);
                 reply.map_err(|error| describe(error, endpoint.verify_certificate))
