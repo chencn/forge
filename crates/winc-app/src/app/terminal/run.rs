@@ -80,11 +80,15 @@ impl RunEntry {
             static CACHE: std::cell::RefCell<std::collections::HashMap<(PathBuf, String), Option<PathBuf>>> =
                 std::cell::RefCell::new(std::collections::HashMap::new());
         }
-        let key = (self.folder.clone(), self.config.command.clone());
+        let line = std::iter::once(self.config.command.as_str())
+            .chain(self.config.args.iter().map(String::as_str))
+            .collect::<Vec<_>>()
+            .join(" ");
+        let key = (self.folder.clone(), line.clone());
         if let Some(hit) = CACHE.with(|c| c.borrow().get(&key).cloned()) {
             return hit;
         }
-        let found = resolve_java_source(&self.folder, &self.config.command);
+        let found = resolve_java_source(&self.folder, &line);
         CACHE.with(|c| {
             let mut map = c.borrow_mut();
             if map.len() > 512 {
@@ -241,72 +245,85 @@ pub(crate) enum RunIconKind {
 impl RunEntry {
     /// 按命令判断这条配置的运行类型。
     ///
-    /// `.winc/run.json` 的配置没有 `kind` 字段，识别出的配置也以命令落盘；这里从命令的第一个
-    /// 可执行程序和常用子命令/参数推断。
+    /// `.winc/run.json` 的配置没有 `kind` 字段，识别出的配置也以命令落盘；这里从命令和参数
+    /// 一起推断：用户把目标拆进 `args`（如 `command` 是 `mvn`、`args` 是 `spring-boot:run`，
+    /// 或 `command` 是 `cmd`、`args` 里才是真正的命令）时，只看 `command` 会把 Spring 配置
+    /// 误判成命令行。名字末尾方括号里的目标（识别时生成的 `模块 [spring-boot:run]` 形式）
+    /// 只在命令本身看不出类型时兜底，不覆盖命令里明确写出的其他工具。
     pub(crate) fn icon_kind(&self) -> RunIconKind {
-        let raw = self.config.command.to_ascii_lowercase();
-        let tool = raw
-            .split(|c: char| c.is_whitespace() || c == ';' || c == '&' || c == '|')
-            .map(|word| word.trim_matches(|c| c == '"' || c == '\''))
-            .find(|word| !word.is_empty() && (!word.contains('=') || word.starts_with('=')))
-            .unwrap_or("");
-        let name = tool
-            .rsplit(['/', '\\'])
-            .next()
-            .unwrap_or(tool)
-            .trim_end_matches(".exe")
-            .trim_end_matches(".cmd")
-            .trim_end_matches(".bat");
-        // 先看参数里能唯一确定类型的子命令。
-        if raw.contains("spring-boot:run") || raw.contains("bootrun") {
+        // 命令与参数拆成词一起看；参数里也可能是一整串带空格的命令（`cmd /c "mvn ..."`）。
+        let mut words: Vec<String> = command_words(&self.config.command);
+        for arg in &self.config.args {
+            words.extend(command_words(arg));
+        }
+        let words: Vec<String> = words
+            .iter()
+            .flat_map(|word| word.split([';', '&', '|']))
+            .map(|word| {
+                word.trim_matches(|c| c == '"' || c == '\'' || c == ',')
+                    .to_ascii_lowercase()
+            })
+            .filter(|word| !word.is_empty())
+            .collect();
+        // 先看能唯一确定类型的子命令/目标。
+        if words.iter().any(|word| is_spring_goal(word)) {
             return RunIconKind::Spring;
         }
-        if raw.contains("exec:java") || raw.contains("--init-script") || raw.contains(".main()") {
+        if words.iter().any(|word| {
+            word == "exec:java"
+                || word.ends_with(":exec:java")
+                || word.starts_with("--init-script")
+                || word.contains(".main()")
+        }) {
             return RunIconKind::Java;
         }
-        match name {
-            "npm" | "pnpm" | "yarn" | "bun" => RunIconKind::Npm,
-            "mvn" | "mvnw" => RunIconKind::Maven,
-            "gradle" | "gradlew" => RunIconKind::Gradle,
-            "java" | "javac" => RunIconKind::Java,
-            "cargo" => RunIconKind::Rust,
-            "go" => RunIconKind::Go,
-            "wails" => RunIconKind::Wails,
-            "python" | "python3" | "py" | "pytest" | "fastapi" | "streamlit" | "flask" | "uv"
-            | "poetry" | "pipenv" => RunIconKind::Python,
-            "dotnet" => RunIconKind::DotNet,
-            "lein" | "clojure" | "clj" => RunIconKind::Clojure,
-            "cmake" | "make" | "ctest" | "gcc" | "g++" | "clang" | "cl" | "ninja" | "msbuild" => {
-                RunIconKind::Cpp
+        // 第一个有意义的词是工具名：跳过环境变量赋值和 `set`/`call`/`env` 这类前缀。
+        let mut iter = words.iter().peekable();
+        while let Some(word) = iter.peek() {
+            let assignment = word.split_once('=').is_some_and(|(key, _)| {
+                !key.is_empty() && key.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+            });
+            if assignment || matches!(word.as_str(), "set" | "call" | "env" | "export") {
+                iter.next();
+            } else {
+                break;
             }
-            "flutter" | "dart" => RunIconKind::Dart,
-            "deno" => RunIconKind::Deno,
-            "mix" | "elixir" | "iex" => RunIconKind::Elixir,
-            "stack" | "cabal" | "ghc" | "runhaskell" => RunIconKind::Haskell,
-            "julia" => RunIconKind::Julia,
-            "love" | "lua" | "luajit" => RunIconKind::Lua,
-            "php" | "composer" => RunIconKind::Php,
-            "ruby" | "bundle" | "bundler" | "rails" | "rackup" => RunIconKind::Ruby,
-            "sbt" | "scala" | "scalac" => RunIconKind::Scala,
-            "swift" | "swiftc" => RunIconKind::Swift,
-            "zig" => RunIconKind::Zig,
-            "bash" | "sh" | "zsh" | "fish" | "pwsh" | "powershell" | "cmd" | "wsl" => {
-                RunIconKind::Shell
+        }
+        let first = iter.next().map(|word| tool_name(word));
+        let kind = match first.as_deref().and_then(tool_kind) {
+            Some(kind) if kind != RunIconKind::Shell => Some(kind),
+            // shell 包装（`cmd /c mvn ...`、`bash -c "npm run dev"`）：往后找第一个
+            // 认得出的工具，找不到才算命令行。普通命令不这样扫，避免 `echo npm` 误判。
+            Some(RunIconKind::Shell) => iter
+                .filter(|word| !word.starts_with('-') && !matches!(word.as_str(), "/c" | "/k"))
+                .find_map(|word| tool_kind(&tool_name(word)))
+                .filter(|kind| *kind != RunIconKind::Shell),
+            _ => None,
+        };
+        if let Some(kind) = kind {
+            // 命令是 Maven/Gradle 却没写目标、名字里带着 Spring 目标时按 Spring 算：
+            // 识别生成的配置被用户改过命令后，名字往往还是生成时的那条。
+            if matches!(kind, RunIconKind::Maven | RunIconKind::Gradle)
+                && name_spring_goal(&self.config.name)
+            {
+                return RunIconKind::Spring;
             }
-            _ => {
-                // 复合命令（如 `uv run python`、`bin/rails server`）或环境变量前缀再看命令全文。
-                if raw.contains("python") || raw.contains("pytest") {
-                    RunIconKind::Python
-                } else if raw.contains("rails") {
-                    RunIconKind::Ruby
-                } else if raw.contains("cargo") {
-                    RunIconKind::Rust
-                } else if raw.contains("flutter") || raw.contains("dart ") {
-                    RunIconKind::Dart
-                } else {
-                    RunIconKind::Shell
-                }
-            }
+            return kind;
+        }
+        // 复合命令（如 `uv run python`、`bin/rails server`）再看命令全文的词。
+        let has = |needle: &str| words.iter().any(|word| tool_name(word) == needle);
+        if has("python") || has("python3") || has("pytest") {
+            RunIconKind::Python
+        } else if has("rails") {
+            RunIconKind::Ruby
+        } else if has("cargo") {
+            RunIconKind::Rust
+        } else if has("flutter") || has("dart") {
+            RunIconKind::Dart
+        } else if name_spring_goal(&self.config.name) {
+            RunIconKind::Spring
+        } else {
+            RunIconKind::Shell
         }
     }
 
@@ -341,6 +358,75 @@ impl RunEntry {
                 entry.config.cwd.as_deref(),
             )
     }
+}
+
+/// 一个词是不是 Spring 的运行目标：Maven 的 `spring-boot:run`、全限定插件目标
+/// `org.springframework.boot:spring-boot-maven-plugin:<版本>:run`，或 Gradle 的
+/// `bootRun`（含 `:模块:bootRun` 的任务路径）。按冒号分段比对，`rebootrun`、
+/// `bootrunner` 这类普通词不会误伤。
+fn is_spring_goal(word: &str) -> bool {
+    word == "spring-boot:run"
+        || word.ends_with(":spring-boot:run")
+        || (word.contains("spring-boot-maven-plugin") && word.ends_with(":run"))
+        || word.rsplit(':').next() == Some("bootrun")
+}
+
+/// 名字末尾方括号里是不是 Spring 目标（识别生成的 `模块 [spring-boot:run]` 形式）。
+fn name_spring_goal(name: &str) -> bool {
+    let name = name.trim_end();
+    let Some(open) = name.rfind('[') else {
+        return false;
+    };
+    if !name.ends_with(']') {
+        return false;
+    }
+    is_spring_goal(&name[open + 1..name.len() - 1].trim().to_ascii_lowercase())
+}
+
+/// 从一个词里取出工具名：去掉路径和 Windows 的可执行后缀。
+fn tool_name(word: &str) -> String {
+    word.rsplit(['/', '\\'])
+        .next()
+        .unwrap_or(word)
+        .trim_end_matches(".exe")
+        .trim_end_matches(".cmd")
+        .trim_end_matches(".bat")
+        .to_string()
+}
+
+/// 工具名对应的运行类型；不认识返回 `None`。
+fn tool_kind(name: &str) -> Option<RunIconKind> {
+    Some(match name {
+        "npm" | "pnpm" | "yarn" | "bun" => RunIconKind::Npm,
+        "mvn" | "mvnw" => RunIconKind::Maven,
+        "gradle" | "gradlew" => RunIconKind::Gradle,
+        "java" | "javac" => RunIconKind::Java,
+        "cargo" => RunIconKind::Rust,
+        "go" => RunIconKind::Go,
+        "wails" => RunIconKind::Wails,
+        "python" | "python3" | "py" | "pytest" | "fastapi" | "streamlit" | "flask" | "uv"
+        | "poetry" | "pipenv" => RunIconKind::Python,
+        "dotnet" => RunIconKind::DotNet,
+        "lein" | "clojure" | "clj" => RunIconKind::Clojure,
+        "cmake" | "make" | "ctest" | "gcc" | "g++" | "clang" | "cl" | "ninja" | "msbuild" => {
+            RunIconKind::Cpp
+        }
+        "flutter" | "dart" => RunIconKind::Dart,
+        "deno" => RunIconKind::Deno,
+        "mix" | "elixir" | "iex" => RunIconKind::Elixir,
+        "stack" | "cabal" | "ghc" | "runhaskell" => RunIconKind::Haskell,
+        "julia" => RunIconKind::Julia,
+        "love" | "lua" | "luajit" => RunIconKind::Lua,
+        "php" | "composer" => RunIconKind::Php,
+        "ruby" | "bundle" | "bundler" | "rails" | "rackup" => RunIconKind::Ruby,
+        "sbt" | "scala" | "scalac" => RunIconKind::Scala,
+        "swift" | "swiftc" => RunIconKind::Swift,
+        "zig" => RunIconKind::Zig,
+        "bash" | "sh" | "zsh" | "fish" | "pwsh" | "powershell" | "cmd" | "wsl" => {
+            RunIconKind::Shell
+        }
+        _ => return None,
+    })
 }
 
 impl RunIconKind {

@@ -76,3 +76,156 @@ fn approval_keys_stay_below_the_run_configs_file() {
         assert_ne!(key, root);
     }
 }
+
+fn entry(name: &str, command: &str, args: &[&str]) -> RunEntry {
+    RunEntry {
+        folder: PathBuf::from("/tmp/project"),
+        config: RunConfig {
+            name: name.into(),
+            command: command.into(),
+            args: args.iter().map(|arg| (*arg).into()).collect(),
+            cwd: None,
+            env: Vec::new(),
+        },
+        detected: false,
+        install: None,
+        plugin: None,
+        debug: false,
+    }
+}
+
+/// Spring 目标拆进 `args`、全限定插件目标、Gradle 任务路径都要认出 Spring，
+/// 不能落到命令行分组（名字是识别生成的 `模块 [spring-boot:run]` 时同理）。
+#[test]
+fn spring_goals_are_recognised_in_command_args_and_name() {
+    let cases = [
+        // 识别生成的原样配置。
+        (
+            "nzygyt-admin [spring-boot:run]",
+            "mvn spring-boot:run",
+            &[][..],
+        ),
+        // 目标拆进 args。
+        (
+            "nzygyt-admin [spring-boot:run]",
+            "mvn",
+            &["spring-boot:run"][..],
+        ),
+        (
+            "admin",
+            "mvnw.cmd",
+            &["-pl", "admin", "spring-boot:run"][..],
+        ),
+        // shell 包装，真正的命令在 args 里。
+        (
+            "nzygyt-admin [spring-boot:run]",
+            "cmd",
+            &["/c", "mvn", "spring-boot:run"][..],
+        ),
+        (
+            "nzygyt-admin [spring-boot:run]",
+            "cmd.exe",
+            &["/c", "mvn spring-boot:run"][..],
+        ),
+        // 全限定插件目标。
+        (
+            "admin",
+            "mvn org.springframework.boot:spring-boot-maven-plugin:3.2.0:run",
+            &[][..],
+        ),
+        // Gradle bootRun：带参数、任务路径、拆进 args。
+        (
+            "admin [bootRun]",
+            "./gradlew bootRun --args=--spring.profiles.active=dev",
+            &[][..],
+        ),
+        ("admin", "gradlew", &[":admin:bootRun"][..]),
+        ("admin", "gradle", &["bootRun"][..]),
+        // 命令被改掉、只剩名字里的目标时兜底。
+        ("nzygyt-admin [spring-boot:run]", "run-admin.bat", &[][..]),
+        ("nzygyt-admin [spring-boot:run]", "mvn -pl admin", &[][..]),
+    ];
+    for (name, command, args) in cases {
+        assert_eq!(
+            entry(name, command, args).icon_kind(),
+            RunIconKind::Spring,
+            "{name} / {command} / {args:?}"
+        );
+    }
+}
+
+/// 普通词和明确的其他工具不被 Spring 兜底误伤。
+#[test]
+fn spring_fallback_does_not_override_other_tools_or_plain_words() {
+    // bootrun 只是普通词的一部分。
+    assert_eq!(
+        entry("reboot", "./rebootrun.sh", &[]).icon_kind(),
+        RunIconKind::Shell
+    );
+    assert_eq!(
+        entry("runner", "bootrunner --help", &[]).icon_kind(),
+        RunIconKind::Shell
+    );
+    // 名字带 Spring 目标但命令明确是 npm：以命令为准。
+    assert_eq!(
+        entry("web [spring-boot:run]", "npm", &["run", "dev"]).icon_kind(),
+        RunIconKind::Npm
+    );
+    // 名字中间出现方括号目标、末尾不是：不兜底。
+    assert_eq!(
+        entry("[spring-boot:run] 备份", "backup.bat", &[]).icon_kind(),
+        RunIconKind::Shell
+    );
+}
+
+/// 其他类型拆进 `args` 或被 shell 包装时仍认得出真实类型。
+#[test]
+fn args_split_and_shell_wrappers_keep_their_kind() {
+    let cases = [
+        ("dev", "npm", &["run", "dev"][..], RunIconKind::Npm),
+        (
+            "dev",
+            "cmd",
+            &["/c", "npm", "run", "dev"][..],
+            RunIconKind::Npm,
+        ),
+        (
+            "dev",
+            "powershell",
+            &["-Command", "npm run dev"][..],
+            RunIconKind::Npm,
+        ),
+        (
+            "package",
+            "mvn",
+            &["clean", "package"][..],
+            RunIconKind::Maven,
+        ),
+        (
+            "package",
+            "cmd",
+            &["/c", "mvnw.cmd", "clean"][..],
+            RunIconKind::Maven,
+        ),
+        (
+            "main",
+            "mvn",
+            &["compile", "exec:java"][..],
+            RunIconKind::Java,
+        ),
+        ("shell", "bash", &["-c", "echo hi"][..], RunIconKind::Shell),
+        (
+            "echo",
+            "echo",
+            &["npm", "run", "dev"][..],
+            RunIconKind::Shell,
+        ),
+    ];
+    for (name, command, args, kind) in cases {
+        assert_eq!(
+            entry(name, command, args).icon_kind(),
+            kind,
+            "{name} / {command} / {args:?}"
+        );
+    }
+}

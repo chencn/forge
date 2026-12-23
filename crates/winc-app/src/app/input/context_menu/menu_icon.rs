@@ -22,8 +22,9 @@ pub(crate) enum MenuIcon {
     File(icons::FileGlyph, [u32; 2]),
     /// 插件工具栏「更多」菜单第几项所指按钮的图标。
     PluginButton(usize),
-    /// 运行配置条目：npm 包 / Cargo 齿轮 / 终端等类型图标。
-    Run(crate::app::terminal::run::RunIconKind),
+    /// 运行配置条目（`run.list` 的下标）：与运行下拉同一套类型图标，
+    /// Java 配置同样优先画主类源文件图标。
+    Run(usize),
     /// 描边图标：图标集里的一个图标。
     Stroke(icons::Icon),
     /// 写作命令的图形：与斜杠命令列表里的一样。
@@ -76,11 +77,7 @@ impl App {
                 Some(MenuIcon::File(glyph, colors))
             }
             MenuCommand::PluginContribution(i) => self.plugin_menu_icon(i).map(MenuIcon::Stroke),
-            MenuCommand::RunSelect(i) => self
-                .run
-                .list
-                .get(i)
-                .map(|entry| MenuIcon::Run(entry.icon_kind())),
+            MenuCommand::RunSelect(i) => self.run.list.get(i).map(|_| MenuIcon::Run(i)),
             // 运行配置下拉底部两条：扳手（编辑程序配置）与环形箭头（重新识别）。
             MenuCommand::RunEdit => Some(MenuIcon::Stroke(icons::Icon::Wrench)),
             MenuCommand::RunRescan => Some(MenuIcon::Stroke(icons::Icon::Refresh)),
@@ -129,14 +126,13 @@ impl App {
         let monochrome = tint.unwrap_or(self.palette.text_muted);
         match icon {
             MenuIcon::Server => icons::server(frame, (x + w / 2.0, y + h / 2.0), monochrome, clip),
-            MenuIcon::Run(kind) => {
+            MenuIcon::Run(index) => {
+                // 与运行下拉、顶栏选择器、运行会话页签同一套画法：13 号、类型色，
+                // Java 配置优先主类源文件图标。悬停/禁用色不改类型色，下拉里也不改。
                 let center = (x + w / 2.0, y + h / 2.0);
-                let color = if kind == crate::app::terminal::run::RunIconKind::Shell {
-                    tint.unwrap_or(self.palette.text_muted)
-                } else {
-                    crate::view::run_icon_color(self, kind)
-                };
-                icons::forge::run_kind(frame, center, 13.0, kind, color, clip);
+                if let Some(entry) = self.run.list.get(index) {
+                    crate::view::draw_run_config_icon(self, frame, entry, center, 13.0, clip);
+                }
             }
             MenuIcon::PluginButton(index) => {
                 self.draw_plugin_button_icon(frame, index, Rect::new(x, y, w, h), clip);
