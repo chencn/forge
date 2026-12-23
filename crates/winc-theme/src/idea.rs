@@ -3,7 +3,11 @@
 //! 配色取自同步前 forge 中改过的夜航 tokens（外框 #26282C、卡片 #191A1C）。
 //! 以后同步上游 winc-theme 时整目录重抄，再重放本文件与挂接补丁
 //! （lib.rs 的 mod/use 与三个 forge 布局数值、list.rs 的 BUILT_INS 一条、
-//! kinds.rs 的 forge-project、custom.rs 的默认深色断言、winc-i18n 显示名）。
+//! kinds.rs 的 forge-project、custom.rs 的默认深色断言、winc-i18n 显示名），
+//! 以及 git 第六档 ignored 专属色（Tokens.git 扩到 [Color; 6]、Palette.git_ignored、
+//! custom.rs 的 GIT_KEYS 加 "ignored"、vscode/colors.rs 的 Git(5) 映射、17 个内置主题
+//! 各补一个 ignored 值、winc-app 文件树 is_ignored 改用 git_ignored；上游只有五档，
+//! 整目录重抄会把这一档冲掉，须逐项重放，IDEA 值固定 #D69A6B）。
 
 use super::*;
 
@@ -35,6 +39,7 @@ pub(super) const IDEA_TOKENS: Tokens = Tokens {
         hex(0x6F737A),
         hex(0xDE6A66),
         hex(0xE88F89),
+        hex(0xD69A6B),
     ],
     diff: [None; 3],
     tinted_tab: true,

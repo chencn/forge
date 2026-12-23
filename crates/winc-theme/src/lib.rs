@@ -168,6 +168,8 @@ pub struct Palette {
     pub git_deleted: Color,
     /// Git 状态：有冲突的文件名。
     pub git_conflict: Color,
+    /// Git 状态：被忽略（.gitignore）的文件名（Forge 第六档，上游无此色，同步时重放）。
+    pub git_ignored: Color,
     /// 差异里修改的一段（两侧都有行）。
     pub diff_modified: DiffShade,
     /// 差异里新增的一段（只有右侧有行）。
@@ -365,11 +367,12 @@ struct Tokens {
     gutter: [Color; 2],
     error: Color,
     warning: Color,
-    /// Git 状态：修改、新增、删除、冲突、未跟踪。
+    /// Git 状态：修改、新增、删除、冲突、未跟踪、被忽略。
     ///
     /// 文件名、行号栏标记、差异的底色都从这里来，同一种改动在哪里都是同一个颜色；差异里的删除
-    /// 正文默认用中性灰（见 [`DELETED_DARK`]），可通过 `diff` 单独覆盖。
-    git: [Color; 5],
+    /// 正文默认用中性灰（见 [`DELETED_DARK`]），可通过 `diff` 单独覆盖。第六档 ignored 是 Forge
+    /// 按 IDEA 语义补的专属色，上游只有五档，同步 winc-theme 时须重放（见 idea.rs 头注释）。
+    git: [Color; 6],
     /// 差异视图的自定义基准色：修改、新增、删除；为 `None` 时沿用默认推导。
     diff: [Option<Color>; 3],
     /// 当前标签是否带强调色；为 `false` 时是凸起的一块灰。
@@ -572,6 +575,7 @@ impl Palette {
             git_untracked: t.git[4],
             git_deleted: t.git[2],
             git_conflict: t.git[3],
+            git_ignored: t.git[5],
             diff_modified: shade(
                 match t.diff[0] {
                     Some(color) => color,

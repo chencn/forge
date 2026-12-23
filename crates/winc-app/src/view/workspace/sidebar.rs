@@ -1039,9 +1039,9 @@ fn tree_entry_color(app: &App, entry: &Entry) -> Color {
     let p = &app.palette;
     let color = match app.git.change_of(&entry.path) {
         Some(change) => git_color(p, change),
-        // 被 Git 忽略的条目（`target/`、`node_modules/` 及其中的项）用淡色绘制，
-        // 表示其不受版本控制。
-        None if app.git.is_ignored(&entry.path) => p.text_dim,
+        // 被 Git 忽略的条目（`target/`、`node_modules/` 及其中的项）用 ignored 专属色
+        // （IDEA 语义的橙棕，Forge 第六档）绘制，表示其不受版本控制。
+        None if app.git.is_ignored(&entry.path) => p.git_ignored,
         None => p.text,
     };
     // 剪切了、还没粘贴的项绘制得更淡；合并显示的目录逐级判断（见 `draw_chain`）。

@@ -40,7 +40,14 @@ const COLOR_KEYS: [&str; 11] = [
 /// `colors.gutter` 的键：普通行、光标所在行的行号。
 const GUTTER_KEYS: [&str; 2] = ["normal", "current"];
 /// `colors.git` 的键。
-const GIT_KEYS: [&str; 5] = ["modified", "added", "deleted", "conflict", "untracked"];
+const GIT_KEYS: [&str; 6] = [
+    "modified",
+    "added",
+    "deleted",
+    "conflict",
+    "untracked",
+    "ignored",
+];
 /// `colors.diff` 的键：修改、新增、删除。
 const DIFF_KEYS: [&str; 3] = ["modified", "added", "deleted"];
 /// `colors.syntax` 的键，顺序同 [`Tokens::resolved_syntax`]。

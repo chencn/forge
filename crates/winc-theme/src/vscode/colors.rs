@@ -161,6 +161,7 @@ pub(super) const WORKBENCH: &[(Slot, &[&str])] = &[
         Slot::Git(3),
         &["gitDecoration.conflictingResourceForeground"],
     ),
+    (Slot::Git(5), &["gitDecoration.ignoredResourceForeground"]),
     (Slot::Ansi(0), &["terminal.ansiBlack"]),
     (Slot::Ansi(1), &["terminal.ansiRed"]),
     (Slot::Ansi(2), &["terminal.ansiGreen"]),
