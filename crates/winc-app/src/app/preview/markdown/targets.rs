@@ -77,26 +77,64 @@ pub(in crate::app) const CACHE_AGE: std::time::Duration =
 /// 缓存目录占用的磁盘上限（字节），200 MB。
 const CACHE_MAX: u64 = 200 * 1024 * 1024;
 
+/// 确保缓存目录 `dir` 存在且不是符号链接。
+///
+/// 缓存目录位于系统临时目录下、名字固定，别人也能写时，对方可能预先放一个同名的符号链接，
+/// 让下载写到链接指向的目录。已存在时必须是普通目录，否则拒绝使用。
+///
+/// # Errors
+///
+/// 目录创建失败，或已存在但不是普通目录时返回对应的 `io::Error`。
+#[allow(clippy::disallowed_methods, reason = "只访问本机：图片缓存在本机")]
+fn ensure_cache_dir(dir: &Path) -> std::io::Result<()> {
+    match std::fs::create_dir(dir) {
+        Ok(()) => Ok(()),
+        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
+            if std::fs::symlink_metadata(dir)?.is_dir() {
+                Ok(())
+            } else {
+                Err(std::io::Error::new(
+                    std::io::ErrorKind::InvalidData,
+                    "cache folder is not a directory",
+                ))
+            }
+        }
+        Err(e) => Err(e),
+    }
+}
+
 /// 把 `url` 下载到 `path`。
 ///
 /// 已下载过时只更新修改时间（清理缓存时据此判断最久未使用的文件）。先写入同目录的临时
-/// 文件，下载完成后再改名，中途失败不会留下不完整的文件。每次启动后首次下载前清理一次缓存
-/// （[`clean_cache`]）。
+/// 文件，下载完成后再改名，中途失败不会留下不完整的文件。临时文件用随机名字以
+/// `create_new` 新建（[`winc_config::files::create_temporary`]）：缓存目录别人也能写时，
+/// 可预测的名字会被预先放上符号链接，让 `curl` 的写入落到链接指向的文件。每次启动后首次
+/// 下载前清理一次缓存（[`clean_cache`]）。
 #[allow(clippy::disallowed_methods, reason = "只访问本机：图片缓存在本机")]
 pub(super) fn download(url: &str, path: &Path) -> Result<(), String> {
     let dir = path
         .parent()
         .ok_or(t!("preview-markdown-cache-folder-invalid"))?;
+    ensure_cache_dir(dir).map_err(|e| e.to_string())?;
     static CLEANED: std::sync::Once = std::sync::Once::new();
     CLEANED.call_once(|| clean_cache(dir, std::time::SystemTime::now()));
-    if path.is_file() {
-        if let Ok(file) = std::fs::File::options().write(true).open(path) {
-            let _ = file.set_modified(std::time::SystemTime::now());
+    // 只信任普通文件：同名的符号链接可能是别人预先放的，删掉后重新下载。
+    match std::fs::symlink_metadata(path) {
+        Ok(meta) if meta.is_file() => {
+            if let Ok(file) = std::fs::File::options().write(true).open(path) {
+                let _ = file.set_modified(std::time::SystemTime::now());
+            }
+            return Ok(());
         }
-        return Ok(());
+        Ok(meta) if meta.is_symlink() => {
+            std::fs::remove_file(path).map_err(|e| e.to_string())?;
+        }
+        _ => {}
     }
-    std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
-    let part = path.with_extension(format!("part{}", std::process::id()));
+    let name = path.file_stem().and_then(|s| s.to_str()).unwrap_or("image");
+    let (part, file) =
+        winc_config::files::create_temporary(dir, name, true).map_err(|e| e.to_string())?;
+    drop(file);
     let mut command = crate::web::curl();
     command
         .args(["-fsSL", "--proto", "=http,https"])
@@ -134,10 +172,15 @@ pub(in crate::app) fn clean_cache(dir: &Path, now: std::time::SystemTime) {
             .ok()
             .and_then(|t| now.duration_since(t).ok())
             .unwrap_or_default();
-        let partial = path
-            .extension()
-            .and_then(|e| e.to_str())
-            .is_some_and(|e| e.starts_with("part"));
+        // 下载中间文件是 `.<哈希>.winc-<随机>.tmp`，旧版本的是 `<哈希>.part<pid>`。
+        let file_name = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
+        let partial = (file_name.starts_with('.')
+            && file_name.contains(".winc-")
+            && file_name.ends_with(".tmp"))
+            || path
+                .extension()
+                .and_then(|e| e.to_str())
+                .is_some_and(|e| e.starts_with("part"));
         let stale = if partial {
             age > std::time::Duration::from_secs(3600)
         } else {
