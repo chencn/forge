@@ -64,3 +64,4 @@ done
 %{_datadir}/kio/servicemenus/winc-open-file.desktop
 %{_datadir}/kio/servicemenus/winc-open-folder.desktop
 %{_datadir}/nemo/actions/winc-open-*.nemo_action
+%license %{_datadir}/licenses/winc/LICENSE
