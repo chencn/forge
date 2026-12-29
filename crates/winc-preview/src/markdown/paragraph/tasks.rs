@@ -17,19 +17,21 @@ pub fn toggle_tasks(text: &str, lines: Range<usize>) -> Vec<Line> {
         })
         .peekable();
     let mut at = 0;
-    text.split('\n')
+    memchr::memchr2_iter(b'\r', b'\n', text.as_bytes())
+        .filter(|&end| !text.as_bytes()[end..].starts_with(b"\r\n"))
+        .chain(std::iter::once(text.len()))
         .enumerate()
         .take(lines.end)
-        .filter_map(|(index, raw)| {
+        .filter_map(|(index, end)| {
             let start = at;
-            at += raw.len() + 1;
+            at = end + 1;
             if index < lines.start {
                 return None;
             }
             while code.peek().is_some_and(|range| range.end <= start) {
                 code.next();
             }
-            let line = raw.strip_suffix('\r').unwrap_or(raw);
+            let line = text[start..end].trim_end_matches('\r');
             let protected = code
                 .peek()
                 .is_some_and(|range| range.start < start + line.len());

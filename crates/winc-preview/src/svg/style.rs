@@ -4,10 +4,21 @@ use super::*;
 
 /// 递归展开 `var()` 的最大嵌套深度，防止循环引用或恶意嵌套。
 const MAX_VAR_DEPTH: usize = 16;
+/// 单条声明展开 `var()` 的最大总输出字节数，防止指数级膨胀。
+const MAX_VAR_OUTPUT_BYTES: usize = 64 * 1024;
+/// 单条声明展开 `var()` 的最大总次数，防止 DAG 扇出耗尽 CPU。
+const MAX_VAR_EXPANSIONS: usize = 256;
+
+enum VarStop {
+    /// 未定义、循环引用或嵌套过深，允许回退到 `fallback`。
+    Skip,
+    /// 超过总展开次数或输出字节上限，立即终止整条声明的展开。
+    Limit,
+}
 
 /// 展开 CSS 值中的 `var(--name)` 与 `var(--name, fallback)`。
 ///
-/// 不含 `var(` 时零分配直接借用原文；引用未定义且无回退值、或形成循环引用时返回 `None`，
+/// 不含 `var(` 时零分配直接借用原文；引用未定义且无回退值、形成循环引用或超过展开上限时返回 `None`，
 /// 调用方跳过该声明以保留优先级较低的值。
 pub(super) fn resolve_vars<'v>(
     value: &'v str,
@@ -17,53 +28,72 @@ pub(super) fn resolve_vars<'v>(
         return Some(Cow::Borrowed(value));
     }
     let mut active = Vec::new();
-    expand_vars(value, vars, &mut active, 0).map(Cow::Owned)
+    let mut steps = 0usize;
+    let mut out = String::with_capacity(value.len().min(MAX_VAR_OUTPUT_BYTES));
+    expand_vars_into(value, vars, &mut active, 0, &mut steps, &mut out)
+        .ok()
+        .map(|()| Cow::Owned(out))
 }
 
-fn expand_vars<'a>(
+fn push_var_slice(out: &mut String, slice: &str) -> Result<(), VarStop> {
+    if out.len().saturating_add(slice.len()) > MAX_VAR_OUTPUT_BYTES {
+        return Err(VarStop::Limit);
+    }
+    out.push_str(slice);
+    Ok(())
+}
+
+fn expand_vars_into<'a>(
     input: &str,
     vars: Option<&'a HashMap<String, String>>,
     active: &mut Vec<&'a str>,
     depth: usize,
-) -> Option<String> {
+    steps: &mut usize,
+    out: &mut String,
+) -> Result<(), VarStop> {
     if depth >= MAX_VAR_DEPTH {
-        return None;
+        return Err(VarStop::Skip);
     }
-    let mut out = String::with_capacity(input.len());
     let mut rest = input;
     while let Some(pos) = rest.find("var(") {
-        out.push_str(&rest[..pos]);
+        push_var_slice(out, &rest[..pos])?;
         let after = &rest[pos + 4..];
-        let close = matching_paren(after)?;
+        let close = matching_paren(after).ok_or(VarStop::Skip)?;
         let args = &after[..close];
         let (name, fallback) = split_var_args(args);
         let name = name.trim();
         if !name.starts_with("--") {
-            return None;
+            return Err(VarStop::Skip);
         }
+        *steps += 1;
+        if *steps > MAX_VAR_EXPANSIONS {
+            return Err(VarStop::Limit);
+        }
+        let saved = out.len();
         let resolved = if let Some((key, val)) = vars.and_then(|m| m.get_key_value(name)) {
             if active.contains(&key.as_str()) {
-                None
+                Err(VarStop::Skip)
             } else {
                 active.push(key.as_str());
-                let expanded = expand_vars(val, vars, active, depth + 1);
+                let expanded = expand_vars_into(val, vars, active, depth + 1, steps, out);
                 active.pop();
                 expanded
             }
         } else {
-            None
+            Err(VarStop::Skip)
         };
         match resolved {
-            Some(v) => out.push_str(&v),
-            None => {
-                let fb = fallback?;
-                out.push_str(&expand_vars(fb.trim(), vars, active, depth + 1)?);
+            Ok(()) => {}
+            Err(VarStop::Limit) => return Err(VarStop::Limit),
+            Err(VarStop::Skip) => {
+                out.truncate(saved);
+                let fb = fallback.ok_or(VarStop::Skip)?;
+                expand_vars_into(fb.trim(), vars, active, depth + 1, steps, out)?;
             }
         }
         rest = &after[close + 1..];
     }
-    out.push_str(rest);
-    Some(out)
+    push_var_slice(out, rest)
 }
 
 /// 返回 `s`（紧跟在 `(` 之后）中与该 `(` 配对的 `)` 的字节偏移。
@@ -329,4 +359,27 @@ impl<'a, 'input> Parser<'a, 'input> {
         }
         own
     }
+}
+
+#[cfg(test)]
+#[test]
+fn resolve_vars_rejects_exponential_dag_and_keeps_valid_fallback() {
+    let mut vars = HashMap::new();
+    let names: Vec<String> = (0..14).map(|i| format!("--v{i}")).collect();
+    for i in 0..13 {
+        let next = &names[i + 1];
+        vars.insert(
+            names[i].clone(),
+            format!("var({next}) var({next}) var({next}) var({next})"),
+        );
+    }
+    vars.insert(names[13].clone(), "0123456789".to_owned());
+    assert_eq!(resolve_vars("var(--v0)", Some(&vars)), None);
+
+    let mut simple = HashMap::new();
+    simple.insert("--fg".to_owned(), "#fff".to_owned());
+    assert_eq!(
+        resolve_vars("var(--missing, var(--fg))", Some(&simple)).as_deref(),
+        Some("#fff")
+    );
 }

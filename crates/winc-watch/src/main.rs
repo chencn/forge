@@ -8,7 +8,7 @@ fn main() -> ExitCode {
         eprintln!("winc-watch: 需要指定目录");
         return ExitCode::FAILURE;
     };
-    match winc_watch::run(&root, true) {
+    match winc_watch::run(&root) {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
             eprintln!("winc-watch: {error}");

@@ -1,213 +1,14 @@
-//! 内置命令、项目根目录与本地文件 URI。
+//! 协议的语言标识、项目根目录与本地文件 URI。
 
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
-
-/// 一种内置语言服务器及其默认参数。
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Server {
-    /// 可执行文件名，同时用作默认的服务器名称。
-    pub name: &'static str,
-    /// 传给可执行文件的参数。
-    pub args: &'static [&'static str],
-    /// 使用此服务器的语言标识。
-    pub languages: &'static [&'static str],
-    /// 查询版本的参数，用于确认程序能够运行；没有可靠的版本参数时为 `None`。
-    ///
-    /// 参数须只打印信息后退出，不读取标准输入、不访问项目文件。
-    pub version: Option<&'static [&'static str]>,
-    /// 未配置命令时是否按表中顺序参与自动选择。只提供部分功能（例如只检查代码）的服务器为
-    /// `false`，只在用户选用时与主服务器同时运行。[`TYPESCRIPT_NATIVE`] 同样为 `false`：它只在
-    /// [`TYPESCRIPT_SERVER`] 无法使用时代为选用。
-    pub auto: bool,
-    /// 服务器自身选项所在的设置节，即这些选项在设置（`settings`）中的键。服务器以
-    /// `workspace/configuration` 请求这一节，或从 `workspace/didChangeConfiguration` 的设置中
-    /// 取出这一节。没有已知设置节的服务器为 `None`。
-    pub section: Option<&'static str>,
-}
-
-impl Server {
-    /// 返回在设置中选用此服务器时写入配置的命令：程序名与默认参数，以空格分隔。
-    pub fn command_line(&self) -> String {
-        std::iter::once(self.name)
-            .chain(self.args.iter().copied())
-            .collect::<Vec<_>>()
-            .join(" ")
-    }
-}
-
-/// typescript-language-server 的名称。它加载 TypeScript 包中的 `lib/tsserver.js` 提供语言功能，
-/// TypeScript 7 的包中已没有该文件。
-pub const TYPESCRIPT_SERVER: &str = "typescript-language-server";
-
-/// TypeScript 7 自带的原生语言服务器的名称：typescript 7 包中的 `tsc` 以 `--lsp --stdio` 启动。
-/// TypeScript 5、6 的同名程序不支持这两个参数。
-pub const TYPESCRIPT_NATIVE: &str = "tsc";
-
-/// 内置服务器（项，14）。未配置命令时，同一语言按表中顺序选取第一个已安装且参与自动选择的
-/// 命令。
-///
-/// 共用服务器的语言列在同一项中。为 Python 保留多个候选，可使用已安装的实现；Ruff 只检查和
-/// 格式化代码、Oxlint 只检查代码，不参与自动选择。TypeScript 7 的 `tsc` 与旧版本同名，只凭程序名
-/// 无法确认能否作为服务器运行，因此也不参与按顺序的选择（见 [`Server::auto`]）。
-///
-/// basedpyright、pyright 与 Vue 的服务器入口没有版本参数（前两者未指定通信方式时以非零状态退出，
-/// 后者直接启动服务），因此不查询版本，只检查程序是否存在。
-///
-/// 设置节取自各服务器请求或读取设置时使用的名称。Pyright 的选项大多在 `python.analysis` 下，
-/// 设置节为 `python`，basedpyright 改用 `basedpyright`。Ruff 在初始化选项中读取设置，clangd 从
-/// 自身的配置文件读取选项，TypeScript 的服务器把选项分在多个顶层的键中，它们没有设置节。
-pub const SERVERS: &[Server] = &[
-    Server {
-        name: "rust-analyzer",
-        args: &[],
-        languages: &["rust"],
-        version: Some(&["--version"]),
-        auto: true,
-        section: Some("rust-analyzer"),
-    },
-    Server {
-        name: "rust-glancer",
-        args: &["lsp"],
-        languages: &["rust"],
-        version: Some(&["--version"]),
-        auto: false,
-        section: Some("rust-glancer"),
-    },
-    Server {
-        name: "basedpyright-langserver",
-        args: &["--stdio"],
-        languages: &["python"],
-        version: None,
-        auto: true,
-        section: Some("basedpyright"),
-    },
-    Server {
-        name: "pyright-langserver",
-        args: &["--stdio"],
-        languages: &["python"],
-        version: None,
-        auto: true,
-        section: Some("python"),
-    },
-    Server {
-        name: "ty",
-        args: &["server"],
-        languages: &["python"],
-        version: Some(&["--version"]),
-        auto: true,
-        section: Some("ty"),
-    },
-    Server {
-        name: "pylsp",
-        args: &[],
-        languages: &["python"],
-        version: Some(&["--version"]),
-        auto: true,
-        section: Some("pylsp"),
-    },
-    Server {
-        name: "ruff",
-        args: &["server"],
-        languages: &["python"],
-        version: Some(&["--version"]),
-        auto: false,
-        section: None,
-    },
-    Server {
-        name: "clangd",
-        args: &[],
-        languages: &["c", "cpp"],
-        version: Some(&["--version"]),
-        auto: true,
-        section: None,
-    },
-    Server {
-        name: "gopls",
-        args: &[],
-        languages: &["go"],
-        version: Some(&["version"]),
-        auto: true,
-        section: Some("gopls"),
-    },
-    Server {
-        name: TYPESCRIPT_SERVER,
-        args: &["--stdio"],
-        languages: &["typescript", "tsx", "javascript"],
-        version: Some(&["--version"]),
-        auto: true,
-        section: None,
-    },
-    Server {
-        name: TYPESCRIPT_NATIVE,
-        args: &["--lsp", "--stdio"],
-        languages: &["typescript", "tsx", "javascript"],
-        version: Some(&["--version"]),
-        auto: false,
-        section: None,
-    },
-    Server {
-        name: "oxlint",
-        args: &["--lsp"],
-        languages: &["typescript", "tsx", "javascript"],
-        version: Some(&["--version"]),
-        auto: false,
-        section: Some("oxc_language_server"),
-    },
-    Server {
-        name: "vue-language-server",
-        args: &["--stdio"],
-        languages: &["vue"],
-        version: None,
-        auto: true,
-        section: None,
-    },
-    Server {
-        name: "texlab",
-        args: &[],
-        languages: &["latex"],
-        version: Some(&["--version"]),
-        auto: true,
-        section: Some("texlab"),
-    },
-    Server {
-        name: "lua-language-server",
-        args: &[],
-        languages: &["lua"],
-        version: Some(&["--version"]),
-        auto: true,
-        section: Some("Lua"),
-    },
-];
-
-/// 返回名为 `server` 的内置服务器的设置节（见 [`Server::section`]）。不是内置服务器或没有已知
-/// 设置节时返回 `None`。
-pub fn settings_section(server: &str) -> Option<&'static str> {
-    SERVERS.iter().find(|s| s.name == server)?.section
-}
-
-/// 按表中顺序返回支持该语言的内置服务器，包括不参与自动选择的。
-pub fn servers_for(language: &str) -> impl Iterator<Item = &'static Server> {
-    SERVERS
-        .iter()
-        .filter(move |server| server.languages.contains(&language))
-}
-
-/// 按优先顺序返回未配置命令时可自动选用的 `language` 的内置服务器。
-pub fn auto_servers(language: &str) -> impl Iterator<Item = &'static Server> {
-    servers_for(language).filter(|server| server.auto)
-}
-
-/// 返回 `language` 的内置服务器中 [`Server::command_line`] 与配置的命令 `configured` 相同的一个；
-/// 没有时返回 `None`，即自定义命令。
-pub fn server_with_command(language: &str, configured: &str) -> Option<&'static Server> {
-    servers_for(language).find(|server| server.command_line() == configured.trim())
-}
 
 /// 返回打开文档时发送的协议语言标识。
 pub fn language_id<'a>(language: &'a str, file: &Path) -> &'a str {
     match language {
         "tsx" => "typescriptreact",
+        // Angular 语言服务器打开模板时只为 `html` 加载所属的项目。
+        "angular" => "html",
         "javascript"
             if file
                 .extension()
@@ -215,53 +16,14 @@ pub fn language_id<'a>(language: &'a str, file: &Path) -> &'a str {
         {
             "javascriptreact"
         }
-        _ => language,
-    }
-}
-
-/// 返回 `language` 的项目标记：服务器据以确定工作区的文件或目录；没有内置标记的语言返回空表。
-///
-/// 各项取自对应内置服务器查找工作区或项目配置时读取的文件。
-pub fn root_markers(language: &str) -> &'static [&'static str] {
-    match language {
-        // rust-analyzer 从 Cargo 清单加载整个 Cargo 工作区，非 Cargo 项目由
-        // `rust-project.json` 描述。
-        "rust" => &["Cargo.toml", "rust-project.json"],
-        // gopls 按 `go.work` 加载多模块工作区，没有时按 `go.mod` 加载单个模块。
-        "go" => &["go.work", "go.mod"],
-        // Pyright 系列读取 `pyrightconfig.json` 与 `pyproject.toml` 中的配置；其余为打包
-        // 和依赖清单。
-        "python" => &[
-            "pyproject.toml",
-            "pyrightconfig.json",
-            "setup.py",
-            "setup.cfg",
-            "Pipfile",
-        ],
-        // clangd 在上级目录中查找编译数据库、编译参数与 `.clangd` 配置；CMake 项目的顶层是
-        // 最外层的 `CMakeLists.txt`。
-        "c" | "cpp" => &[
-            "compile_commands.json",
-            "compile_flags.txt",
-            ".clangd",
-            "CMakeLists.txt",
-        ],
-        // tsserver 按 `tsconfig.json` 与 `jsconfig.json` 划分项目，从 `package.json` 所在
-        // 目录解析依赖；Vue 文件的脚本同样交给 tsserver，根目录须与脚本文件相同。
-        "typescript" | "tsx" | "javascript" | "vue" => {
-            &["package.json", "tsconfig.json", "jsconfig.json"]
+        "json"
+            if file
+                .extension()
+                .is_some_and(|ext| ext.eq_ignore_ascii_case("jsonc")) =>
+        {
+            "jsonc"
         }
-        // lua-language-server 读取工作区根目录中的 `.luarc.json` 与 `.luarc.jsonc`。
-        "lua" => &[".luarc.json", ".luarc.jsonc"],
-        // texlab 以这些文件所在的目录为编译的根目录。
-        "latex" => &[
-            ".texlabroot",
-            "texlabroot",
-            "Tectonic.toml",
-            ".latexmkrc",
-            "latexmkrc",
-        ],
-        _ => &[],
+        _ => language,
     }
 }
 
@@ -293,66 +55,86 @@ impl RootFs {
 /// Git 工作树与子模块中的 `.git` 是文件；`.hg` 与 `.jj` 是 Mercurial 和 Jujutsu 的版本库目录。
 const REPOSITORY_MARKERS: &[&str] = &[".git", ".hg", ".jj"];
 
-/// 返回 `file` 的 `language` 服务器使用的项目根目录，按语言从查找范围内带项目标记的目录中选取
-/// （见 `choose_root`）。
+/// 一组项目标记：服务器据以确定工作区的文件或目录名，以及多级目录都有标记时的选取方式。
+#[derive(Debug, Clone, Copy)]
+pub struct RootMarkers<'a> {
+    /// 文件或目录名，有其中任一个即为带标记的目录。
+    pub files: &'a [String],
+    /// 选取方式。
+    pub pick: RootPick,
+}
+
+/// 从带标记的各级目录中选取根目录的方式。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RootPick {
+    /// 离文件最近的一级。
+    Nearest,
+    /// 最外层的一级：单体仓库的子项目共用顶层的配置与依赖。
+    Outermost,
+    /// 最近的、未在 `exclude` 中排除该包的 Cargo 工作区根目录，不在工作区中时取最近的一级。
+    /// 外层只是普通包的清单不算：其中嵌套的独立工作区仍各自成根。
+    CargoWorkspace,
+}
+
+/// 返回 `file` 的服务器使用的项目根目录，以及它是否仅为没有标记和版本库时退回的文件所在目录。
 ///
-/// 范围依次取包含该文件的打开的文件夹、最近的版本库根目录、主目录以下；没有标记时依次取前两者
-/// 和文件的目录。主目录及其上级目录只在作为打开的文件夹时成为根，否则返回 `None`。`homes` 是主目录
-/// 原样的和解析符号链接后的写法，为空时不限制。文件经 `fs` 访问，调用方应在后台线程调用。
-pub fn root_for(
+/// 范围依次取包含该文件的打开的文件夹、最近的版本库根目录、主目录以下。`markers` 按优先顺序
+/// 排列，范围内第一组找到标记的决定根目录，没有标记时依次取前两者和文件的目录。主目录及其上级
+/// 目录只在作为打开的文件夹时成为根，否则返回 `None`。`homes` 是主目录原样的和解析符号链接后的
+/// 写法，为空时不限制。文件经 `fs` 访问，调用方应在后台线程调用。
+pub fn root_info(
     file: &Path,
-    language: &str,
+    markers: &[RootMarkers<'_>],
     folder: Option<&Path>,
     homes: &[PathBuf],
     fs: RootFs,
-) -> Option<PathBuf> {
+) -> Option<(PathBuf, bool)> {
     let dir = file.parent().filter(|dir| dir.is_absolute())?;
     let folder = folder.filter(|folder| dir.starts_with(folder));
     let in_home = |dir: &Path| homes.iter().any(|home| home.starts_with(dir));
-    let has =
-        |dir: &Path, markers: &[&str]| markers.iter().any(|name| (fs.exists)(&dir.join(name)));
     // 主目录中常有版本库或项目文件，但其中的内容不属于同一个项目，因此其中的标记不起作用。
     let below_home = || dir.ancestors().take_while(|dir| !in_home(dir));
-    let repository = || below_home().find(|dir| has(dir, REPOSITORY_MARKERS));
+    let repository = || {
+        below_home()
+            .find(|dir| (REPOSITORY_MARKERS.iter()).any(|name| (fs.exists)(&dir.join(name))))
+    };
     let bound = folder.or_else(repository);
-    let mut marked = Vec::new();
+    let mut levels = Vec::new();
     for ancestor in below_home() {
-        if has(ancestor, root_markers(language)) {
-            marked.push(ancestor);
-        }
+        levels.push(ancestor);
         if Some(ancestor) == bound {
             break;
         }
     }
-    let fallback = (!in_home(dir)).then_some(dir);
-    (choose_root(language, &marked, fs))
-        .or(bound)
-        .or(fallback)
-        .map(Path::to_path_buf)
+    let marked = markers.iter().find_map(|group| {
+        let has = |dir: &&Path| (group.files.iter()).any(|name| (fs.exists)(&dir.join(name)));
+        choose_root(group.pick, levels.iter().copied().filter(has), fs)
+    });
+    if let Some(root) = marked.or(bound) {
+        return Some((root.to_path_buf(), false));
+    }
+    (!in_home(dir)).then(|| (dir.to_path_buf(), true))
 }
 
-/// 从带项目标记的各级目录 `marked`（由近及远）中选出根目录。
-///
-/// - Rust：最近的、未在 `exclude` 中排除该包的 Cargo 工作区根目录；不在工作区中时取最近的清单。
-///   外层只是普通包的清单不算：其中嵌套的独立工作区仍各自成根。
-/// - Go：最近的 `go.work` 所在目录；没有时取最外层的 `go.mod`，同一服务器可加载其下各模块。
-/// - 其余语言取最外层：单体仓库的子项目共用顶层的配置与依赖。
-fn choose_root<'a>(language: &str, marked: &[&'a Path], fs: RootFs) -> Option<&'a Path> {
-    match language {
-        "rust" => {
-            let package = marked.first()?;
-            let workspace = marked.iter().find(|dir| {
+/// 按 `pick` 从带项目标记的各级目录 `marked`（由近及远）中选出根目录。
+fn choose_root<'a>(
+    pick: RootPick,
+    mut marked: impl Iterator<Item = &'a Path>,
+    fs: RootFs,
+) -> Option<&'a Path> {
+    match pick {
+        RootPick::Nearest => marked.next(),
+        RootPick::Outermost => marked.last(),
+        RootPick::CargoWorkspace => {
+            let package = marked.next()?;
+            let workspace = std::iter::once(package).chain(marked).find(|dir| {
                 cargo_workspace(dir, fs).is_some_and(|excluded| {
                     let inside = package.strip_prefix(dir).unwrap_or(Path::new(""));
                     !excluded.iter().any(|path| inside.starts_with(path))
                 })
             });
-            workspace.or(Some(package)).copied()
+            workspace.or(Some(package))
         }
-        "go" => (marked.iter().find(|dir| (fs.exists)(&dir.join("go.work"))))
-            .or(marked.last())
-            .copied(),
-        _ => marked.last().copied(),
     }
 }
 
@@ -434,26 +216,24 @@ pub fn path_uri(path: &[u8]) -> Option<String> {
 }
 
 /// 返回文件 URI 中解码后的路径（原始字节，以 `/` 开头），与 [`path_uri`] 互逆；不是没有主机名的
-/// 文件 URI 或无法解码时返回 `None`。
+/// 文件 URI 或无法解码时返回 `None`。盘符同样改为大写。
 pub fn uri_path(uri: &str) -> Option<Vec<u8>> {
     let rest = uri.strip_prefix("file://")?;
     let path = rest.strip_prefix("localhost").unwrap_or(rest);
     if !path.starts_with('/') || path.contains(['#', '?']) {
         return None;
     }
-    percent_decode(path).filter(|bytes| !bytes.contains(&0))
+    let mut bytes = percent_decode(path).filter(|bytes| !bytes.contains(&0))?;
+    upper_drive(&mut bytes);
+    Some(bytes)
 }
 
 /// 将服务器给出的文件 URI 改写为 [`file_uri`] 的写法，使同一文件的 URI 可以逐字节比较。
 ///
 /// 服务器常由路径重新生成 URI，盘符的大小写、`:` 是否写作 `%3A`、保留字符和非 ASCII 字符是否
 /// 编码都可能不同；解码后按同一规则重新编码即可消除差别。其他 URI 和无法解码的 URI 原样返回。
-pub(crate) fn canonical_uri(uri: &str) -> String {
-    canonical(uri, cfg!(windows))
-}
-
-/// 按 [`canonical_uri`] 改写 URI；`windows` 为真时把盘符改为大写。
-fn canonical(uri: &str, windows: bool) -> String {
+/// `windows` 表示服务器所在主机是否为 Windows，为真时把盘符改为大写。
+pub(crate) fn canonical_uri(uri: &str, windows: bool) -> String {
     let Some((host, path)) = (uri.strip_prefix("file://"))
         .and_then(|rest| Some(rest.split_at(rest.find('/')?)))
         .filter(|(_, path)| !path.contains(['#', '?']))

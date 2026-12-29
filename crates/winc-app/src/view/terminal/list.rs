@@ -1,8 +1,7 @@
-//! 竖向终端列表：固定的新建入口、间隔排列的条目与悬停操作。拆分的标签展开成一组：一行写着
+//! 竖向终端列表：纯会话树，间隔排列的条目与悬停关闭操作。拆分的标签展开成一组：一行写着
 //! 有几个终端，下面按排列顺序每个终端一行，用树形连线连到上面，可以单独切换、关闭和重命名。
 
 use super::*;
-use crate::app::MenuButton;
 use crate::app::terminal::strip::LIST_GAP;
 use winc_theme::TREE_ROW;
 
@@ -13,13 +12,15 @@ pub(super) fn draw_list(app: &mut App, frame: &mut Frame<'_>) {
     let palette = std::sync::Arc::clone(&app.palette);
     let p = &*palette;
     let clip = list.intersect(app.active_terminal_dock_card());
+    if p.terminal_bg != p.editor_bg {
+        frame.surface(clip, p.editor_bg);
+    }
     // 左边缘悬停或拖动时加深，与终端分栏的分隔线相同。
     let edge = match app.active_terminal_list_edge() == Some(app.terminal.group_at) {
         true => p.accent,
         false => p.separator,
     };
     frame.rect_clipped(Rect::new(list.x, list.y, 1.0, list.h), 0.0, edge, clip);
-    draw_new(app, frame, list, clip);
     let Some(rows) = app.terminal_tab_rows() else {
         return;
     };
@@ -78,83 +79,6 @@ pub(super) fn draw_list(app: &mut App, frame: &mut Frame<'_>) {
     app.terminal.rename = rename;
 }
 
-fn draw_new(app: &mut App, frame: &mut Frame<'_>, list: Rect, clip: Rect) {
-    let p = &*app.palette;
-    let row = Rect::new(
-        list.x + TAB_GAP,
-        list.y + TAB_GAP,
-        (list.w - TAB_GAP * 2.0).max(0.0),
-        TREE_ROW,
-    );
-    let shell_menu = app.terminal_menu_shown();
-    let group = row;
-    let menu = shell_menu.then(|| {
-        let width = BUTTON.min(group.w);
-        Rect::new(group.right() - width, group.y, width, group.h)
-    });
-    let new = Rect::new(
-        group.x,
-        group.y,
-        menu.map_or(group.w, |menu| menu.x - group.x),
-        group.h,
-    );
-    let hovered = matches!(
-        app.pointer.hover,
-        Hover::TerminalHeader(HeaderHit::New | HeaderHit::ShellMenu)
-    );
-    let open = app.overlays.menu_button == Some(MenuButton::TerminalShells);
-    if hovered || open {
-        frame.rect_clipped(group, RADIUS_ROW, p.hover, clip);
-    }
-    icons::plus(
-        frame,
-        (new.x + BUTTON_SMALL / 2.0, row.y + row.h / 2.0),
-        8.0,
-        p.text_muted,
-        new.intersect(clip),
-    );
-    let text = Rect::new(
-        new.x + BUTTON_SMALL,
-        row.y,
-        (new.w - BUTTON_SMALL - TAB_GAP).max(0.0),
-        row.h,
-    );
-    let label = truncate_end(frame, t!("terminal-new"), app.fonts.ui, text.w);
-    ui_text(
-        frame,
-        app,
-        text.x,
-        text,
-        &label,
-        p.text_muted,
-        text.intersect(clip),
-    );
-    app.hits
-        .terminal
-        .push((new.intersect(clip), HeaderHit::New));
-    if let Some(menu) = menu {
-        if hovered || open {
-            frame.rect_clipped(
-                Rect::new(menu.x, menu.y + TAB_GAP, 1.0, menu.h - TAB_GAP * 2.0),
-                0.0,
-                p.separator,
-                clip,
-            );
-        }
-        icons::chevron(
-            frame,
-            center(menu),
-            8.0,
-            icons::Direction::Down,
-            p.text_muted,
-            clip,
-        );
-        app.hits
-            .terminal
-            .push((menu.intersect(clip), HeaderHit::ShellMenu));
-    }
-}
-
 /// 标签 `tab` 在列表里占几行：拆分的标签是一行组名加上每个终端一行。
 fn group_rows(tab: &TermTab) -> usize {
     match tab.pane_count() {
@@ -197,7 +121,7 @@ fn draw_entry(
     }
 }
 
-/// 拆分的标签的组名一行：拆分图标和「N 个终端」；悬停时右端是关闭整个标签的按钮。
+/// 拆分的标签的组名一行：拆分指示器与「N 个终端」；悬停时右端仅显示关闭按钮。
 fn draw_group_head(app: &mut App, frame: &mut Frame<'_>, i: usize, row: Rect, clip: Rect) {
     let hit = row.intersect(clip);
     app.hits.terminal.push((hit, HeaderHit::Tab(i)));
@@ -205,21 +129,32 @@ fn draw_group_head(app: &mut App, frame: &mut Frame<'_>, i: usize, row: Rect, cl
         return;
     }
     let p = &*app.palette;
+    let tab = &app.terminal.tabs[i];
     let active = i == app.terminal.active;
-    let hovered = matches!(app.pointer.hover, Hover::TerminalHeader(HeaderHit::Tab(j) | HeaderHit::Close(j)) if i == j);
+    let hovered = matches!(
+        app.pointer.hover,
+        Hover::TerminalHeader(HeaderHit::Tab(j) | HeaderHit::Close(j)) if i == j
+    );
     if hovered {
         frame.rect_clipped(row, RADIUS_ROW, p.hover, clip);
     }
     let cy = row.y + row.h / 2.0;
     let color = if active { p.text } else { p.text_muted };
-    icons::split(frame, (row.x + 14.0, cy), p.text_muted, row.intersect(clip));
+    draw_split_indicator(
+        app,
+        frame,
+        tab,
+        (row.x + 14.0, cy),
+        active,
+        row.intersect(clip),
+    );
     let text = Rect::new(
         row.x + 26.0,
         row.y,
         (row.w - 26.0 - BUTTON_SMALL).max(0.0),
         row.h,
     );
-    let count = app.terminal.tabs[i].pane_count();
+    let count = tab.pane_count();
     let label = t!("terminal-split-group", count = count);
     let label = truncate_end(frame, &label, app.fonts.ui, text.w);
     ui_text(
@@ -232,19 +167,24 @@ fn draw_group_head(app: &mut App, frame: &mut Frame<'_>, i: usize, row: Rect, cl
         text.intersect(clip),
     );
     if hovered {
-        let close = Rect::new(
-            row.right() - BUTTON_SMALL,
-            row.y + (row.h - BUTTON_SMALL) / 2.0,
-            BUTTON_SMALL,
-            BUTTON_SMALL,
-        );
-        let on = app.pointer.hover == Hover::TerminalHeader(HeaderHit::Close(i));
-        workspace::top_bar::draw_tab_close(frame, p, close, on, clip);
-        // 关闭按钮叠在这一行上：先列出的先命中。
-        app.hits
-            .terminal
-            .insert(0, (close.intersect(clip), HeaderHit::Close(i)));
+        draw_row_close(app, frame, i, row, clip);
     }
+}
+
+/// 列表行悬停关闭按钮，置顶注册命中区域以覆盖整行点击。
+fn draw_row_close(app: &mut App, frame: &mut Frame<'_>, i: usize, row: Rect, clip: Rect) {
+    let p = &*app.palette;
+    let close = Rect::new(
+        row.right() - BUTTON_SMALL,
+        row.y + (row.h - BUTTON_SMALL) / 2.0,
+        BUTTON_SMALL,
+        BUTTON_SMALL,
+    );
+    let on_close = app.pointer.hover == Hover::TerminalHeader(HeaderHit::Close(i));
+    workspace::top_bar::draw_tab_close(frame, p, close, on_close, clip);
+    app.hits
+        .terminal
+        .insert(0, (close.intersect(clip), HeaderHit::Close(i)));
 }
 
 /// 拆分的标签下第 `at` 个终端（编号 `id`，`last` 时是最后一个）的一行：树形连线、序号和名字，
@@ -375,7 +315,10 @@ fn draw_row(
     let p = &*app.palette;
     let tab = &app.terminal.tabs[i];
     let active = i == app.terminal.active;
-    let hovered = matches!(app.pointer.hover, Hover::TerminalHeader(HeaderHit::Tab(j) | HeaderHit::Close(j)) if i == j);
+    let hovered = matches!(
+        app.pointer.hover,
+        Hover::TerminalHeader(HeaderHit::Tab(j) | HeaderHit::Close(j)) if i == j
+    );
     if active || hovered {
         frame.rect_clipped(
             row,
@@ -431,17 +374,7 @@ fn draw_row(
             );
         }
         if hovered {
-            let close = Rect::new(
-                row.right() - BUTTON_SMALL,
-                row.y + (row.h - BUTTON_SMALL) / 2.0,
-                BUTTON_SMALL,
-                BUTTON_SMALL,
-            );
-            let on = app.pointer.hover == Hover::TerminalHeader(HeaderHit::Close(i));
-            workspace::top_bar::draw_tab_close(frame, p, close, on, clip);
-            app.hits
-                .terminal
-                .push((close.intersect(clip), HeaderHit::Close(i)));
+            draw_row_close(app, frame, i, row, clip);
         }
     }
     app.hits.terminal.push((hit, HeaderHit::Tab(i)));

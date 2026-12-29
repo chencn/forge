@@ -88,8 +88,10 @@ impl Git {
         let mut staged_paths = Vec::new();
         let mut unstaged_paths = Vec::new();
         let mut partial = Vec::new();
+        // 各类只收集到第一个超限的文件，超限时仍跳过整类。
         let mut tracked: Vec<_> = (status.entries.iter())
             .filter(|e| !e.conflicted() && !e.untracked())
+            .take(LINE_COUNT_FILES + 1)
             .collect();
         if tracked.len() > LINE_COUNT_FILES {
             tracked.clear();
@@ -109,6 +111,7 @@ impl Git {
         }
         let mut untracked: Vec<_> = (status.entries.iter())
             .filter(|e| e.untracked() && !e.is_dir)
+            .take(LINE_COUNT_FILES + 1)
             .map(|e| e.path.clone())
             .collect();
         if untracked.len() > LINE_COUNT_FILES {

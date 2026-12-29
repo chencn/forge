@@ -407,8 +407,7 @@ impl App {
         let Some(text) = self.block_source(element) else {
             return false;
         };
-        self.set_clipboard(text, false);
-        true
+        self.try_copy_text(text)
     }
 
     /// `element` 当前的块类型，排版与当前文字不一致或不可转换时返回 `None`。
@@ -441,7 +440,7 @@ impl App {
 
     /// 剪切 `element`：复制它的 Markdown 原文并删掉它，返回是否改动了文档。
     ///
-    /// 先删后写剪贴板：删除没有成功时不留下「已复制」的状态。
+    /// 核对删除后的块结构后写入剪贴板，写入成功才应用删除。
     pub(in crate::app) fn markdown_block_cut(&mut self, element: Element) -> bool {
         if !self.block_menu_ready(element) {
             return false;
@@ -452,11 +451,7 @@ impl App {
         let Some((moved, expect)) = self.plan_block_delete(element) else {
             return false;
         };
-        if !self.commit_block_move(&moved, &expect) {
-            return false;
-        }
-        self.set_clipboard(text, false);
-        true
+        self.commit_block_move(&moved, &expect, Some(text))
     }
 
     /// 删除 `element` 的原文，返回是否改动了文档。
@@ -467,7 +462,7 @@ impl App {
         let Some((moved, expect)) = self.plan_block_delete(element) else {
             return false;
         };
-        self.commit_block_move(&moved, &expect)
+        self.commit_block_move(&moved, &expect, None)
     }
 
     /// 把剪贴板的内容粘贴到 `element` 下方，返回是否改动了文档。
@@ -481,7 +476,7 @@ impl App {
         let Some((moved, expect)) = self.plan_block_paste(element, &text) else {
             return false;
         };
-        self.commit_block_move(&moved, &expect)
+        self.commit_block_move(&moved, &expect, None)
     }
 
     /// 把 `element` 转换成 `target`，返回是否改动了文档。
@@ -496,7 +491,7 @@ impl App {
         let Some((moved, expect)) = self.plan_block_convert(element, target) else {
             return false;
         };
-        self.commit_block_move(&moved, &expect)
+        self.commit_block_move(&moved, &expect, None)
     }
 
     /// 块操作是否可以进行：解析结果与当前文字一致、文档可以编辑、单元可以操作。
@@ -614,7 +609,12 @@ impl App {
     /// 文档只读或超过编辑上限，或改写后的原文不再符合预期的块结构时，不改动原文，并在状态栏
     /// 说明原因。块结构的核对需要重新解析全文，上一次解析超过 [`INLINE_PARSE`] 的文档不核对，
     /// 与 [`commit_text_move`](super::drag::drop::commit_text_move) 一致。
-    fn commit_block_move(&mut self, moved: &TextMove, expect: &Expect) -> bool {
+    fn commit_block_move(
+        &mut self,
+        moved: &TextMove,
+        expect: &Expect,
+        cut: Option<String>,
+    ) -> bool {
         if !self.check_markdown_editable() {
             return false;
         }
@@ -658,6 +658,11 @@ impl App {
         transaction.extra_before = doc.extra_selections().to_vec();
         transaction.after = Selection::point(caret);
         transaction.extra_after = Vec::new();
+        if let Some(text) = cut
+            && !self.try_copy_text(text)
+        {
+            return false;
+        }
         let Some(doc) = self.editor.active_mut() else {
             return false;
         };

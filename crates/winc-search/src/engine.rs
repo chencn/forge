@@ -47,14 +47,17 @@ pub enum Scope {
 }
 
 impl Scope {
-    /// 依次给出要搜索的文件；目录边遍历边给出。`stop` 置位后查找嵌套版本库提前结束。
+    /// 依次给出要搜索的文件，目录边遍历边给出。`stop` 置位后，遍历目录和查找嵌套版本库都提前结束。
     pub fn paths<'a>(&'a self, stop: &'a AtomicBool) -> Box<dyn Iterator<Item = PathBuf> + 'a> {
-        let files = |builder: ignore::WalkBuilder| {
-            (builder.build().flatten())
-                .filter(|entry| {
-                    (entry.file_type()).is_some_and(|kind| is_listed_file(kind, entry.path()))
-                })
-                .map(ignore::DirEntry::into_path)
+        let files = move |builder: ignore::WalkBuilder| {
+            (builder
+                .build()
+                .take_while(move |_| !stop.load(Relaxed))
+                .flatten())
+            .filter(|entry| {
+                (entry.file_type()).is_some_and(|kind| is_listed_file(kind, entry.path()))
+            })
+            .map(ignore::DirEntry::into_path)
         };
         match self {
             Scope::Tree {
@@ -96,6 +99,8 @@ pub struct Budget {
     limit: usize,
     /// 已记入的匹配数，由多个线程共用。
     count: AtomicUsize,
+    /// 已搜索的文件数，由多个线程共用。
+    scanned: AtomicUsize,
     /// 是否因达到上限而停止，即结果不全。
     truncated: AtomicBool,
     /// 搜索是否应当停止：被取消，或达到了上限。
@@ -108,6 +113,7 @@ impl Budget {
         Self {
             limit,
             count: AtomicUsize::new(0),
+            scanned: AtomicUsize::new(0),
             truncated: AtomicBool::new(false),
             stop: AtomicBool::new(false),
         }
@@ -144,6 +150,11 @@ impl Budget {
     /// 是否因达到上限而停止，即结果不全。
     pub fn truncated(&self) -> bool {
         self.truncated.load(Relaxed)
+    }
+
+    /// 返回 [`search_parallel`] 已搜索的文件数（个），含没有匹配的文件。
+    pub fn scanned(&self) -> usize {
+        self.scanned.load(Relaxed)
     }
 
     /// 让搜索尽快停止。
@@ -218,7 +229,11 @@ pub fn search_parallel(
         .min(MAX_THREADS);
     let queue = Queue::default();
     let handle = |searcher: &mut Searcher<'_>, path: &Path| {
-        if !budget.stopped() && visit(searcher, path).is_break() {
+        if budget.stopped() {
+            return;
+        }
+        budget.scanned.fetch_add(1, Relaxed);
+        if visit(searcher, path).is_break() {
             budget.stop();
         }
     };

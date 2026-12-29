@@ -6,6 +6,7 @@ use super::*;
 
 use crate::app::scroll::set_scroll_line;
 use winc_editor::Command;
+use winc_editor::diff_view::DiffSide;
 
 impl App {
     /// 只读差异光标跳到配对括号；返回是否处理了命令。
@@ -13,7 +14,8 @@ impl App {
         let Some(index) = self.editor.active else {
             return false;
         };
-        let Some(view) = self.editor.documents[index].diff.as_deref() else {
+        let tab_width = self.editor.active_tab_width();
+        let Some(view) = self.editor.documents[index].diff.as_deref_mut() else {
             return false;
         };
         if view.editing.is_some() {
@@ -22,12 +24,15 @@ impl App {
         let Some((side, pos)) = view.read_caret() else {
             return false;
         };
-        let text = &view.side(side).text;
-        let Some(target) = winc_core::transform::jump_to_bracket(text, pos) else {
+        let DiffSide {
+            text, highlighter, ..
+        } = view.side_mut(side);
+        let quoted = highlighter.quoted_brackets(text);
+        let Some(target) = winc_core::transform::jump_to_bracket(text, pos, quoted) else {
             return true;
         };
         let (line, col) = text.pos_to_line_col(target);
-        let units = view.row_x_units(side, line, col, self.editor.active_tab_width());
+        let units = view.row_x_units(side, line, col, tab_width);
         let Some(view) = self.editor.documents[index].diff.as_deref_mut() else {
             return true;
         };
@@ -96,7 +101,7 @@ impl App {
 
     /// 当前标签是差异且两侧都没有光标时，把只读光标放在窗口顶部一行的行首，返回是否已放置。
     ///
-    /// 右侧有内容时放在右侧，否则放在左侧。
+    /// 右侧有内容时放在右侧，否则放在左侧；右侧整屏留空时同样放在左侧，画面不会跳开。
     pub(in crate::app) fn place_read_caret(&mut self) -> bool {
         let Some(index) = self.editor.active else {
             return false;
@@ -104,7 +109,10 @@ impl App {
         let Some(view) = self.editor.documents[index].diff.as_deref() else {
             return false;
         };
-        let side = if view.new.text.len_chars() > 0 {
+        let top = self.editor.documents[index].scroll_line.max(0.0);
+        let bottom = top + self.visible_lines() as f64;
+        let blank = view.is_aligned() && view.aligned_rows(RIGHT, top, bottom).is_empty();
+        let side = if view.new.text.len_chars() > 0 && !blank {
             RIGHT
         } else {
             LEFT
@@ -139,7 +147,7 @@ impl App {
         let parts = self.diff_parts(view);
         let visible = f64::from(parts.body.h / self.fonts.line_height);
         let rows = view.rows[side].len();
-        let top = view.row_under(side, doc.scroll_line.max(0.0), visible, 0.0);
+        let top = view.side_scroll(side, doc.scroll_line.max(0.0), visible) as usize;
         (top..rows)
             .find_map(|row| view.line_at(side, row))
             .or_else(|| {

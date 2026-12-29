@@ -3,9 +3,10 @@
 use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use winc_config::Json;
-use winc_config::plugin::{self, Input, InputType};
+use winc_config::plugin::{self, ContextVariable, Input, InputType};
 use winc_i18n::t;
 use winit::event::KeyEvent;
 use winit::keyboard::{Key, NamedKey};
@@ -53,6 +54,8 @@ pub(crate) enum PluginInputMode {
         command: Box<PluginCommand>,
         /// 触发命令时的目标对象。
         target: OwnedPluginTarget,
+        /// 预览代入的当前文件与项目变量，打开对话框时取得。
+        context: Vec<(ContextVariable, String)>,
     },
     /// 仅编辑并保存当前项目的记住值。
     Save,
@@ -60,10 +63,29 @@ pub(crate) enum PluginInputMode {
     Dialog(Box<super::dialogs::PluginDialogState>),
     /// 选择来源中要安装的插件，每个插件是一个勾选框。
     Choose(Box<super::sources::PluginChoice>),
+    /// 代码插件请用户输入的一个输入框，值为请求的序号。
+    Ask(u64),
+    /// 举报恶意或风险插件。
+    Report(Box<super::risks::ReportTarget>),
 }
+
+fn check_report_desc_length(field: &mut PluginInputField) -> bool {
+    if field.text.text().trim().chars().count() > super::risks::MAX_REPORT_DESC_CHARS {
+        field.valid = false;
+        field.error = Some(t!("settings-plugin-report-too-long").to_owned());
+        field.show_error = true;
+        return false;
+    }
+    true
+}
+
+/// 下次打开的插件输入对话框实例编号；同一对话框重建或停靠恢复时保持不变。
+static NEXT_PLUGIN_INPUT: AtomicU64 = AtomicU64::new(1);
 
 /// 插件运行时输入模态对话框的状态。
 pub(crate) struct PluginInputDialog {
+    /// 本对话框实例的唯一编号，用于拒绝迟到输入法提交写入后来打开的对话框。
+    pub(crate) instance: u64,
     /// 所属插件标识。
     pub(crate) plugin_id: String,
     /// 显示在副标题行的插件名称。
@@ -86,6 +108,8 @@ pub(crate) struct PluginInputDialog {
     pub(crate) scroll: f32,
     /// 当前键盘焦点所在的部件。
     pub(crate) focus: PluginInputPart,
+    /// 当前是否由键盘导航触发焦点；仅在键盘导航时绘制焦点环。
+    pub(crate) keyboard: bool,
     /// 最近聚焦的字段行。选择插件时焦点离开各行后，Tab 回到这一行。
     pub(crate) row: usize,
     /// 当前鼠标悬停的部件。
@@ -109,6 +133,8 @@ impl PluginInputDialog {
             PluginInputMode::Save => t!("settings-plugin-input-save").into(),
             PluginInputMode::Dialog(_) => t!("settings-plugin-dialog-apply").into(),
             PluginInputMode::Choose(_) => self.choose_label().into(),
+            PluginInputMode::Ask(_) => t!("plugin-input-ok").into(),
+            PluginInputMode::Report(_) => t!("settings-plugin-report-submit").into(),
         }
     }
 
@@ -233,7 +259,8 @@ impl App {
         let plugin_id = command.plugin_id.clone();
         let plugin_name = command.source.to_string();
         let mode = PluginInputMode::Run {
-            command: Box::new(command.with_context(&context)),
+            context: command.preview_values(&context),
+            command: Box::new(command),
             target: owned_target,
         };
         self.show_plugin_input_dialog(
@@ -308,17 +335,7 @@ impl App {
         if inputs.is_empty() {
             return None;
         }
-        let saved = self.config.plugins_settings.get(&manifest.id);
-        let settings = manifest
-            .settings
-            .iter()
-            .map(|setting| {
-                (
-                    setting.key.clone(),
-                    plugin::setting_text(setting.value(saved)),
-                )
-            })
-            .collect();
+        let settings = self.plugin_setting_texts(manifest);
         Some((manifest.name.clone(), inputs, settings))
     }
 
@@ -370,16 +387,23 @@ impl App {
         if self.bars.goto_input.is_some() {
             self.close_prompt();
         }
-        self.finish_name_input();
+        if !matches!(mode, PluginInputMode::Ask(_)) {
+            self.finish_name_input();
+        }
         if self.overlays.form_dialog.is_some() {
             self.close_form_dialog();
         }
+        self.overlays.project_icon_dialog = None;
         let back = match self.focus {
             focus @ (Focus::Editor
             | Focus::Tree
             | Focus::CommitList
             | Focus::Terminal
-            | Focus::Settings) => focus,
+            | Focus::Settings
+            | Focus::SidebarPage
+            | Focus::PanelPage
+            | Focus::DockPage
+            | Focus::SectionPage(_)) => focus,
             _ if self.settings.open => Focus::Settings,
             _ => Focus::Editor,
         };
@@ -395,6 +419,7 @@ impl App {
             PluginInputPart::Confirm
         };
         self.overlays.plugin_input = Some(PluginInputDialog {
+            instance: NEXT_PLUGIN_INPUT.fetch_add(1, Ordering::Relaxed),
             plugin_id,
             plugin_name,
             title,
@@ -406,6 +431,7 @@ impl App {
             remember,
             scroll: 0.0,
             focus,
+            keyboard: false,
             row: 0,
             hover: None,
             back,
@@ -416,8 +442,7 @@ impl App {
         self.request_redraw();
     }
 
-    /// 关闭插件输入对话框并恢复先前的键盘焦点。
-    pub(in crate::app) fn close_plugin_input(&mut self) {
+    fn dismiss_plugin_input_focus(&mut self, back: Focus) {
         if self
             .overlays
             .context_menu
@@ -426,13 +451,19 @@ impl App {
         {
             self.overlays.context_menu = None;
         }
+        if self.focus == Focus::PluginInput {
+            self.set_focus(back);
+        } else {
+            self.sync_ime_focus_change();
+        }
+    }
+
+    /// 关闭插件输入对话框并恢复先前的键盘焦点。
+    pub(in crate::app) fn close_plugin_input(&mut self) {
         let Some(dialog) = self.overlays.plugin_input.take() else {
             return;
         };
-        self.ime.field_preedit.clear();
-        if self.focus == Focus::PluginInput {
-            self.set_focus(dialog.back);
-        }
+        self.dismiss_plugin_input_focus(dialog.back);
         self.update_cursor_icon();
         self.request_redraw();
     }
@@ -472,11 +503,15 @@ impl App {
         let Some(dialog) = self.overlays.plugin_input.as_mut() else {
             return;
         };
+        let is_report = matches!(dialog.mode, PluginInputMode::Report(_));
         if let PluginInputPart::Field(index) = dialog.focus
             && let Some(field) = dialog.fields.get_mut(index)
         {
             field.show_error = true;
             validate_typed_field(field, dialog.base_dir.as_deref());
+            if is_report && index == 1 {
+                check_report_desc_length(field);
+            }
         }
         dialog.refresh_rows();
     }
@@ -528,6 +563,12 @@ impl App {
                 }
             }
         }
+        if matches!(dialog.mode, PluginInputMode::Report(_))
+            && let Some(field) = dialog.fields.get_mut(1)
+            && !check_report_desc_length(field)
+        {
+            all_ok = false;
+        }
         if !all_ok {
             self.request_redraw();
             return;
@@ -535,18 +576,7 @@ impl App {
         let Some(dialog) = self.overlays.plugin_input.take() else {
             return;
         };
-        if self
-            .overlays
-            .context_menu
-            .as_ref()
-            .is_some_and(|menu| matches!(menu.target, MenuTarget::PluginInputChoice(_)))
-        {
-            self.overlays.context_menu = None;
-        }
-        self.ime.field_preedit.clear();
-        if self.focus == Focus::PluginInput {
-            self.set_focus(dialog.back);
-        }
+        self.dismiss_plugin_input_focus(dialog.back);
         let project = dialog.project.clone();
         let plugin_id = dialog.plugin_id.clone();
         match dialog.mode {
@@ -570,7 +600,9 @@ impl App {
                     self.settings.scroll_base = None;
                 }
             }
-            PluginInputMode::Run { command, target } => {
+            PluginInputMode::Run {
+                command, target, ..
+            } => {
                 if dialog.remember {
                     let save_project = project.clone();
                     let save_plugin = plugin_id.clone();
@@ -594,6 +626,23 @@ impl App {
             }
             PluginInputMode::Dialog(_) => {}
             PluginInputMode::Choose(choice) => self.install_chosen_plugins(*choice, &dialog.fields),
+            PluginInputMode::Ask(token) => {
+                let value = dialog.fields.first().map_or("", |field| field.text.text());
+                self.code_input_submitted(&plugin_id, token, value);
+            }
+            PluginInputMode::Report(target) => {
+                let category = dialog
+                    .fields
+                    .first()
+                    .map(|field| field.choice.clone())
+                    .unwrap_or_else(|| "other".to_owned());
+                let description = dialog
+                    .fields
+                    .get(1)
+                    .map(|field| field.text.text().trim().to_owned())
+                    .unwrap_or_default();
+                self.submit_plugin_report(*target, category, description);
+            }
         }
         self.update_cursor_icon();
         self.request_redraw();
@@ -626,7 +675,9 @@ impl App {
             return false;
         }
         match &dialog.mode {
-            PluginInputMode::Run { command, target } => {
+            PluginInputMode::Run {
+                command, target, ..
+            } => {
                 let context = self.plugin_command_context_at(target.as_target());
                 let active = self.contributions();
                 context.root() == dialog.project.as_deref()
@@ -642,7 +693,10 @@ impl App {
                             .eq(dialog.fields.iter().map(|field| &field.spec))
                     })
             }
-            PluginInputMode::Dialog(_) | PluginInputMode::Choose(_) => true,
+            PluginInputMode::Dialog(_)
+            | PluginInputMode::Choose(_)
+            | PluginInputMode::Ask(_)
+            | PluginInputMode::Report(_) => true,
         }
     }
 
@@ -821,18 +875,48 @@ impl App {
         if self.plugin_input_key(&event.logical_key) {
             return;
         }
+        if self.plugin_input_focus_in_text() {
+            self.on_key_field(event, base, cmd);
+        }
+    }
+
+    pub(super) fn plugin_input_focus_in_text(&self) -> bool {
         let focus = self.overlays.plugin_input.as_ref().map(|d| d.focus);
-        let in_text = match focus {
-            Some(PluginInputPart::Field(index)) => self
+        matches!(focus, Some(PluginInputPart::Field(index))
+            if self
                 .overlays
                 .plugin_input
                 .as_ref()
                 .and_then(|d| d.fields.get(index))
-                .is_some_and(PluginInputField::is_text_input),
-            _ => false,
-        };
-        if in_text {
-            self.on_key_field(event, base, cmd);
+                .is_some_and(PluginInputField::is_text_input))
+    }
+
+    pub(super) fn activate_plugin_input_field(&mut self, index: usize, click: Option<(f32, f32)>) {
+        let target = self
+            .overlays
+            .plugin_input
+            .as_ref()
+            .and_then(|d| d.fields.get(index))
+            .map(|f| {
+                (
+                    matches!(f.kind, PluginFieldKind::Button { .. }),
+                    f.spec.kind,
+                )
+            });
+        match target {
+            Some((true, _)) => self.trigger_plugin_dialog_row_button(index),
+            Some((false, InputType::Boolean)) => self.toggle_plugin_input_bool(index),
+            Some((false, InputType::Flags)) => {
+                self.toggle_plugin_flag(index, click.map(|(_, y)| y));
+            }
+            Some((false, InputType::Choice)) => self.open_plugin_input_choice_menu(index),
+            Some((false, _)) => {
+                if let Some((x, y)) = click {
+                    self.click_field(x, y);
+                    self.request_redraw();
+                }
+            }
+            None => {}
         }
     }
 
@@ -846,6 +930,9 @@ impl App {
         let Some(part) = layout.part_at(x, y) else {
             return;
         };
+        if let Some(dialog) = self.overlays.plugin_input.as_mut() {
+            dialog.keyboard = false;
+        }
         match part {
             PluginInputPart::Close | PluginInputPart::Cancel => self.close_plugin_input(),
             PluginInputPart::Confirm => self.submit_plugin_input(),
@@ -853,6 +940,7 @@ impl App {
                 if let Some(dialog) = self.overlays.plugin_input.as_mut() {
                     dialog.set_focus(PluginInputPart::FooterButton(index));
                 }
+                self.sync_ime_focus_change();
                 self.trigger_plugin_dialog_footer(index);
             }
             PluginInputPart::Remember => {
@@ -860,12 +948,14 @@ impl App {
                     dialog.set_focus(PluginInputPart::Remember);
                     dialog.toggle_remember();
                 }
+                self.sync_ime_focus_change();
                 self.request_redraw();
             }
             PluginInputPart::Browse(index) => {
                 if let Some(dialog) = self.overlays.plugin_input.as_mut() {
                     dialog.set_focus(PluginInputPart::Browse(index));
                 }
+                self.sync_ime_focus_change();
                 self.browse_plugin_input(index);
             }
             PluginInputPart::Link(index) => self.open_missing_link(index),
@@ -874,32 +964,11 @@ impl App {
                     .and_then(|d| d.fields.get(index))
                     .is_some_and(|f| f.disabled) => {}
             PluginInputPart::Field(index) => {
-                let target = self
-                    .overlays
-                    .plugin_input
-                    .as_ref()
-                    .and_then(|d| d.fields.get(index))
-                    .map(|f| {
-                        (
-                            matches!(f.kind, PluginFieldKind::Button { .. }),
-                            f.spec.kind,
-                        )
-                    });
                 if let Some(dialog) = self.overlays.plugin_input.as_mut() {
                     dialog.set_focus(PluginInputPart::Field(index));
                 }
                 self.set_focus(Focus::PluginInput);
-                match target {
-                    Some((true, _)) => self.trigger_plugin_dialog_row_button(index),
-                    Some((false, InputType::Boolean)) => self.toggle_plugin_input_bool(index),
-                    Some((false, InputType::Flags)) => self.toggle_plugin_flag(index, Some(y)),
-                    Some((false, InputType::Choice)) => self.open_plugin_input_choice_menu(index),
-                    Some((false, _)) => {
-                        self.click_field(x, y);
-                        self.request_redraw();
-                    }
-                    None => {}
-                }
+                self.activate_plugin_input_field(index, Some((x, y)));
             }
         }
     }

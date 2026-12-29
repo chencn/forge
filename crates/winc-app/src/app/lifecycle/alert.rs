@@ -96,6 +96,10 @@ pub(crate) struct InAppAlert {
     pub hover: Option<AlertPart>,
     /// 键盘焦点所在的部分：Tab、方向键移动，↩ 和空格触发。
     pub focus: AlertPart,
+    /// 当前是否由键盘导航触发焦点；仅在键盘导航时绘制焦点环，避免鼠标打开时出现突兀外框。
+    pub keyboard: bool,
+    /// 正文区域的纵向滚动偏移（逻辑像素）。
+    pub scroll: f32,
     /// 鼠标在其上按下、松开时才触发的按钮。
     pub(in crate::app) armed: Option<usize>,
     /// 绘制时记下的几何。
@@ -128,6 +132,10 @@ pub(crate) struct AlertParts {
     pub buttons: Vec<Rect>,
     /// 勾选框连同文字；没有勾选框时为 `None`。
     pub checkbox: Option<Rect>,
+    /// 可滚动正文视口。
+    pub body: Rect,
+    /// 正文最大纵向滚动偏移（逻辑像素）；内容未溢出时为 0。
+    pub max_scroll: f32,
 }
 
 impl InAppAlert {
@@ -343,6 +351,8 @@ impl App {
                 true => AlertPart::Checkbox,
                 false => AlertPart::Button(0),
             },
+            keyboard: false,
+            scroll: 0.0,
             armed: None,
             parts: AlertParts::default(),
             done: Box::new(done),
@@ -390,7 +400,23 @@ impl App {
         if let Some(event) = event {
             self.handle_event(event);
         }
+        self.resume_page_close();
         self.update_ime_area();
+    }
+
+    /// 鼠标滚轮滚动窗口内提示框的正文区域。
+    pub(in crate::app) fn alert_wheel(&mut self, dy: f32) {
+        let Some(alert) = &mut self.overlays.alert else {
+            return;
+        };
+        if alert.parts.max_scroll <= 0.0 {
+            return;
+        }
+        let next = (alert.scroll - dy).clamp(0.0, alert.parts.max_scroll);
+        if (next - alert.scroll).abs() > f32::EPSILON {
+            alert.scroll = next;
+            self.request_redraw();
+        }
     }
 
     /// 鼠标移到 `(x, y)`：窗口内的提示框打开时返回 `true`，并只更新提示框的悬停状态。
@@ -416,6 +442,7 @@ impl App {
             return false;
         };
         alert.armed = None;
+        alert.keyboard = false;
         match alert.part_at(x, y) {
             Some(AlertPart::Button(i)) if alert.button_enabled(i) => {
                 alert.armed = Some(i);
@@ -466,11 +493,33 @@ impl App {
             _ => None,
         };
         if let Some(step) = step {
+            alert.keyboard = true;
             alert.move_focus(step);
             self.request_redraw();
+        } else if alert.parts.max_scroll > 0.0
+            && let Some(next) = match key {
+                Key::Named(NamedKey::ArrowUp) => Some(alert.scroll - 36.0),
+                Key::Named(NamedKey::ArrowDown) => Some(alert.scroll + 36.0),
+                Key::Named(NamedKey::PageUp) => {
+                    Some(alert.scroll - (alert.parts.body.h - 20.0).max(36.0))
+                }
+                Key::Named(NamedKey::PageDown) => {
+                    Some(alert.scroll + (alert.parts.body.h - 20.0).max(36.0))
+                }
+                Key::Named(NamedKey::Home) => Some(0.0),
+                Key::Named(NamedKey::End) => Some(alert.parts.max_scroll),
+                _ => None,
+            }
+        {
+            let next = next.clamp(0.0, alert.parts.max_scroll);
+            if (next - alert.scroll).abs() > f32::EPSILON {
+                alert.scroll = next;
+                self.request_redraw();
+            }
         } else if let Some(i) = alert.button_for(key, command, mnemonic) {
             self.press_alert(i);
         } else if *key == Key::Named(NamedKey::Space) && alert.focus == AlertPart::Checkbox {
+            alert.keyboard = true;
             alert.checked = !alert.checked;
             self.request_redraw();
         }

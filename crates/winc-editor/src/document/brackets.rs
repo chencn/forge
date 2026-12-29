@@ -42,6 +42,12 @@ impl Document {
         self.brackets.as_deref()
     }
 
+    /// 返回主光标紧邻的括号及其配对括号的位置（较小者在前），最多扫描 `limit` 个字符。
+    pub fn matching_bracket(&mut self, limit: usize) -> Option<(usize, usize)> {
+        let quoted = self.highlighter.quoted_brackets(&self.text);
+        winc_core::movement::matching_code_bracket(&self.text, self.selection.head, limit, quoted)
+    }
+
     /// 返回括号对缓存的更新提示：第一处可能改动的行，以及未改动后缀在新文档中的起始行。
     ///
     /// 无法确定改动范围时，后缀为 `None`，从第一处可能改动的行起重新分析。

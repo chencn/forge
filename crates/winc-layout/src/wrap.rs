@@ -10,8 +10,23 @@ use winc_core::wrap::{no_line_end, no_line_start};
 ///
 /// `measure` 返回一段文字的宽度（逻辑像素）。
 pub fn wrap_text(text: &str, width: f32, mut measure: impl FnMut(&str) -> f32) -> Vec<&str> {
+    wrap_ranges(
+        text,
+        width,
+        |range| measure(&text[range]),
+        |range| &text[range],
+    )
+}
+
+/// 按原文字节范围量取文字，并将各行范围转换为所需的结果。
+pub fn wrap_ranges<T>(
+    text: &str,
+    width: f32,
+    mut measure: impl FnMut(std::ops::Range<usize>) -> f32,
+    line: impl Fn(std::ops::Range<usize>) -> T,
+) -> Vec<T> {
     // 先切成不能拆开的小段：连着的英文字母、数字和符号是一个词，空格单独一段，中文按字。
-    // 一行放不下时在段与段之间换行；一个词比一行还长时才按字拆开。
+    // 一行放不下时在段与段之间换行，一个词比一行还长时才按字拆开。
     // 界面字体不做字距调整：一段文字的宽度就是各段宽度之和，每段只量一次，累加出当前行的宽度。
     let mut lines = Vec::new();
     // 当前行是 `text[start..end]`，宽 `w`。
@@ -26,19 +41,19 @@ pub fn wrap_text(text: &str, width: f32, mut measure: impl FnMut(&str) -> f32) -
             }
         }
         let piece = &text[from..to];
-        let piece_w = measure(piece);
+        let piece_w = measure(from..to);
         if w + piece_w <= width || start == end {
             end = to;
             w += piece_w;
         } else if let Some((at, moved_w)) = earlier_break(text, start, from)
-            .map(|at| (at, measure(&text[at..from]) + piece_w))
+            .map(|at| (at, measure(at..from) + piece_w))
             .filter(|&(_, moved_w)| moved_w <= width)
         {
             // 断开处前移后，移到下一行的字连同本段须放得下，否则仍在本段之前断开。
-            lines.push(text[start..at].trim_end());
+            lines.push(line(start..start + text[start..at].trim_end().len()));
             (start, end, w) = (at, to, moved_w);
         } else {
-            lines.push(text[start..end].trim_end());
+            lines.push(line(start..start + text[start..end].trim_end().len()));
             let rest = piece.trim_start();
             (start, end) = (to - rest.len(), to);
             w = if rest.is_empty() { 0.0 } else { piece_w };
@@ -47,7 +62,7 @@ pub fn wrap_text(text: &str, width: f32, mut measure: impl FnMut(&str) -> f32) -
         while w > width && text[start..end].chars().nth(1).is_some() {
             let (mut head, mut head_w) = (start, 0.0);
             for (i, c) in text[start..end].char_indices() {
-                let c_w = measure(c.encode_utf8(&mut [0; 4]));
+                let c_w = measure(start + i..start + i + c.len_utf8());
                 if head_w + c_w > width {
                     break;
                 }
@@ -57,12 +72,12 @@ pub fn wrap_text(text: &str, width: f32, mut measure: impl FnMut(&str) -> f32) -
             if head == start {
                 break;
             }
-            lines.push(&text[start..head]);
+            lines.push(line(start..head));
             start = head;
             w -= head_w;
         }
     }
-    lines.push(&text[start..end]);
+    lines.push(line(start..end));
     lines
 }
 

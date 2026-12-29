@@ -92,7 +92,7 @@ impl App {
         };
         let name = winc_editor::display_name(&step.path).into_owned();
         self.git.commit.preview = Some(id);
-        self.select_commit_file_in(step.path.clone(), step.group);
+        self.select_commit_file_in(step.path.clone(), step.group, true);
         // 选中文件会清掉上一次的记录，要在这之后写入。
         self.git.stepped = Some(Stepped {
             doc: id,

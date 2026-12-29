@@ -44,7 +44,7 @@ fn search(start: &Path, stop: Option<&Path>, names: &[String]) -> Vec<(String, O
         }
     }
     let paths: Vec<PathBuf> = (levels.iter())
-        .flat_map(|level| names.iter().map(|name| level.join(name)))
+        .flat_map(|level| names.iter().map(|name| winc_backend::join(level, name)))
         .collect();
     let found = winc_backend::fs::metadata_many(&paths);
     (names.iter().enumerate())

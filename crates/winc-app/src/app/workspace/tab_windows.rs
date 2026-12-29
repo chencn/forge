@@ -3,7 +3,7 @@
 use super::*;
 use winc_editor::Document;
 
-use crate::winc::{Handoff, MovingTab, Request, WindowKey};
+use crate::winc::{Handoff, MovedTab, MovingTab, Request, WindowKey};
 
 /// 文档 `doc` 能否移到其他窗口：有路径的文件和未命名的文档。终端、差异、日志、正在进行 LSP
 /// 临时重命名的文档以及不对应文件的只读标签由所在窗口管理，不能移。
@@ -35,6 +35,30 @@ impl App {
             self.link
                 .shared
                 .request(Request::MoveToNewWindow(key, Handoff::new(documents)));
+        }
+    }
+
+    /// 把 `ids` 中能复制的文档（见 [`movable`]）复制一份并在新窗口中打开，原窗口中的标签页
+    /// 保持不变。副本包含执行复制时的当前内容（含未保存修改）。
+    pub(in crate::app) fn copy_tabs_to_new_window(&mut self, ids: &[DocumentId]) {
+        if self.link.key.is_none() {
+            return;
+        }
+        let documents: Vec<MovedTab> = ids
+            .iter()
+            .filter_map(|&id| {
+                let doc = self.editor.document(id).filter(|d| movable(d))?;
+                let copy = doc.clone_for_window(id)?;
+                Some(MovedTab {
+                    document: copy,
+                    wait: Default::default(),
+                })
+            })
+            .collect();
+        if !documents.is_empty() {
+            self.link
+                .shared
+                .request(Request::CopyToNewWindow(Handoff::new(documents)));
         }
     }
 
@@ -86,7 +110,7 @@ impl App {
         to: WindowKey,
         target: &Editor,
         tabs: Vec<MovingTab>,
-    ) -> Vec<Document> {
+    ) -> Vec<MovedTab> {
         self.poll_saves();
         // 解析期间文档可能另存为其他文件，按当前路径重新检查整批标签。
         if tabs.iter().any(|tab| {
@@ -128,7 +152,7 @@ impl App {
             );
         }
         let mut documents = self.take_movable_tabs(ids);
-        for doc in &mut documents {
+        for MovedTab { document: doc, .. } in &mut documents {
             if let Some(path) = paths.remove(&doc.id)
                 && doc.path.as_ref() != Some(&path)
             {
@@ -139,7 +163,7 @@ impl App {
         documents
     }
 
-    fn take_movable_tabs(&mut self, ids: Vec<DocumentId>) -> Vec<Document> {
+    fn take_movable_tabs(&mut self, ids: Vec<DocumentId>) -> Vec<MovedTab> {
         let (saving, ids): (Vec<DocumentId>, Vec<DocumentId>) =
             ids.into_iter().partition(|&id| self.saving(id));
         self.announce_still_saving(&saving);
@@ -147,7 +171,15 @@ impl App {
             return Vec::new();
         }
         self.leave_other_panes(&ids);
-        self.take_tabs(&ids, false)
+        let mut waits = self.take_waits(&ids);
+        let documents = self.take_tabs(&ids, false);
+        self.refresh_closed(&documents);
+        (documents.into_iter())
+            .map(|document| MovedTab {
+                wait: waits.remove(&document.id).unwrap_or_default(),
+                document,
+            })
+            .collect()
     }
 
     /// 提示 `saving` 中的文档仍在保存、没有移动，列表为空时不提示。
@@ -179,17 +211,24 @@ impl App {
     /// 窗格的最后，最后一个成为当前标签，恢复编辑区可见后焦点回到编辑区。
     ///
     /// 尚未读取的文档在原窗口的读取结果按原来的标识交回、不再使用，当前标签在本窗口重新读取。
-    pub(crate) fn adopt_documents(&mut self, documents: Vec<Document>) {
+    /// 本窗口只有启动时新建的空白文件时，移入的文档替换它。
+    pub(crate) fn adopt_documents(&mut self, documents: Vec<MovedTab>) {
         if documents.is_empty() {
             return;
         }
-        for document in documents {
-            self.editor.adopt_document(document);
+        let startup = self.startup_file_index().and(self.startup_file);
+        for MovedTab { document, wait } in documents {
+            let index = self.editor.adopt_document(document);
+            self.resume_wait(self.editor.documents[index].id, wait);
+        }
+        if let Some(startup) = startup {
+            self.discard_tab(startup);
         }
         self.make_room_for_editor();
         self.set_focus(Focus::Editor);
         self.load_active_in_background();
         self.lsp_documents_changed();
+        self.watch_document_dirs();
         self.relayout();
         self.ensure_caret_visible();
         self.request_redraw();

@@ -4,6 +4,9 @@
 //! 只把当前项更新为新位置；换了文件，或一次跳出超过 [`FAR`] 行（转到定义、转到行、点击很远的位置、
 //! 查找跳到下一处）时，才在当前项之后添加新项，并丢弃其后可前进的项。
 //! 编辑引起的光标移动（粘贴一大段、格式化）不算跳转。
+//!
+//! Markdown 预览中的跳转（链接、标题列表）只滚动，不移动光标，跳转前后的两项各记下预览的阅读
+//! 位置。普通的滚动不添加新项。
 
 use std::path::{Path, PathBuf};
 
@@ -11,12 +14,13 @@ use winc_core::text::Lines;
 use winc_editor::DocumentId;
 
 use super::*;
+use crate::app::preview::markdown::shown_area;
 
 /// 最多记录的位置个数（个，取自调参）；超出时丢弃最早的一个。
 const LIMIT: usize = 50;
 
-/// 同一个文件内，光标一次移动超过多少行才算跳转（行，取自调参）。
-const FAR: usize = 10;
+/// 同一个文件内，光标一次移动、预览一次滚动超过多少行才算跳转（行，取自调参）。
+pub(in crate::app) const FAR: usize = 10;
 
 /// 去过的一个位置，按行列而不是字符偏移记录：前面的行被修改后，回来时仍大致在原处。
 #[derive(Debug, Clone, PartialEq)]
@@ -29,6 +33,8 @@ struct Spot {
     line: usize,
     /// 列号（从 0 起）。
     col: usize,
+    /// 预览的阅读位置，即预览顶部对应的原文行号（小数）。只按光标回到该位置时为 `None`。
+    view: Option<f32>,
 }
 
 /// 后退、前进使用的位置历史。
@@ -46,6 +52,11 @@ pub struct Navigation {
     ///
     /// 每处理完一批事件（包括鼠标移动）都观察一次，三者都没变时不再换算行列、复制路径。
     last: Option<(DocumentId, usize, u64)>,
+    /// 上一次观察时预览的状态（文档、版本号、滚动位置、内容高度）和阅读位置，见
+    /// [`App::track_reading`]。
+    ///
+    /// 状态没变时不再换算阅读位置。
+    reading: Option<((DocumentId, u64, f32, f32), f32)>,
     /// 下一次观察到光标移动时，无论远近都算作跳转。
     forced: bool,
 }
@@ -101,19 +112,44 @@ impl Navigation {
         };
         let moved = (current.line, current.col) != (here.line, here.col);
         let forced = std::mem::take(&mut self.forced) && moved;
-        let jumped =
-            current.id != here.id || forced || (!edited && current.line.abs_diff(here.line) > FAR);
-        if !jumped {
-            self.spots[self.current] = here;
+        let left = current.id != here.id || forced;
+        // 在预览中跳转后光标留在原处：点在阅读位置附近同样不算跳转。
+        let near = |line: usize| line.abs_diff(here.line) <= FAR;
+        let far = !near(current.line) && !current.view.is_some_and(|line| near(line as usize));
+        if !left && (edited || !far) {
+            // 光标移动后以光标为准。
+            let view = current.view.filter(|_| !moved);
+            self.spots[self.current] = Spot { view, ..here };
             return;
         }
+        if left {
+            self.leave();
+        }
+        self.push(here);
+    }
 
+    /// 在当前项之后添加 `spot` 并移到该项，丢弃其后可前进的项。
+    fn push(&mut self, spot: Spot) {
         self.spots.truncate(self.current + 1);
-        self.spots.push(here);
+        self.spots.push(spot);
         if self.spots.len() > LIMIT {
             self.spots.remove(0);
         }
         self.current = self.spots.len() - 1;
+    }
+
+    /// 离开当前项之前，把上一次观察到的阅读位置记入该项。
+    fn leave(&mut self) {
+        if let Some(((id, ..), line)) = self.reading {
+            self.set_view(id, line);
+        }
+    }
+
+    /// 当前项属于文档 `id` 时，把它的阅读位置设为 `line`（见 [`Spot::view`]）。
+    pub(in crate::app) fn set_view(&mut self, id: DocumentId, line: f32) {
+        if let Some(spot) = self.spots.get_mut(self.current).filter(|s| s.id == id) {
+            spot.view = Some(line);
+        }
     }
 }
 
@@ -136,6 +172,7 @@ impl App {
         if nav.last == Some(key) && current.is_some_and(|s| s.id == doc.id && s.path == doc.path) {
             // 光标没有移动：已标记的跳转没有发生。
             self.jumps.navigation.forced = false;
+            self.track_reading();
             return;
         }
         self.jumps.navigation.last = Some(key);
@@ -145,9 +182,51 @@ impl App {
             path: doc.path.clone(),
             line,
             col,
+            view: None,
         };
         let revision = doc.revision;
         self.jumps.navigation.observe(here, revision);
+        self.track_reading();
+    }
+
+    /// 观察预览的阅读位置，离开当前项时记入该项（见 [`Navigation::leave`]）。
+    ///
+    /// 只看预览时总是观察。分栏时后退以源代码的光标为准，只有当前项来自预览中的跳转时才观察。
+    fn track_reading(&mut self) {
+        let nav = &self.jumps.navigation;
+        let from_preview = (nav.spots.get(nav.current)).is_some_and(|s| s.view.is_some());
+        let alone = shown_area(self).is_some_and(|a| a == self.layout.editor);
+        let Some(doc) = self.editor.active().filter(|_| alone || from_preview) else {
+            self.jumps.navigation.reading = None;
+            return;
+        };
+        let md = &self.preview.markdown;
+        let key = (doc.id, doc.revision, md.scroll(), md.height);
+        if nav.reading.is_none_or(|(seen, _)| seen != key) {
+            self.jumps.navigation.reading = self.markdown_top_line().map(|line| (key, line));
+        }
+    }
+
+    /// 预览从原文第 `from` 行（小数）跳转之后调用：当前项记下跳转前的阅读位置，其后添加跳到的
+    /// 位置。
+    pub(in crate::app) fn record_preview_jump(&mut self, from: f32) {
+        let view = self.markdown_top_line();
+        let nav = &mut self.jumps.navigation;
+        let Some(current) = nav.spots.get_mut(nav.current) else {
+            return;
+        };
+        current.view = Some(from);
+        let here = Spot {
+            view,
+            ..current.clone()
+        };
+        nav.push(here);
+        nav.reading = None;
+    }
+
+    /// 是否有可后退（`forward` 为 `false`）或可前进的历史记录。
+    pub(crate) fn can_navigate_history(&self, forward: bool) -> bool {
+        self.can_log_navigate(forward) || self.jumps.navigation.can_go(forward)
     }
 
     /// 后退或前进：日志标签中先在选过的提交之间移动，否则按位置历史移动。
@@ -162,6 +241,7 @@ impl App {
     /// 目标标签已关闭时按路径重新打开；文件已不存在时跳过该项，继续向同一方向查找。
     pub(in crate::app) fn navigate(&mut self, forward: bool) {
         self.track_navigation();
+        self.jumps.navigation.leave();
 
         while self.jumps.navigation.can_go(forward) {
             let target = if forward {
@@ -180,6 +260,7 @@ impl App {
             }
 
             self.jumps.navigation.current = target;
+            self.jumps.navigation.reading = None;
             if let Some(doc) = self.editor.active() {
                 self.jumps.navigation.spots[target].id = doc.id;
                 self.jumps.navigation.seen = Some((doc.id, doc.revision));
@@ -252,7 +333,8 @@ impl App {
 
     /// 是否已回到 `spot`：切换到对应标签（已关闭则按路径重新打开），并把光标放回该位置。
     ///
-    /// 目标行不在可见范围内时，滚动到该行位于可见区域顶部起约 1/3 处。无法回到时返回 `false`。
+    /// 目标行不在可见范围内时，滚动到该行位于可见区域顶部起约 1/3 处。记有阅读位置时滚动到该
+    /// 位置。无法回到时返回 `false`。
     fn show_spot(&mut self, spot: &Spot) -> bool {
         let index = self.editor.index_of(spot.id).or_else(|| {
             let path = spot.path.as_ref()?;
@@ -273,15 +355,20 @@ impl App {
         self.set_focus(Focus::Editor);
 
         // 标签还没读（刚重新打开、恢复现场后没去过）时，读好再放回光标（`loading.rs`）。
-        let (line, col) = (spot.line, spot.col);
+        let (line, col, view) = (spot.line, spot.col, spot.view);
         self.when_loaded(move |app| {
-            let Some(doc) = app.editor.active().filter(|d| d.edits_text()) else {
-                return;
-            };
-            let pos = doc.text().line_col_to_pos(line, col);
-            let line = doc.text().line_of(pos);
-            app.scroll_to_line(line, 1.0 / 3.0, true);
-            app.select(pos, pos);
+            if let Some(doc) = app.editor.active().filter(|d| d.edits_text()) {
+                let pos = doc.text().line_col_to_pos(line, col);
+                let line = doc.text().line_of(pos);
+                app.scroll_to_line(line, 1.0 / 3.0, true);
+                app.select(pos, pos);
+                if view.is_none() {
+                    app.reveal_in_preview(pos);
+                }
+            }
+            if let Some(view) = view {
+                app.restore_reading(view);
+            }
         });
         true
     }

@@ -23,14 +23,15 @@ impl Snippet {
         (!invalid).then_some(Self(parts))
     }
 
-    /// 使用调用方提供的变量、当前行缩进及单级缩进展开片段。
+    /// 使用调用方提供的变量、当前行缩进、单级缩进及换行符展开片段。
     pub fn expand(
         &self,
         indent: &str,
         unit: &str,
+        line_ending: &str,
         resolve: impl FnMut(&str) -> Variable,
     ) -> Expansion {
-        expand::expand(&self.0, indent, unit, resolve)
+        expand::expand(&self.0, (indent, unit, line_ending), resolve)
     }
 }
 

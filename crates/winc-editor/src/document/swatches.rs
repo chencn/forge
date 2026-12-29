@@ -2,8 +2,8 @@
 //! `rgb()`、`rgba()`、`hsl()`、`hsla()`。
 //!
 //! 色块与内联提示一样占用虚拟宽度（见 `lsp::inlays`）。只扫描绘制的行，结果记在 [`SwatchScan`]
-//! 中；编辑后只重新扫描改动行及其下方的可见行。字面量前后不能紧接字母、数字或下划线。十六进制
-//! 颜色须位于字符串中或着色为数字，颜色函数不在注释中即可。
+//! 中；编辑后只重新扫描改动行及其下方的可见行。十六进制颜色须位于字符串中或着色为数字，前后须
+//! 为空白、引号、括号或常见分隔符；颜色函数前后不能紧接字母、数字或下划线且不在注释中。
 
 use std::ops::Range;
 
@@ -229,15 +229,15 @@ impl Document {
         fresh.sort_unstable_by_key(|swatch| swatch.at);
         (scan.revision, scan.language) = (self.revision, Some(language));
 
-        let old = self.inlays.swatches();
-        let changed = changed_lines(rope, old, &fresh);
-        if let Some(lines) = changed.clone() {
+        let lines = changed_lines(rope, self.inlays.swatches(), &fresh);
+        let changed = !lines.is_empty();
+        if changed {
             self.inlays.swap_swatches(rope, &mut fresh);
             self.inlays_changed(lines);
         }
         fresh.clear();
         self.swatch_scan.fresh = fresh;
-        changed.is_some()
+        changed
     }
 
     /// 按位置依次返回第 `line` 行的色块：（行内列，红、绿、蓝分量与不透明度）。
@@ -261,17 +261,13 @@ impl Document {
     /// 移除全部色块并忘记已扫描的行，返回是否移除了色块。
     fn clear_swatches(&mut self) -> bool {
         self.swatch_scan = SwatchScan::default();
-        let (Some(first), Some(last)) = (
-            self.inlays.swatches().first(),
-            self.inlays.swatches().last(),
-        ) else {
+        if self.inlays.swatches().is_empty() {
             return false;
-        };
+        }
         let Some(rope) = self.text.rope() else {
             return false;
         };
-        let line = |at: usize| rope.char_to_line(at.min(rope.len_chars()));
-        let lines = line(first.at)..line(last.at) + 1;
+        let lines = changed_lines(rope, self.inlays.swatches(), &[]);
         self.inlays.swap_swatches(rope, &mut Vec::new());
         self.inlays_changed(lines);
         true
@@ -376,9 +372,49 @@ fn word(b: u8) -> bool {
     b.is_ascii_alphanumeric() || b == b'_'
 }
 
+/// 十六进制颜色之前允许紧接的字符。
+fn hex_prefix(b: u8) -> bool {
+    b.is_ascii_whitespace()
+        || matches!(
+            b,
+            b'"' | b'\'' | b'`' | b'(' | b'[' | b'{' | b',' | b':' | b'=' | b';'
+        )
+}
+
+/// 十六进制颜色（或 CSS `!important`）之后的剩余字节是否以合法结束边界开头。
+fn hex_end(rest: &[u8]) -> bool {
+    match rest.first() {
+        None => true,
+        Some(&b)
+            if b.is_ascii_whitespace()
+                || matches!(
+                    b,
+                    b'"' | b'\'' | b'`' | b')' | b']' | b'}' | b',' | b';' | b':'
+                ) =>
+        {
+            true
+        }
+        // 字符串内的转义引号与空白转义（如 `\"#00ff00\"`、`"#ff0000\n"`）。
+        Some(b'\\') => matches!(rest.get(1), Some(b'"' | b'\'' | b'n' | b'r' | b't')),
+        // CSS 紧跟块注释（如 `color: #fff/*comment*/;`）。
+        Some(b'/') => rest.get(1) == Some(&b'*'),
+        Some(_) => false,
+    }
+}
+
+/// 十六进制颜色之后的剩余字节是否以合法边界开头（包含 CSS 的 `!important`）。
+fn hex_suffix(rest: &[u8]) -> bool {
+    if hex_end(rest) {
+        return true;
+    }
+    rest.get(..10)
+        .is_some_and(|head| head.eq_ignore_ascii_case(b"!important"))
+        && hex_end(&rest[10..])
+}
+
 /// 解析从第 `i` 个字节（`#`）开始的十六进制颜色，返回（字面量的字节数，颜色）。
 fn hex_color(bytes: &[u8], i: usize) -> Option<(usize, [u8; 4])> {
-    if i > 0 && (word(bytes[i - 1]) || bytes[i - 1] == b'&') {
+    if i > 0 && !hex_prefix(bytes[i - 1]) {
         return None;
     }
     let rest = &bytes[i + 1..];
@@ -387,7 +423,7 @@ fn hex_color(bytes: &[u8], i: usize) -> Option<(usize, [u8; 4])> {
         .take(9)
         .take_while(|b| b.is_ascii_hexdigit())
         .count();
-    if rest.get(digits).is_some_and(|&b| word(b)) {
+    if !hex_suffix(&rest[digits..]) {
         return None;
     }
     let d = |k: usize| match rest[k] {
@@ -566,17 +602,16 @@ fn insert(ranges: &mut Vec<Range<usize>>, range: Range<usize>) {
     ranges.splice(from..to, [merged]);
 }
 
-/// 比较新旧两份色块列表（都按位置排列），返回两者不同的部分所在的行的范围。相同时为 `None`。
-fn changed_lines(rope: &Rope, old: &[Swatch], new: &[Swatch]) -> Option<Range<usize>> {
+/// 比较按位置排列的新旧两份色块列表，返回两者不同的部分所在的行号。
+fn changed_lines(rope: &Rope, old: &[Swatch], new: &[Swatch]) -> Vec<usize> {
     let head = old.iter().zip(new).take_while(|(a, b)| a == b).count();
     let (old, new) = (&old[head..], &new[head..]);
     let tail = (old.iter().rev().zip(new.iter().rev()))
         .take_while(|(a, b)| a == b)
         .count();
     let (old, new) = (&old[..old.len() - tail], &new[..new.len() - tail]);
-    let ats = old.iter().chain(new).map(|swatch| swatch.at);
-    let first = ats.clone().min()?;
-    let last = ats.max()?;
-    let line = |at: usize| rope.char_to_line(at.min(rope.len_chars()));
-    Some(line(first)..line(last) + 1)
+    old.iter()
+        .chain(new)
+        .map(|swatch| rope.char_to_line(swatch.at.min(rope.len_chars())))
+        .collect()
 }

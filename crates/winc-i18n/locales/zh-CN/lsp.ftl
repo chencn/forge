@@ -4,6 +4,7 @@ lsp-idle = 语言服务器 · 未启动
 lsp-idle-name = { $server } · 未启动
 lsp-status-searching = 语言服务器 · 正在查找…
 lsp-status-missing = 语言服务器 · 未找到
+lsp-status-not-installed = 语言服务器 · 未安装
 lsp-unavailable-short = 语言服务器 · 不可用
 lsp-ready-more = { $server } +{ $count }
 lsp-starting = { $server } · 正在启动…
@@ -56,10 +57,6 @@ lsp-host-unavailable = 无法查询语言服务器所在的主机
 lsp-install-window-unavailable = 请在所选主机上打开编辑窗口，再重试安装。
 lsp-start-failed = 无法启动「{ $server }」
 lsp-fell-back = 「{ $from }」无法启动：{ $reason }。可改用「{ $to }」
-lsp-typescript-no-tsserver = TypeScript 7 不再提供「typescript-language-server」所需的 tsserver.js。请在项目中或全局安装 typescript 7 以使用它自带的语言服务器（「tsc --lsp --stdio」），或安装 5.x 或 6.x 版本的 typescript
-lsp-vue-typescript-missing = Vue 的脚本功能需要「typescript-language-server」，请先安装
-lsp-vue-typescript-7 = Vue 的脚本功能需要「typescript-language-server」与 5.x 或 6.x 版本的 typescript，TypeScript 7 的语言服务器无法加载 Vue 插件
-lsp-vue-plugin-missing = 未找到「@vue/typescript-plugin」，请重新安装「@vue/language-server」
 
 ## 设置页中的命令状态。
 
@@ -100,10 +97,10 @@ lsp-retry = 重新启动
 ## 安装语言服务器
 
 lsp-install = 安装
+lsp-install-plugin = 安装官方插件
 lsp-install-server = 安装 { $server }
 lsp-install-enable-terminal = 启用终端并安装 { $server }
 lsp-install-requires = 请先安装 { $tool }，再运行「{ $command }」
-lsp-install-typescript-guide = TypeScript 7 请选择「tsc --lsp --stdio」。如要使用旧版服务器，请在项目中使用 TypeScript 5 或 6，再运行「{ $command }」。
 lsp-install-path = 安装命令已执行完毕，但 Winc 未找到「{ $server }」。请检查其所在目录是否已加入 PATH。
 lsp-install-with-terminal = 启用终端并安装
 

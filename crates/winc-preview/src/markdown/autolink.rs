@@ -22,7 +22,9 @@ pub(super) fn autolink(inline: &mut Inline) {
             continue;
         }
         let mut at = start;
-        while let Some((from, to)) = find(&inline.text, at, run.end) {
+        // 同一样式段内共用各前缀的下一个位置，找不到时记为段尾。
+        let mut next = [None; 3];
+        while let Some((from, to)) = find(&inline.text, at, run.end, &mut next) {
             let url = &inline.text[from..to];
             let url = if url.starts_with("www.") {
                 format!("http://{url}")
@@ -59,10 +61,13 @@ const TRAILING: &str = "?!.,:*_~'\"";
 /// 每个候选都只花常数时间（均摊）：记下各前缀下一次出现的位置，`at` 越过时才重新查找；同一段
 /// 不含空白的文字（`Token`）里的候选共用同一次扫描的结果。若每个候选都从头扫描，
 /// `www.www.www.…` 这样的文字是平方级。
-fn find(text: &str, from: usize, to: usize) -> Option<(usize, usize)> {
+fn find(
+    text: &str,
+    from: usize,
+    to: usize,
+    next: &mut [Option<usize>; 3],
+) -> Option<(usize, usize)> {
     const PREFIXES: [&str; 3] = ["https://", "http://", "www."];
-    // 各前缀不早于 `at` 的下一次出现；没有时为 `to`。
-    let mut next: [Option<usize>; 3] = [None; 3];
     let mut token: Option<Token> = None;
     let mut at = from;
     while at < to {

@@ -369,3 +369,96 @@ fn cells_are_selected_copied_and_merged_cells_read_in_full() {
 
     std::fs::remove_dir_all(&dir).unwrap();
 }
+
+#[test]
+fn sqlite_database_opens_as_table_and_handles_invalid_file() {
+    let dir = search_folder("sqlite-preview");
+    let valid_path = dir.join("demo.sqlite");
+    // 最小 2 页 SQLite 3 数据库：第 1 页 sqlite_schema（表 items -> 第 2 页），第 2 页 1 行数据。
+    let mut db = vec![0u8; 1024];
+    db[0..16].copy_from_slice(b"SQLite format 3\0");
+    db[16..18].copy_from_slice(&512u16.to_be_bytes());
+    db[18] = 1;
+    db[19] = 1;
+    db[21] = 64;
+    db[22] = 32;
+    db[23] = 32;
+    db[28..32].copy_from_slice(&2u32.to_be_bytes());
+    db[56..60].copy_from_slice(&1u32.to_be_bytes());
+
+    let push_page = |buf: &mut [u8], header_off: usize, rowid: u8, record: &[u8]| {
+        buf[header_off] = 0x0D;
+        buf[header_off + 3..header_off + 5].copy_from_slice(&1u16.to_be_bytes());
+        let mut cell = Vec::with_capacity(record.len() + 2);
+        cell.push(record.len() as u8);
+        cell.push(rowid);
+        cell.extend_from_slice(record);
+        let at = 512 - cell.len();
+        buf[at..512].copy_from_slice(&cell);
+        buf[header_off + 5..header_off + 7].copy_from_slice(&(at as u16).to_be_bytes());
+        buf[header_off + 8..header_off + 10].copy_from_slice(&(at as u16).to_be_bytes());
+    };
+    let sql = b"CREATE TABLE items (id INTEGER PRIMARY KEY, name TEXT)";
+    let mut schema_rec = vec![7, 23, 23, 23, 1, (sql.len() * 2 + 13) as u8];
+    schema_rec[0] = schema_rec.len() as u8;
+    schema_rec.extend_from_slice(b"tableitemsitems");
+    schema_rec.push(2);
+    schema_rec.extend_from_slice(sql);
+    push_page(&mut db[0..512], 100, 1, &schema_rec);
+
+    // items 第 1 行：rowid=9，record=[NULL, "Winc"]
+    let mut row_rec = vec![3, 0, (4 * 2 + 13) as u8];
+    row_rec.extend_from_slice(b"Winc");
+    push_page(&mut db[512..1024], 0, 9, &row_rec);
+
+    std::fs::write(&valid_path, &db).unwrap();
+    let mut app = app_with(&valid_path, false);
+    app.wait_for_tables();
+    paint(&mut app);
+
+    let view = app.editor.active().unwrap().table.as_ref().unwrap();
+    let table = view.table().expect("sqlite table loaded");
+    assert_eq!(table.sheets.len(), 1);
+    assert_eq!(table.sheets[0].name, "items");
+    assert_eq!(
+        table.sheets[0]
+            .headers
+            .iter()
+            .map(|h| (h.name.as_str(), h.type_name.as_str(), h.primary_key))
+            .collect::<Vec<_>>(),
+        [("id", "INTEGER", true), ("name", "TEXT", false)]
+    );
+    assert_eq!(table.sheets[0].row(0).collect::<Vec<_>>(), ["9", "Winc"]);
+
+    // 非 SQLite 的 .db 文件清晰报错而不崩溃。
+    let bad_path = dir.join("broken.db");
+    std::fs::write(&bad_path, b"not a sqlite file").unwrap();
+    app.open_path(&bad_path);
+    app.wait_for_tables();
+    paint(&mut app);
+    let view = app.editor.active().unwrap().table.as_ref().unwrap();
+    assert!(matches!(view.state, TableState::Failed(_)));
+
+    // 多表工作簿底栏左侧显示「全部表」列表图标，点击弹出菜单可切换工作表。
+    let multi_path = dir.join("multi.xlsx");
+    std::fs::write(&multi_path, workbook(5, "备注")).unwrap();
+    app.open_path(&multi_path);
+    app.wait_for_tables();
+    paint(&mut app);
+    let btn = app.preview.table_layout.sheets_btn;
+    assert!(btn.w > 0.0 && btn.h > 0.0, "multi-sheet list button shown");
+    click(&mut app, (btn.x + btn.w / 2.0, btn.y + btn.h / 2.0));
+    let menu = app
+        .overlays
+        .context_menu
+        .as_ref()
+        .expect("sheets menu opened");
+    assert_eq!(menu.entries.len(), 2);
+    app.run_menu_command(crate::app::input::context_menu::MenuCommand::ShowTableSheet(1));
+    assert_eq!(
+        app.editor.active().unwrap().table.as_ref().unwrap().sheet,
+        1
+    );
+
+    std::fs::remove_dir_all(&dir).unwrap();
+}

@@ -65,10 +65,25 @@ impl CommitState {
         }
     }
 
-    /// 用户自己写的提交信息：修改上一次提交时是打开该模式之前写的那一段。
+    /// 位置 `root` 名下记着的提交信息就是已经提交的 `message` 时清掉。
+    pub(in crate::app::git) fn forget_draft(&mut self, root: &Path, message: &str) {
+        if (self.drafts.get(root)).is_some_and(|text| text.trim() == message) {
+            self.drafts.remove(root);
+        }
+    }
+
+    /// 提交信息框中是否仍是自动填入的合并（拣选、还原）信息，用户没有改动过。
+    pub(in crate::app::git) fn prefill_untouched(&self) -> bool {
+        self.prefilled.as_deref() == Some(self.message.text())
+    }
+
+    /// 用户自己写的提交信息：修改上一次提交、并入历史提交时是打开该模式之前写的那一段，自动填入的
+    /// 信息不算。
     pub(in crate::app) fn draft_text(&self) -> String {
-        if self.amend {
+        if self.amend || self.into.is_some() {
             self.draft.clone().unwrap_or_default()
+        } else if self.prefill_untouched() {
+            String::new()
         } else {
             self.message.text().to_owned()
         }
@@ -496,6 +511,7 @@ pub(crate) fn stages_by_hunk(entry: &Entry) -> bool {
     use winc_editor::git::Change::Deleted;
     !entry.conflicted()
         && !entry.is_dir
+        && !entry.is_submodule
         && entry.staged != Some(Deleted)
         && entry.unstaged != Some(Deleted)
 }

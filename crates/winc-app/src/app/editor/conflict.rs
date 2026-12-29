@@ -5,8 +5,8 @@
 //! （算一次修改，`⌘Z` 可撤回）或「保留当前修改」；自动保存跳过冲突的文档，`⌘S` 保存时先确认。
 
 use crate::app::workspace::watch::DiskBack;
-use winc_editor::DiskTaken;
 use winc_editor::diff_view::{DiffSide, DiffView};
+use winc_editor::{DiskTaken, OpenError};
 use winc_i18n::t;
 
 use super::*;
@@ -69,49 +69,92 @@ impl App {
             ConflictAction::Compare => self.compare_with_disk(id),
             ConflictAction::TakeDisk => self.take_disk_version(id),
             ConflictAction::KeepMine => {
-                if let Some(doc) = self.editor.document_mut(id) {
-                    doc.keep_mine();
-                    self.flash(t!("git-disk-conflict-kept-mine"));
-                }
+                self.keep_mine(id);
+                self.flash(t!("git-disk-conflict-kept-mine"));
             }
         }
         self.set_hover(Hover::None);
         self.request_redraw();
     }
 
+    /// 保留文档 `id` 未保存的内容，此前开始、尚未读完的磁盘版本不再换上。
+    fn keep_mine(&mut self, id: DocumentId) {
+        self.disk.rereads.reencodes.cancel(&id);
+        if let Some(doc) = self.editor.document_mut(id) {
+            doc.keep_mine();
+        }
+    }
+
     /// 打开（或刷新）一个并排差异的标签：左边是磁盘上的版本，右边是未保存的内容。
     ///
-    /// 两边内容相同时（例如别的程序写入的正是这些内容）不打开标签，直接解除冲突。
+    /// 读取和比较在后台进行，完成后由 [`App::finish_compare_with_disk`] 打开。
     fn compare_with_disk(&mut self, id: DocumentId) {
         let Some(doc) = self.editor.document(id) else {
             return;
         };
+        let Some(path) = doc.path.clone() else {
+            return;
+        };
+        let Some(mine) = doc.text().rope().cloned() else {
+            self.flash(t!("editor-large-cannot-compare"));
+            return;
+        };
+        let (revision, encoding) = (doc.revision, doc.encoding);
+        let language = doc.highlighter.language();
+        let indent_heuristic = self.editor.diff_indent_heuristic;
+        let ticket = self.disk.rereads.reencodes.issue(id);
+        let sender = self.disk.rereads.results.0.clone();
+        self.spawn_then(UserEvent::Reread, move || {
+            let view = winc_editor::saved_text(&path, encoding).map(|disk| {
+                let disk = DiffSide::new(
+                    t!("git-disk-conflict-side-disk"),
+                    &disk,
+                    Some(path),
+                    language,
+                );
+                let mine = DiffSide::new(
+                    t!("git-disk-conflict-side-unsaved"),
+                    &mine.to_string(),
+                    None,
+                    language,
+                );
+                Box::new(DiffView::new_with(disk, mine, indent_heuristic))
+            });
+            let _ = sender.send((id, ticket, DiskBack::Compared(revision, view)));
+        });
+    }
+
+    /// 打开文档 `id` 在版本 `revision` 时与磁盘版本的比较结果 `view`，冲突已解除时不打开。
+    ///
+    /// 两边内容相同时（例如别的程序写入的正是这些内容）不打开标签，直接解除冲突。比较期间文档
+    /// 又被编辑过时重新比较。
+    pub(in crate::app) fn finish_compare_with_disk(
+        &mut self,
+        id: DocumentId,
+        revision: u64,
+        view: Result<Box<DiffView>, OpenError>,
+    ) {
+        let Some(doc) = self.editor.document(id).filter(|doc| doc.in_conflict()) else {
+            return;
+        };
         let name = doc.name().into_owned();
-        let disk = match doc.disk_text() {
-            Ok(text) => text,
+        let edited = doc.revision != revision;
+        let view = match view {
+            Ok(view) => *view,
             Err(e) => {
                 let error = e.to_string();
                 self.notify(
                     NoticeKind::Error,
-                    t!("git-read-file-failed", name = &name, error = error),
+                    t!("git-read-file-failed", name = name, error = error),
                 );
                 return;
             }
         };
-        let mine = doc.text_range(0, usize::MAX).unwrap_or_default();
-        let language = doc.highlighter.language();
-        let path = doc.path.clone();
-        let view = DiffView::new_with(
-            DiffSide::new(
-                t!("git-disk-conflict-side-disk"),
-                &disk,
-                path.clone(),
-                language,
-            ),
-            DiffSide::new(t!("git-disk-conflict-side-unsaved"), &mine, None, language),
-            self.editor.diff_indent_heuristic,
-        );
         if view.is_identical() {
+            if edited {
+                self.compare_with_disk(id);
+                return;
+            }
             self.take_disk_version(id);
             self.flash(t!("git-disk-conflict-identical", name = name.as_str()));
             return;
@@ -122,13 +165,14 @@ impl App {
         self.set_focus(Focus::Editor);
         self.relayout();
         self.clamp_scroll();
+        self.request_redraw();
     }
 
     /// 把文档 `id` 换成磁盘上的内容，放弃未保存的修改（`⌘Z` 可以撤回）。
     ///
     /// 读取和比较在后台进行（大文件需要重新建索引，普通文件需要逐行比较），完成后由
     /// [`App::finish_take_disk_version`] 换上。
-    fn take_disk_version(&mut self, id: DocumentId) {
+    pub(in crate::app) fn take_disk_version(&mut self, id: DocumentId) {
         let Some(take) = self
             .editor
             .document(id)
@@ -247,9 +291,7 @@ impl App {
         choice: OverwriteChoice,
     ) {
         if matches!(choice, OverwriteChoice::Overwrite(_)) {
-            if let Some(doc) = self.editor.document_mut(id) {
-                doc.keep_mine();
-            }
+            self.keep_mine(id);
             self.plugin_command_overwrite_confirmed(id);
         } else {
             self.plugin_command_save_done(id, false);
@@ -268,9 +310,7 @@ impl App {
                 self.compare_with_disk(id);
             }
             OverwriteChoice::Overwrite(as_is) => {
-                if let Some(doc) = self.editor.document_mut(id) {
-                    doc.keep_mine();
-                }
+                self.keep_mine(id);
                 self.save_with(id, as_is);
             }
             OverwriteChoice::Cancel => {}

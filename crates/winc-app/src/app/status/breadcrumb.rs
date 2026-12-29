@@ -255,13 +255,25 @@ pub(in crate::app) fn macos_folder_items(
 }
 
 impl App {
-    /// 返回状态栏路径所对应的文件。差异标签优先使用右侧文件，其次使用左侧文件。
+    /// 返回状态栏路径所对应的文件。差异标签优先使用右侧文件，其次使用左侧文件，插件页面使用它
+    /// 所示的文件。
+    ///
+    /// 插件页面的文件在已打开的目录之外，并且插件设置了标题时返回 `None`，状态栏显示标题。
     fn crumb_path(&self) -> Option<&Path> {
         let doc = self.editor.active()?;
-        doc.path.as_deref().or_else(|| {
-            let diff = doc.diff.as_deref()?;
-            diff.new.path.as_deref().or(diff.old.path.as_deref())
-        })
+        let diff = doc.diff.as_deref();
+        (doc.path.as_deref())
+            .or_else(|| diff?.new.path.as_deref().or(diff?.old.path.as_deref()))
+            .or_else(|| {
+                let file = self.plugin_page_file(doc.id)?;
+                // 插件没有设置标题时，标签标题是文件名。
+                let titled = doc.name() != winc_editor::display_name(file);
+                let inside = self.editor.workspace.as_ref().is_some_and(|ws| {
+                    let mut folders = std::iter::once(&ws.root).chain(ws.extra_folders());
+                    folders.any(|folder| file.starts_with(folder))
+                });
+                (!titled || inside).then_some(file)
+            })
     }
 
     /// 返回当前文件在状态栏上显示的路径段；没有活动文档时返回空列表。
@@ -276,8 +288,11 @@ impl App {
         match (self.crumb_path(), &self.editor.workspace) {
             (Some(path), Some(ws)) if path.starts_with(&ws.root) => {
                 let mut at = ws.root.clone();
+                // 远程目录在状态栏左侧已有独立的主机胶囊，面包屑首段只写目录名，避免重复显示主机标记。
+                let root_name = crate::app::git::worktree::remote_folder_name(&ws.root)
+                    .unwrap_or_else(|| ws.name.clone());
                 let mut crumbs = vec![Crumb {
-                    name: ws.name.clone(),
+                    name: root_name,
                     path: Some(at.clone()),
                 }];
                 for part in path.strip_prefix(&ws.root).into_iter().flat_map(Path::iter) {
@@ -415,11 +430,13 @@ impl App {
             popup.levels[0] = folder_level(dir);
             popup.current = Some(current);
             self.overlays.context_menu = Some(ContextMenu {
+                providers: None,
                 target: crate::app::input::context_menu::MenuTarget::Folder,
                 log_root: None,
                 entries: Vec::new(),
                 branches: Vec::new(),
                 stashes: Vec::new(),
+                tags: Vec::new(),
                 recent: Vec::new(),
                 popup: Some(popup),
             });

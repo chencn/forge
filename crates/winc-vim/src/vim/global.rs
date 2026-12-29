@@ -105,6 +105,9 @@ impl Vim {
             Ok(query) => query,
             Err(at) => return self.fail(host, Message::BadPattern(at)),
         };
+        if !host.prepare_query(&query) {
+            return self.fail(host, Message::BadArgument);
+        }
         shared.set_search_pattern(pattern);
 
         let text = host.text();
@@ -112,29 +115,18 @@ impl Vim {
             Some(span) => span.lines(),
             None => (0, text::last_line(text)),
         };
-        // 有匹配的行，从小到大。
-        let mut matched = Vec::new();
-        let mut pos = host.text().line_start(first);
-        while let Some((start, _)) = host.find(&query, pos, true) {
-            let text = host.text();
-            let line = text::line_of(text, start);
-            if line > last {
-                break;
+        // 逐行判断，超过时间上限时放弃整条命令。
+        let started = std::time::Instant::now();
+        let mut lines = Vec::new();
+        for line in first..=last {
+            if (line - first).is_multiple_of(256) && started.elapsed() > self.limits.1 {
+                return self.fail(host, Message::Interrupted);
             }
-            matched.push(line);
-            if line >= text::last_line(text) {
-                break;
+            let pos = host.text().line_start(line);
+            if host.find_groups(&query, pos).is_some() != inverse {
+                lines.push(line);
             }
-            pos = text.line_start(line + 1);
         }
-        let lines: Vec<usize> = if inverse {
-            let mut skip = matched.iter().copied().peekable();
-            (first..=last)
-                .filter(|line| skip.next_if_eq(line).is_none())
-                .collect()
-        } else {
-            matched
-        };
         if lines.is_empty() {
             return self.fail(host, Message::NotFound);
         }

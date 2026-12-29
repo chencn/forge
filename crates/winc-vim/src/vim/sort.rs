@@ -40,6 +40,7 @@ fn number_in(key: &str, hex: bool) -> Option<i128> {
         }
     };
     let mut start = bytes.iter().position(|b| digit(*b))?;
+    let negative = start > 0 && bytes[start - 1] == b'-';
     // 十六进制数可以带 `0x` 前缀。
     if hex && bytes[start] == b'0' && matches!(bytes.get(start + 1), Some(b'x' | b'X')) {
         let after = start + 2;
@@ -53,7 +54,6 @@ fn number_in(key: &str, hex: bool) -> Option<i128> {
     let radix = if hex { 16 } else { 10 };
     // 位数过多时取上限。
     let value = i128::from_str_radix(&key[start..end], radix).unwrap_or(i128::MAX);
-    let negative = start > 0 && bytes[start - 1] == b'-';
     Some(if negative { -value } else { value })
 }
 
@@ -156,7 +156,12 @@ impl Vim {
             rows.reverse();
         }
         if order.unique {
-            rows.dedup_by(|b, a| compare(&a.1, &b.1, order) == Ordering::Equal);
+            // 相同与否按整行的内容判断，与排序依据无关。
+            let whole = Order {
+                ignore_case: order.ignore_case,
+                ..Order::default()
+            };
+            rows.dedup_by(|b, a| compare(&a.0, &b.0, whole) == Ordering::Equal);
         }
         let sorted: Vec<String> = rows.into_iter().map(|(content, _)| content).collect();
         if sorted != before {

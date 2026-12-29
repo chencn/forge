@@ -110,9 +110,6 @@ impl App {
                 .collect(),
             open: t.primary.open,
             other_open: t.other.open && groups.iter().any(|g| g.other_dock),
-            height: t.height,
-            width: t.width,
-            list_width: t.list_width,
             maximized: t.primary.maximized,
             other_maximized: t.other.maximized && groups.iter().any(|g| g.other_dock),
             right: groups
@@ -128,19 +125,21 @@ impl App {
         })
     }
 
+    pub(in crate::app) fn can_restore_terminal(&self) -> bool {
+        self.terminal_enabled()
+            && self.config.terminal_restore_session != Some(false)
+            && self.terminal.tab_count() == 0
+            && self.terminal.want.is_empty()
+    }
+
     /// 打开目录时按现场重开上次的终端标签，各在原来的目录里，先写回上次的输出（程序不恢复）。
     ///
     /// 已有 shell 时不动；面板保存时等打开面板再建，编辑器中的 shell 立即恢复。
     pub(in crate::app) fn restore_terminal(&mut self, session: &TerminalSession) {
-        let root = self.editor.root().map(PathBuf::from);
-        let enabled = self.config.terminal_enabled.unwrap_or(false);
-        if !enabled
-            || self.config.terminal_restore_session == Some(false)
-            || self.terminal.tab_count() > 0
-            || !self.terminal.want.is_empty()
-        {
+        if !self.can_restore_terminal() {
             return;
         }
+        let root = self.editor.root().map(PathBuf::from);
         let mut markers: Vec<_> = self.terminal.groups.iter().map(|g| g.editor).collect();
         let missing = session.groups.iter().enumerate().any(|(at, group)| {
             group.editor.is_some()
@@ -200,8 +199,11 @@ impl App {
         // 不换算会在本机启动 shell。
         let dirs: Vec<PathBuf> = (session.tabs.iter())
             .map(|dir| match &root {
-                Some(root) => helper::terminal_path(root, dir.clone()),
-                None => dir.clone(),
+                // Windows 上带盘符的目录属于本机的终端。
+                Some(root) if !cfg!(windows) || !dir.is_absolute() => {
+                    helper::terminal_path(root, dir.clone())
+                }
+                _ => dir.clone(),
             })
             .collect();
         t.want = dirs.iter().map(|p| os_bytes(p.as_os_str())).collect();
@@ -242,14 +244,6 @@ impl App {
             let panel = t.panel_groups().next().unwrap_or(0);
             t.panel_at = panel;
         }
-        if session.height > 0.0 {
-            t.height = session.height;
-        }
-        if session.width > 0.0 {
-            t.width = session.width;
-        }
-        // 竖向列表的宽度按目录记：没有拖过的目录回到默认宽度。
-        t.list_width = session.list_width;
         let other = session
             .groups
             .iter()

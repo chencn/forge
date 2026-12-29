@@ -203,6 +203,15 @@ impl Perform for Emulator {
                 }
             }
             ([], 'm') => self.sgr(params),
+            // xterm `modifyOtherKeys`：`CSI > 4 ; n m` 设置级别（0 关、1/2 开），`CSI > 4 m` 关闭。
+            ([b'>'], 'm') if args.get(0, 0) == 4 => {
+                self.screen_mut().modify_other_keys = (args.get(1, 0) as u8).min(2);
+            }
+            // xterm `modifyOtherKeys` 查询：`CSI ? 4 m` 返回 `CSI > 4 ; n m`。
+            ([b'?'], 'm') if args.get(0, 0) == 4 => {
+                let level = self.screen().modify_other_keys;
+                self.respond(&format!("\x1b[>4;{level}m"));
+            }
             // 设备状态报告（DSR）：5 表示就绪，6 请求光标位置。
             // 明暗主题查询：997 回答，1 为深色，2 为浅色。
             ([b'?'], 'n') if args.get(0, 0) == 996 => self.report_color_scheme(),
@@ -261,7 +270,7 @@ impl Perform for Emulator {
             ([], 's') => self.save_cursor(),
             ([], 'u') => self.restore_cursor(),
             ([b'?'], 'u') => {
-                let flags = self.keyboard();
+                let flags = self.kitty_keyboard();
                 self.respond(&format!("\x1b[?{flags}u"));
             }
             ([b'>'], 'u') => {
@@ -362,6 +371,10 @@ impl Perform for Emulator {
             }
             b"7" => {
                 if let Some(path) = params.get(1).and_then(|url| file_url_path(url)) {
+                    let path = match &self.msys {
+                        Some(msys) => msys.windows_path(&path),
+                        None => path,
+                    };
                     self.blocks.cwd = path.as_slice().into();
                     self.events.push(Event::Cwd(path));
                 }
@@ -714,6 +727,12 @@ impl Emulator {
                     }
                 }
                 39 => pen.fg = Color::Default,
+                // Windows PowerShell 5.1 自带的 PSReadLine 在每个着色的词之后输出 `ESC[37m` 和
+                // `ESC[40m`，用传统控制台的灰字黑底表示恢复默认颜色。按字面处理时，浅色主题中会
+                // 出现黑块。
+                40 if cfg!(windows) && params.len() == 1 && pen.fg == Color::Indexed(7) => {
+                    (pen.fg, pen.bg) = (Color::Default, Color::Default);
+                }
                 n @ 40..=47 => pen.bg = Color::Indexed((n - 40) as u8),
                 48 => {
                     if let Some(color) = extended_color(param, &mut iter) {

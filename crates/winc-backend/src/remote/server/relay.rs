@@ -45,7 +45,13 @@ impl Relay {
             let dir = std::env::temp_dir().join(name);
             std::fs::DirBuilder::new().mode(0o700).create(&dir)?;
             let socket = dir.join("ask");
-            let listener = std::os::unix::net::UnixListener::bind(&socket)?;
+            let listener = match std::os::unix::net::UnixListener::bind(&socket) {
+                Ok(listener) => listener,
+                Err(error) => {
+                    let _ = std::fs::remove_dir(&dir);
+                    return Err(error);
+                }
+            };
             let relay = Self {
                 address: socket.into_os_string(),
                 done: Arc::clone(&done),
@@ -144,9 +150,13 @@ fn relay_one(
     }
     let (mode, prompt) = split_line(rest);
     let (sender, answer) = mpsc::channel();
-    (job.asks.lock())
-        .unwrap_or_else(PoisonError::into_inner)
-        .insert(ticket, sender);
+    {
+        let mut asks = job.asks.lock().unwrap_or_else(PoisonError::into_inner);
+        if asks.closed {
+            return stream.write_all(&[0]);
+        }
+        asks.waiting.insert(ticket, sender);
+    }
     let payload = Writer::default().u32(ticket).bytes(mode).bytes(prompt);
     write_frame(output, kind::ASK, id, &payload.finish())?;
     // 命令结束、连接断开时发送端被丢弃：按没有答复处理。

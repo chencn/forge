@@ -19,7 +19,7 @@ const SECTION_TITLE: f32 = 28.0;
 /// 两段之间的空隙（逻辑像素）。
 const GAP: f32 = 20.0;
 /// 「首次设置」的行数：外观、主题、语言和四个模块。
-const SETUP_ROWS: f32 = 8.0;
+const SETUP_ROWS: f32 = 7.0;
 /// 「首次设置」中一行的高度（逻辑像素）：比开始操作的行高，容纳分段控件。
 const SETUP_ROW: f32 = 38.0;
 /// 分段控件的高度（逻辑像素），与设置中「模式」的分段控件相同。
@@ -233,7 +233,7 @@ fn draw_start(app: &mut App, frame: &mut Frame<'_>, rise: f32) {
             }
             Recent::File(file) => {
                 let name = winc_editor::display_name(file).into_owned();
-                draw_file_icon(frame, p, (row.x + 12.0, cy), &name, editor);
+                draw_file_icon(frame, app, (row.x + 12.0, cy), &name, editor);
                 (name, None)
             }
         };
@@ -353,7 +353,7 @@ pub(super) fn recent_tooltip(app: &App) -> Option<(Rect, String)> {
             let rect = app.hits.start.iter().find(|(_, hit)| *hit == action)?.0;
             Some((rect, winc_editor::display_path(path, None)))
         }
-        Hover::PickerRow(row) if app.overlays.picker.folders => {
+        Hover::PickerRow(row) if app.overlays.picker.folders() => {
             let index = *app.overlays.picker.hits.get(row)?;
             let path = match app.recent_entry(index)? {
                 crate::app::Recent::Folder(path) | crate::app::Recent::File(path) => path,
@@ -392,7 +392,7 @@ fn draw_setup_page(app: &mut App, frame: &mut Frame<'_>, keys: bool, rise: f32) 
 /// 现、停留、淡出，各项随后逐个淡入；内容开始淡入之前各控件不响应点击。
 fn draw_setup(app: &mut App, frame: &mut Frame<'_>, rise: f32) {
     use winc_config::ThemeChoice;
-    use winc_keymap::Module;
+    use winc_layout::Setting;
 
     let palette = std::sync::Arc::clone(&app.palette);
 
@@ -412,7 +412,7 @@ fn draw_setup(app: &mut App, frame: &mut Frame<'_>, rise: f32) {
         // 图标完整之后（停留、淡出）每帧都是同一张图：用留存的应用图标，不重新渲染。
         let built;
         let pixels: &[u8] = if splash.build < 1.0 {
-            built = crate::app::setup::logo_frame(app.app_icon(), size, splash.build);
+            built = crate::app::setup::logo_frame(size, splash.build);
             &built
         } else {
             app.product_logo(size)
@@ -495,38 +495,43 @@ fn draw_setup(app: &mut App, frame: &mut Frame<'_>, rise: f32) {
     frame.with_opacity(alpha, |frame| {
         named(app, frame, row, "Git");
         icons::git(frame, icon, 1.0, p.text_muted, clip);
-        draw_switch(app, frame, row, app.git_enabled(), Module::Git);
+        draw_switch(app, frame, row, app.git_enabled(), Setting::GitModule);
     });
 
     let (row, alpha, icon) = line(app, 4);
     frame.with_opacity(alpha, |frame| {
         named(app, frame, row, t!("settings-terminal-module"));
         icons::terminal(frame, icon, p.text_muted, clip);
-        draw_switch(app, frame, row, app.terminal_enabled(), Module::Terminal);
+        draw_switch(
+            app,
+            frame,
+            row,
+            app.terminal_enabled(),
+            Setting::TerminalModule,
+        );
     });
 
     let (row, alpha, icon) = line(app, 5);
     frame.with_opacity(alpha, |frame| {
         named(app, frame, row, t!("workspace-start-module-remote"));
         icons::server(frame, icon, p.text_muted, clip);
-        draw_switch(app, frame, row, app.remote_enabled(), Module::Remote);
+        draw_switch(app, frame, row, app.remote_enabled(), Setting::RemoteModule);
     });
 
     let (row, alpha, icon) = line(app, 6);
     frame.with_opacity(alpha, |frame| {
-        named(app, frame, row, t!("settings-lsp-module"));
-        icons::language_server(frame, icon, p.text_muted, clip);
-        draw_switch(app, frame, row, app.lsp_enabled(), Module::Lsp);
-    });
-
-    let (row, alpha, icon) = line(app, 7);
-    frame.with_opacity(alpha, |frame| {
         named(app, frame, row, t!("settings-plugins-module"));
         icons::modules(frame, icon, p.text_muted, clip);
-        draw_switch(app, frame, row, app.plugins_enabled(), Module::Plugins);
+        draw_switch(
+            app,
+            frame,
+            row,
+            app.plugins_enabled(),
+            Setting::PluginsModule,
+        );
     });
 
-    let (alpha, rise) = staging(intro, 10);
+    let (alpha, rise) = staging(intro, 9);
     let label = t!("workspace-start-setup-next");
     let width = (frame.measure(Font::ui(app.fonts.ui), label) + 32.0).round();
     let top = y + rows + GAP + rise;
@@ -725,17 +730,15 @@ fn draw_segments(
     }
 }
 
-/// 在 `row` 的右端绘制模块 `module` 的开关并登记点击区域，样式与设置中的开关相同；刚切换时
+/// 在 `row` 的右端绘制模块的开关 `setting` 并登记点击区域，样式与设置中的开关相同。刚切换时
 /// 圆钮滑到另一侧，强调色随之淡入或淡出。
 fn draw_switch(
     app: &mut App,
     frame: &mut Frame<'_>,
     row: Rect,
     on: bool,
-    module: winc_keymap::Module,
+    setting: winc_layout::Setting,
 ) {
-    use winc_keymap::Module;
-    use winc_layout::Setting;
     use winc_theme::{SETTINGS_SWITCH_H, SETTINGS_SWITCH_W};
     let clip = app.layout.editor;
     let track = Rect::new(
@@ -744,14 +747,6 @@ fn draw_switch(
         SETTINGS_SWITCH_W,
         SETTINGS_SWITCH_H,
     );
-    let setting = match module {
-        Module::Git => Setting::GitModule,
-        Module::Terminal => Setting::TerminalModule,
-        Module::Remote => Setting::RemoteModule,
-        Module::Lsp => Setting::LspModule,
-        Module::Plugins => Setting::PluginsModule,
-        Module::Debug => Setting::DebugModule,
-    };
     // 开启程度：0 为关闭，1 为开启，切换途中从原状态过渡到新状态。
     let end = if on { 1.0 } else { 0.0 };
     let t = match app.settings.switch_slide {
@@ -762,7 +757,7 @@ fn draw_switch(
     // 点击区域比开关大一圈，便于点中。
     app.hits
         .start
-        .push((track.inset(-6.0, -6.0), StartAction::Module(module)));
+        .push((track.inset(-6.0, -6.0), StartAction::Module(setting)));
 }
 
 /// 绘制一段的小标题，返回其下方内容起始位置的 y 坐标。

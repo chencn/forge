@@ -36,12 +36,7 @@ impl App {
         let editable = editable_side.is_some();
         if !editable_side.is_some_and(|side| self.diff_source_open(index, side)) {
             let view = self.editor.documents[index].diff.as_deref()?;
-            let parts = self.diff_parts(view);
-            let side = match self.diff_unified_side_at(y) {
-                Some(side) => side,
-                None if parts.panes[RIGHT].text.contains(x, y) => RIGHT,
-                None => LEFT,
-            };
+            let side = self.diff_text_side_at(view, x, y);
             let pos = self.diff_read_pos_at(side, x, y);
             let view = self.editor.documents[index].diff.as_deref_mut()?;
             view.editing = None;
@@ -146,8 +141,8 @@ impl App {
     /// 行为同编辑区：单击放置光标（`⇧` 单击扩大选区），双击选词，三击或点击行号选整行，
     /// 按住后继续拖动时按相同单位扩展。左侧只读，选中后可以复制；右侧不是工作区文件时同样只读。
     /// 右侧是工作区文件时可以编辑，之后输入的文字写入右侧文件，文件未打开时在开始修改时才打开。
-    /// `⌥` 单击添加或移除光标，`⌥` 拖动添加一个选区，`⇧⌥` 拖动进行列选择。点在选区外时收起
-    /// 选区。
+    /// `⌥` 单击添加或移除光标，`⌥` 拖动添加一个选区（IDEA 方案中进行列选择），`⇧⌥` 拖动进行列
+    /// 选择。点在选区外时收起选区。
     pub(in crate::app) fn click_diff(&mut self, x: f32, y: f32) -> bool {
         // 过渡期间行的位置逐帧变化：先结束过渡，点击按最终的排版判定。
         self.finish_diff_fold(true);
@@ -268,7 +263,8 @@ impl App {
                 doc.toggle_cursor(pos);
                 drag = doc.selections().0.len() > before;
             } else {
-                drag = false;
+                let (from, to) = unit.around(doc.text(), pos);
+                doc.add_selection(Selection::new(from, to));
             }
         } else {
             // 普通点击恢复为单光标；点击前的光标可以用 ⌘U 恢复。
@@ -292,7 +288,14 @@ impl App {
             self.navigate_in_diff(false);
             return true;
         }
-        if drag {
+        if add && count == 1 && Self::alt_drag_selects_columns() {
+            if let Some(spot) = self.diff_line_spot(side, x, y, false) {
+                self.pointer.drag = crate::app::Drag::DiffColumnClick {
+                    origin: (x, y),
+                    anchor: (spot.line, spot.units),
+                };
+            }
+        } else if drag {
             self.pointer.drag = crate::app::Drag::DiffSelect { unit, origin, add };
         }
         self.reset_blink();
@@ -361,7 +364,7 @@ impl App {
             crate::app::Drag::DiffSelectRead { side, unit, .. } => (side, unit != SelectUnit::Line),
             _ => return false,
         };
-        let parts = diff_parts(area, view, self.metrics.cell, self.diff.split_share);
+        let parts = self.diff_parts_in(area, view);
         let bars = DiffHScroll::of(
             &parts,
             view,
@@ -525,6 +528,25 @@ impl App {
             view.read_selection = Some(ReadSelection { side, range });
             self.reset_blink();
             self.request_redraw();
+        }
+    }
+
+    /// 鼠标位于差异文字上时，返回所在侧（`LEFT` 或 `RIGHT`）与该侧文本中的字符偏移。
+    pub(in crate::app) fn diff_side_and_pos_at(&self, x: f32, y: f32) -> Option<(usize, usize)> {
+        if !self.over_diff_text(x, y) {
+            return None;
+        }
+        let view = self.editor.active()?.diff.as_deref()?;
+        let side = self.diff_text_side_at(view, x, y);
+        let pos = self.diff_read_pos_at(side, x, y)?;
+        Some((side, pos))
+    }
+
+    fn diff_text_side_at(&self, view: &DiffView, x: f32, y: f32) -> usize {
+        match self.diff_unified_side_at(y) {
+            Some(side) => side,
+            None if self.diff_parts(view).panes[RIGHT].text.contains(x, y) => RIGHT,
+            None => LEFT,
         }
     }
 

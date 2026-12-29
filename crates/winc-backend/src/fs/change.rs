@@ -13,6 +13,63 @@ use std::path::Path;
 
 use crate::{locate, remote};
 
+/// 移动后的逻辑路径及同一连接核实的远端位置。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Destination {
+    /// 文件树中的路径。
+    pub path: std::path::PathBuf,
+    /// 远端目录移动前所在的父目录的真实路径。
+    pub source_parent: Option<std::path::PathBuf>,
+    /// 目标的真实路径及文件标识，移动成功但无法再次打开时为空。
+    pub resolved: Option<(std::path::PathBuf, super::Metadata)>,
+}
+
+impl Destination {
+    /// 路径未变时不访问磁盘。
+    pub fn unchanged(path: std::path::PathBuf) -> Self {
+        Self {
+            path,
+            source_parent: None,
+            resolved: None,
+        }
+    }
+
+    /// 仅在需要核对目标时通过改名所用的连接读取标识，不传输文件内容。
+    ///
+    /// # Errors
+    ///
+    /// 改名失败时返回文件系统或连接错误。
+    pub fn rename(from: &Path, path: std::path::PathBuf, resolve: bool) -> io::Result<Self> {
+        let Some((connection, source, target)) = remote::pair(from, &path)? else {
+            std::fs::rename(from, &path)?;
+            return Ok(Self::unchanged(path));
+        };
+        connection.rename(&source, &target)?;
+        if !resolve {
+            return Ok(Self::unchanged(path));
+        }
+        let resolved = connection
+            .open(&target, 0)
+            .ok()
+            .and_then(|(metadata, real, _)| {
+                Some((crate::virtual_path(&locate(&path)?.target, &real), metadata))
+            });
+        let source_parent = resolved.as_ref().and_then(|(_, metadata)| {
+            if !metadata.is_dir() {
+                return None;
+            }
+            let parent = locate(from.parent()?)?;
+            let (_, real, _) = connection.open(&parent.path, 0).ok()?;
+            Some(crate::virtual_path(&parent.target, &real))
+        });
+        Ok(Self {
+            path,
+            resolved,
+            source_parent,
+        })
+    }
+}
+
 /// 创建目录 `path`；上级目录必须已存在。
 ///
 /// # Errors
@@ -46,10 +103,19 @@ pub fn create_dir_all(path: impl AsRef<Path>) -> io::Result<()> {
 /// # Errors
 ///
 /// `path` 已存在时返回 [`io::ErrorKind::AlreadyExists`]；其余与创建和写入文件相同。
+/// 文件位于 Windows 而名字含冒号时返回 [`io::ErrorKind::InvalidInput`]。
 pub fn create_new(path: impl AsRef<Path>, contents: &[u8]) -> io::Result<()> {
     let path = path.as_ref();
     if let Some(at) = locate(path) {
         return remote::connection(&at.target)?.create_new(&at.path, contents);
+    }
+    // Windows 把冒号后的部分当作备用数据流的名字，内容不会写进看得见的文件。
+    let name = path.file_name().unwrap_or_default();
+    if cfg!(windows) && name.as_encoded_bytes().contains(&b':') {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "a file name cannot contain a colon",
+        ));
     }
     let mut file = std::fs::OpenOptions::new()
         .write(true)
@@ -92,6 +158,8 @@ pub fn rename(from: impl AsRef<Path>, to: impl AsRef<Path>) -> io::Result<()> {
 
 /// 把文件 `from` 的内容和权限复制到 `to`，返回复制的字节数；`to` 已存在时覆盖。
 ///
+/// `to` 所在的文件系统不支持修改权限时只复制内容。
+///
 /// # Errors
 ///
 /// 与 `std::fs::copy` 相同。
@@ -121,7 +189,17 @@ pub fn copy_watched(
         return Err(io::ErrorKind::Interrupted.into());
     }
     let copied = match remote::pair(from, to)? {
-        None => std::fs::copy(from, to),
+        None => {
+            super::check_readable(from)?;
+            std::fs::copy(from, to).or_else(|error| match error.kind() {
+                // 文件系统不支持修改权限：标准库在写入内容之前放弃，改为只复制内容。
+                io::ErrorKind::Unsupported => io::copy(
+                    &mut std::fs::File::open(from)?,
+                    &mut std::fs::File::create(to)?,
+                ),
+                _ => Err(error),
+            })
+        }
         Some((connection, from, to)) => connection.copy(&from, &to),
     }?;
     watch(copied);
@@ -173,7 +251,11 @@ fn transfer(from: &Path, to: &Path, watch: &dyn Fn(u64) -> bool) -> io::Result<u
         Err(other) => return Err(io::Error::other(other.to_string())),
     }
     if let Some(mode) = mode {
-        set_mode(to, mode)?;
+        match set_mode(to, mode) {
+            // `to` 所在的文件系统不支持修改权限，内容已复制完整。
+            Err(error) if error.kind() == io::ErrorKind::Unsupported => {}
+            result => result?,
+        }
     }
     Ok(copied)
 }
@@ -214,6 +296,10 @@ fn symlink(target: &Path, link: &Path) -> io::Result<()> {
 /// Windows 上链接分为指向目录的和指向文件的两种，按 `from` 此刻指向的目标选择；创建符号链接
 /// 需要相应的权限。
 ///
+/// 没有权限时，指向本机目录的链接改建为目录联接，其中写入目标的绝对路径。目录联接和以绝对路径
+/// 指向目录的符号链接复制到附属工作树中相同的位置时，原来指向原目录树的改为指向新工作树中对应的
+/// 位置。
+///
 /// # Errors
 ///
 /// 读取或创建链接失败时返回对应的 `io::Error`。
@@ -230,10 +316,126 @@ pub fn copy_symlink(from: impl AsRef<Path>, to: impl AsRef<Path>) -> io::Result<
     return std::os::unix::fs::symlink(target, to);
     #[cfg(windows)]
     return if std::fs::metadata(from).is_ok_and(|m| m.is_dir()) {
-        std::os::windows::fs::symlink_dir(target, to)
+        /// 没有创建符号链接的权限（`ERROR_PRIVILEGE_NOT_HELD`）。
+        const PRIVILEGE_NOT_HELD: i32 = 1314;
+        let mapped = from.parent().unwrap_or(Path::new("")).join(&target);
+        let mapped = worktree_target(from, to, mapped);
+        let link = match &mapped {
+            Ok(mapped) if target.is_absolute() => mapped,
+            _ => &target,
+        };
+        std::os::windows::fs::symlink_dir(link, to).or_else(|error| {
+            if error.raw_os_error() != Some(PRIVILEGE_NOT_HELD) {
+                return Err(error);
+            }
+            mapped
+                .and_then(|target| junction(&target, to))
+                .map_err(|_| error)
+        })
     } else {
         std::os::windows::fs::symlink_file(target, to)
     };
+}
+
+/// 把 `from` 复制到附属工作树中相同的位置 `to` 时，返回链接的目标：`target` 在 `from` 所在的目录树
+/// 中时是新工作树中对应的位置，它可能稍后才复制出来，其余情况是 `target`。
+///
+/// `git worktree remove` 可能进入联接删除其中的内容，因此新工作树中的联接不指回原来的目录树。
+///
+/// # Errors
+///
+/// 取不到真实路径时返回对应的 `io::Error`。
+#[cfg(windows)]
+fn worktree_target(
+    from: &Path,
+    to: &Path,
+    target: std::path::PathBuf,
+) -> io::Result<std::path::PathBuf> {
+    // 附属工作树中的 `.git` 是文件。
+    let new = to.ancestors().filter(|dir| dir.join(".git").is_file());
+    let Some(new) = new.last() else {
+        return Ok(target);
+    };
+    let inner = to.strip_prefix(new).unwrap_or(to);
+    let old = from.ancestors().nth(inner.components().count());
+    let Some(old) = old.filter(|_| from.ends_with(inner)) else {
+        return Ok(target);
+    };
+    let canonical = super::bounded::canonical;
+    Ok(match canonical(&target)?.strip_prefix(canonical(old)?) {
+        Ok(rest) => new.join(rest),
+        Err(_) => target,
+    })
+}
+
+/// 创建指向目录 `target` 的目录联接 `link`，`target` 可以尚不存在，不需要创建符号链接的权限。
+///
+/// # Errors
+///
+/// `target` 不在有盘符的本机路径上、不能经联接访问，或系统拒绝创建时返回错误，不留下 `link`。
+#[cfg(windows)]
+#[allow(unsafe_code)] // DeviceIoControl
+fn junction(target: &Path, link: &Path) -> io::Result<()> {
+    use std::os::windows::ffi::OsStrExt;
+    use std::os::windows::fs::OpenOptionsExt;
+    use std::os::windows::io::AsRawHandle;
+    use std::path::{Component, Prefix};
+    use windows_sys::Win32::Storage::FileSystem::FILE_FLAG_BACKUP_SEMANTICS;
+    use windows_sys::Win32::System::IO::DeviceIoControl;
+    /// `FSCTL_SET_REPARSE_POINT`。
+    const SET_REPARSE_POINT: u32 = 0x0009_00A4;
+
+    // 联接中的路径由内核直接使用，不能含 `.` 和 `..`。
+    let target = std::path::absolute(target)?;
+    let Some(Component::Prefix(prefix)) = target.components().next() else {
+        return Err(io::ErrorKind::InvalidInput.into());
+    };
+    if !matches!(prefix.kind(), Prefix::Disk(_) | Prefix::VerbatimDisk(_)) {
+        return Err(io::ErrorKind::InvalidInput.into());
+    }
+    let wide: Vec<u16> = target.as_os_str().encode_wide().collect();
+    let verbatim: Vec<u16> = r"\\?\".encode_utf16().collect();
+    let mut name: Vec<u16> = r"\??\".encode_utf16().collect();
+    name.extend(wide.strip_prefix(&verbatim[..]).unwrap_or(&wide));
+    let length = u16::try_from(name.len() * 2 + 12).map_err(|_| io::ErrorKind::InvalidInput)?;
+    // `REPARSE_DATA_BUFFER`：标记 `IO_REPARSE_TAG_MOUNT_POINT`（低位在前）、其后数据的字节数、
+    // 保留，再是目标路径的偏移和字节数、显示名称的偏移和字节数，最后是各以 NUL 结尾的两者，
+    // 显示名称为空。
+    let mut buffer = vec![0x0003, 0xA000, length, 0, 0, length - 12, length - 10, 0];
+    buffer.extend(name);
+    buffer.extend([0, 0]);
+
+    std::fs::create_dir(link)?;
+    let created = (|| {
+        let dir = std::fs::OpenOptions::new()
+            .write(true)
+            .custom_flags(FILE_FLAG_BACKUP_SEMANTICS)
+            .open(link)?;
+        let mut returned = 0;
+        // SAFETY: `dir` 是有效句柄，`buffer` 在调用期间有效，长度与传入的一致，没有输出缓冲区，
+        // 调用同步完成。
+        let ok = unsafe {
+            DeviceIoControl(
+                dir.as_raw_handle(),
+                SET_REPARSE_POINT,
+                buffer.as_ptr().cast(),
+                u32::from(length) + 8,
+                std::ptr::null_mut(),
+                0,
+                &mut returned,
+                std::ptr::null_mut(),
+            )
+        };
+        if ok == 0 {
+            return Err(io::Error::last_os_error());
+        }
+        // 映射的网络盘上的目标不能经联接访问。
+        match target.exists() {
+            true => std::fs::metadata(link).map(drop),
+            false => Ok(()),
+        }
+    })();
+    created.inspect_err(|_| _ = std::fs::remove_dir(link))
 }
 
 /// 删除文件 `path`（符号链接删除链接本身）。
@@ -258,8 +460,24 @@ pub fn remove_file(path: impl AsRef<Path>) -> io::Result<()> {
 pub fn remove_all(path: impl AsRef<Path>) -> io::Result<()> {
     let path = path.as_ref();
     match locate(path) {
-        None if std::fs::symlink_metadata(path)?.is_dir() => std::fs::remove_dir_all(path),
-        None => std::fs::remove_file(path),
+        None => remove_local_all(path),
         Some(at) => remote::connection(&at.target)?.remove_all(&at.path),
     }
+}
+
+/// 删除本机路径 `path`：目录递归删除，Windows 上指向目录的符号链接与目录联接只删除链接本身。
+fn remove_local_all(path: &Path) -> io::Result<()> {
+    let meta = std::fs::symlink_metadata(path)?;
+    if meta.is_dir() {
+        return std::fs::remove_dir_all(path);
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::FileTypeExt;
+        // 指向目录的符号链接和 NTFS 目录联接须用 `remove_dir` 移除链接本身，不能用 `remove_file`。
+        if meta.file_type().is_symlink_dir() {
+            return std::fs::remove_dir(path);
+        }
+    }
+    std::fs::remove_file(path)
 }

@@ -67,6 +67,9 @@ pub struct Markdown {
     pub len: usize,
     /// 原文是否包含链接引用定义（`[id]: url`）：存在时局部重解析回退全文解析。
     has_link_defs: bool,
+    /// 原文中与其他块相互影响的范围：脚注引用，以及 HTML 标签的对齐、样式或锚点延续到其他块时
+    /// 经过的各块。改动涉及这些范围时局部重解析回退全文解析。
+    linked: Vec<Range<usize>>,
     /// 文档中的链接引用定义（用于可编辑预览单段重排时解析引用式链接与图片）。
     pub link_defs: Option<std::sync::Arc<str>>,
     /// 文档是否包含 `[TOC]` / `[[TOC]]` 目录占位：存在时编辑标题回退全文解析。
@@ -93,181 +96,6 @@ struct Anchor {
     source: u32,
     len: u32,
 }
-
-/// 把原文的字节偏移转成 [`Anchor`] 中记录的 `u32`；超过 4 GB 时返回 `None`。
-///
-/// 超过 4 GB 的文件按大文件打开，不生成预览，因此不记录文字与原文的对照。
-fn offset(at: usize) -> Option<u32> {
-    u32::try_from(at).ok()
-}
-
-impl SourceMap {
-    /// 文字中第 `at` 个字节对应原文中的字节偏移；`at` 在第一段之前或没有对照时为 `None`。
-    pub fn source(&self, at: usize) -> Option<usize> {
-        let i = self
-            .0
-            .partition_point(|a| a.text as usize <= at)
-            .checked_sub(1)?;
-        let a = self.0[i];
-        Some(a.source as usize + (at - a.text as usize).min(a.len as usize))
-    }
-
-    /// 返回文字中第 `at` 个字节对应的原文位置；不在任何一段里、也不在对应点之后时为 `None`。
-    ///
-    /// 排版时据此记下每个字的原文位置：没有对应点的生成文字（脚注末尾的 ` ↩`）不计入正文。
-    pub fn char_source(&self, at: usize) -> Option<usize> {
-        let i = self
-            .0
-            .partition_point(|a| a.text as usize <= at)
-            .checked_sub(1)?;
-        let a = self.0[i];
-        let off = at - a.text as usize;
-        if a.len == 0 {
-            Some(a.source as usize)
-        } else {
-            (off < a.len as usize).then_some(a.source as usize + off)
-        }
-    }
-
-    /// 占用的堆内存（字节，按容量计算），用于内存测量。
-    pub fn heap_bytes(&self) -> usize {
-        self.0.capacity() * std::mem::size_of::<Anchor>()
-    }
-
-    /// 对照的段数。
-    pub fn anchors(&self) -> usize {
-        self.0.len()
-    }
-
-    /// 是否没有任何对照。
-    pub fn is_empty(&self) -> bool {
-        self.0.is_empty()
-    }
-
-    /// 记下文字从 `text` 起的 `len` 个字节与原文从 `source` 起的字节相同；与前一段首尾相接时
-    /// 合并。`len` 为 0 时是一个对应点，不并入前一段：其后的生成文字据此对应原文位置。
-    fn push(&mut self, text: usize, source: usize, len: usize) {
-        let (Some(text), Some(source), Some(len)) = (offset(text), offset(source), offset(len))
-        else {
-            return;
-        };
-        if let Some(last) = self.0.last_mut() {
-            if len > 0
-                && last.len > 0
-                && last.text + last.len == text
-                && last.source + last.len == source
-            {
-                last.len += len;
-                return;
-            }
-            // 同一处的对应点只留最后一个。
-            if last.len == 0 && last.text == text {
-                *last = Anchor { text, source, len };
-                return;
-            }
-        }
-        self.0.push(Anchor { text, source, len });
-    }
-
-    /// 文字中 `range` 内的字节换成了 `len` 个字节的新文字。
-    ///
-    /// 新文字对应原范围的起点，其后各段的文字偏移按长度差平移。
-    fn replace(&mut self, range: Range<usize>, len: usize) {
-        let Some(start) = self.source(range.start) else {
-            return;
-        };
-        let (from, to) = (range.start as i64, range.end as i64);
-        let delta = len as i64 - (to - from);
-        let mut out = Vec::with_capacity(self.0.len() + 1);
-        for a in &self.0 {
-            let (text, end) = (a.text as i64, a.text as i64 + a.len as i64);
-            if text < from {
-                let len = (end.min(from) - text) as u32;
-                out.push(Anchor { len, ..*a });
-            }
-        }
-        out.push(Anchor {
-            text: range.start as u32,
-            source: start as u32,
-            len: 0,
-        });
-        for a in &self.0 {
-            let (text, end) = (a.text as i64, a.text as i64 + a.len as i64);
-            if text >= to {
-                out.push(Anchor {
-                    text: (text + delta) as u32,
-                    ..*a
-                });
-            } else if end > to {
-                let cut = (to - text) as u32;
-                out.push(Anchor {
-                    text: (to + delta) as u32,
-                    source: a.source + cut,
-                    len: a.len - cut,
-                });
-            }
-        }
-        self.0 = out;
-    }
-
-    /// 最靠前的原文位置。
-    fn first(&self) -> Option<usize> {
-        self.0.iter().map(|a| a.source as usize).min()
-    }
-
-    /// 记录的各段原文位置都减去 `by`，改为相对于原文第 `by` 个字节。
-    fn rebase(&mut self, by: usize) {
-        let by = offset(by).unwrap_or(u32::MAX);
-        for a in &mut self.0 {
-            a.source = a.source.saturating_sub(by);
-        }
-    }
-}
-
-/// 在原文 `source` 的 `*cursor..end` 中找刚放进文字第 `at` 个字节起的 `text`，记到 `map`，
-/// `*cursor` 移到找到处之后。
-///
-/// 通常 `text` 原样出现在原文中（行内代码、公式在定界符里面）；含转义、实体时逐字往后找，
-/// 找不到的字对应当前位置。查找限于 `REACH` 以内，HTML 块很长时耗时也不随长度增长。
-fn locate(
-    map: &mut SourceMap,
-    at: usize,
-    text: &str,
-    source: &str,
-    cursor: &mut usize,
-    end: usize,
-) {
-    let window = |from: usize, reach: usize| {
-        let mut to = end.min(from.saturating_add(reach)).max(from);
-        while !source.is_char_boundary(to) {
-            to -= 1;
-        }
-        source.get(from..to).unwrap_or_default()
-    };
-    if text.is_empty() {
-        return;
-    }
-    if let Some(p) = window(*cursor, text.len() + REACH).find(text) {
-        map.push(at, *cursor + p, text.len());
-        *cursor += p + text.len();
-        return;
-    }
-    for (i, c) in text.char_indices() {
-        match window(*cursor, REACH).find(c) {
-            Some(p) => {
-                map.push(at + i, *cursor + p, c.len_utf8());
-                *cursor += p + c.len_utf8();
-            }
-            None => map.push(at + i, *cursor, 0),
-        }
-    }
-}
-
-/// 在原文中查找下一个字时往后找的最远距离（字节，取自调参）。
-///
-/// 该值明显超过常见 HTML 标签（带长网址的 `<img>`、`<a>`）的长度，并避免在长 HTML 块中
-/// 每次查找都扫到块尾。
-const REACH: usize = 4096;
 
 /// 在脚注 `number` 的内容末尾加一个跳回正文引用处的 ↩。
 ///
@@ -516,6 +344,13 @@ pub enum Length {
 }
 
 impl Inline {
+    /// 为未经转换的文字建立与原文逐字节对应的位置。
+    pub fn map_verbatim(&mut self, start: usize) {
+        self.source = start;
+        self.map = SourceMap::default();
+        self.map.push(0, 0, self.text.len());
+    }
+
     /// 依次返回各样式段的字节范围和样式。
     pub fn runs(&self) -> impl Iterator<Item = (Range<usize>, Style)> + '_ {
         let mut start = 0;
@@ -537,9 +372,9 @@ impl Inline {
         self.map.char_source(at).map(|s| s + self.source)
     }
 
-    /// 是否没有可显示的内容（只有空白）。
+    /// 是否没有可显示的内容（只有空白，且不含行内代码）。
     pub fn is_blank(&self) -> bool {
-        self.text.trim().is_empty()
+        self.text.trim().is_empty() && !self.runs.iter().any(|run| run.style.has(Style::CODE))
     }
 
     fn push(&mut self, text: &str, style: Style) {
@@ -556,20 +391,28 @@ impl Inline {
         }
     }
 
-    /// 去掉开头和末尾的空白（HTML 里常见，分段处的换行和缩进）。
+    /// 去掉开头和末尾的空白（HTML 里常见，分段处的换行和缩进），行内代码的首尾空白保留。
     fn trim(mut self) -> Inline {
-        let start = self.text.len() - self.text.trim_start().len();
-        let end = self.text.trim_end().len().max(start);
+        let mut code = self
+            .runs()
+            .filter(|(_, style)| style.has(Style::CODE))
+            .map(|(range, _)| range);
+        let first = code.next();
+        let last_end = code.last().or_else(|| first.clone()).map_or(0, |r| r.end);
+        let first_start = first.map_or(usize::MAX, |r| r.start);
+        let start = (self.text.len() - self.text.trim_start().len()).min(first_start);
+        let end = self.text.trim_end().len().max(last_end).max(start);
         if start == 0 && end == self.text.len() {
             return self;
         }
         let text = self.text[start..end].to_owned();
         self.map.replace(0..start, 0);
+        self.map.truncate(text.len());
         let runs = self
             .runs()
             .filter_map(|(range, style)| {
                 let (from, to) = (range.start.max(start), range.end.min(end));
-                (from < to).then_some(Run {
+                (from < to).then(|| Run {
                     end: to - start,
                     style,
                 })
@@ -588,49 +431,9 @@ pub fn parse(text: &str) -> Markdown {
 
 /// 解析 `text`，按 `options` 显示；只给出软换行的显示方式时也可以直接传 [`SoftBreaks`]。
 pub fn parse_with(text: &str, options: impl Into<Options>) -> Markdown {
-    let mut builder = Builder {
-        source: text,
-        options: options.into(),
-        ..Builder::default()
-    };
-    let input = emphasis::Input::new(text);
-    for (event, range) in input.events() {
-        // 顶层段落开头的 1–3 个空格不属于段落（CommonMark 4.8）；段落的范围从行首算起，段首
-        // 输入的空格仍属于该段落，光标在其中有位置。
-        let block_start =
-            if matches!(event, Event::Start(Tag::Paragraph)) && builder.stack.is_empty() {
-                let line_start = text[..range.start].rfind('\n').map_or(0, |n| n + 1);
-                if line_start < range.start
-                    && text[line_start..range.start]
-                        .bytes()
-                        .all(|b| matches!(b, b' ' | b'\t'))
-                {
-                    line_start
-                } else {
-                    range.start
-                }
-            } else {
-                range.start
-            };
-        // 顶层块开始的地方：不在任何容器、段落、代码块、HTML 块里。分隔线没有开始、结束两个
-        // 事件，只有一个。
-        if matches!(event, Event::Start(_) | Event::Rule)
-            && builder.stack.is_empty()
-            && builder.inline.is_none()
-            && builder.code.is_none()
-            && builder.html.is_none()
-        {
-            builder.start_at = block_start;
-        }
-        let is_task_marker = matches!(event, Event::TaskListMarker(_));
-        (builder.start, builder.cursor, builder.end) = (block_start, range.start, range.end);
-        builder.event(event);
-        if builder.inline.is_some() && !is_task_marker {
-            let leaf = builder.leaf.get_or_insert(block_start..range.end);
-            *leaf = leaf.start.min(block_start)..leaf.end.max(range.end);
-        }
-    }
-    builder.finish(text)
+    budget::build(text, options.into(), usize::MAX)
+        .unwrap_or_default()
+        .finish(text)
 }
 
 /// 正在收集行内文字的块。
@@ -663,6 +466,7 @@ enum Container {
 /// 解析过程中逐步收集块和行内文字的状态。
 #[derive(Debug, Default)]
 struct Builder<'s> {
+    placed: usize,
     /// 原文。
     source: &'s str,
     /// 当前事件在原文中的范围（`start..end`），以及在其中已经对照到哪里（见 [`locate`]）。
@@ -677,6 +481,9 @@ struct Builder<'s> {
     code_map: SourceMap,
     root: Vec<Block>,
     stack: Vec<Container>,
+    /// 还没结束的 Markdown 容器各自在 `stack` 中的层数（从 1 起），由外到内。其余是 HTML 标签
+    /// 打开的容器。
+    marked: Vec<usize>,
     inline: Option<(Leaf, Inline)>,
     /// 行内样式的栈：强调、链接等开始时压入，结束时弹出。
     styles: Vec<Style>,
@@ -701,6 +508,9 @@ struct Builder<'s> {
     sources: (Option<String>, Option<String>),
     /// 正在填的 HTML 表格单元格是 `<th>`（或者正在写 `<dt>`），压了一层粗体，结束时弹出。
     cell_style: bool,
+    /// 单元格里的标题开始时 `styles` 的层数和单元格文字的长度，标题或单元格结束时退回这一层样式，
+    /// 其间的文字成为单元格的锚点。
+    cell_heading: Option<(usize, usize)>,
     /// 正在收集的代码块是文件开头的 YAML front matter。
     front: bool,
     /// 当前顶层块在原文里的起点（字节偏移）。
@@ -718,6 +528,10 @@ struct Builder<'s> {
     /// 还没有落到段落或标题上的锚点（见 [`Inline::ids`]）：写在段落之外，或者所在的段落没有
     /// 文字，记到下一个段落或标题上。
     ids: Vec<String>,
+    /// 见 [`Markdown::linked`]。
+    linked: Vec<Range<usize>>,
+    /// 上一个块结束时是否有延续到其后的 HTML 状态（见 [`Builder::link_open_html`]）。
+    html_open: bool,
 }
 
 impl Builder<'_> {
@@ -930,6 +744,7 @@ impl Builder<'_> {
 
     /// 把块放进最内层的容器；没有打开的容器时作为顶层块。
     fn place(&mut self, block: Block) {
+        self.placed += 1;
         match self.stack.last_mut() {
             Some(
                 Container::Quote(_, blocks)
@@ -937,7 +752,7 @@ impl Builder<'_> {
                 | Container::Footnote(_, blocks)
                 | Container::Details(_, _, blocks),
             ) => blocks.push(block),
-            // 列表和表格里直接只会有项和行，不会走到这里。
+            // 列表和表格里直接只会有项和行；HTML 单元格中需单独成块的图、列表和引用也放在顶层。
             Some(Container::List(..) | Container::Table(..)) | None => {
                 self.root.push(block);
                 self.ranges.push(self.start_at..self.end.max(self.start_at));
@@ -946,6 +761,7 @@ impl Builder<'_> {
     }
 
     fn finish_inline(&mut self) {
+        self.end_cell_heading();
         self.soft = false;
         for style in &mut self.styles {
             style.color = 0;
@@ -964,7 +780,7 @@ impl Builder<'_> {
         if matches!(leaf, Leaf::Paragraph | Leaf::Loose | Leaf::Heading(_)) {
             let waiting = std::mem::take(&mut self.ids);
             inline.ids.splice(0..0, waiting);
-        } else {
+        } else if leaf != Leaf::Cell {
             self.ids.append(&mut inline.ids);
         }
         match leaf {
@@ -1000,6 +816,67 @@ impl Builder<'_> {
         matches!(self.inline, Some((Leaf::Cell, _)))
     }
 
+    /// 单元格里另起一行：还没有文字时去掉开头的空白，已经在行首时不变。
+    fn cell_line(&mut self) {
+        self.soft = false;
+        let inline = self.inline();
+        if inline.is_blank() {
+            inline.text.clear();
+            inline.runs.clear();
+            inline.map = SourceMap::default();
+        } else if !inline.text.ends_with('\n') {
+            self.text("\n", 0);
+        }
+    }
+
+    /// 单元格里的标题开始：另起一行，加粗到标题结束。
+    fn start_cell_heading(&mut self) {
+        self.end_cell_heading();
+        self.cell_line();
+        self.cell_heading = Some((self.styles.len(), self.inline().text.len()));
+        self.push_style(Style::STRONG, None);
+    }
+
+    /// 单元格里的标题结束，其中没有写结束标签的样式一并结束，标题的锚点留在单元格上。
+    fn end_cell_heading(&mut self) {
+        if let Some((depth, start)) = self.cell_heading.take() {
+            self.styles.truncate(depth);
+            if let Some((Leaf::Cell, inline)) = &mut self.inline {
+                let title = inline.text.get(start..).unwrap_or_default();
+                inline.ids.push(slug(title.trim()));
+            }
+        }
+    }
+
+    /// 单元格里的代码块（`lang` 为 math 时是公式），单独占若干行。`map` 是代码与原文的对照。
+    fn cell_code(&mut self, lang: &str, code: &str, mut map: SourceMap) {
+        self.cell_line();
+        map.truncate(code.len());
+        let plain = self.style();
+        let with = |flag| Style {
+            flags: plain.flags | flag,
+            ..plain
+        };
+        let inline = self.inline();
+        let at = inline.text.len();
+        if lang.eq_ignore_ascii_case("math") {
+            inline.push(code, with(Style::MATH));
+        } else {
+            // 换行不带代码样式，每行代码各有左右留白，起点对齐。
+            for line in code.split_inclusive('\n') {
+                let text = line.trim_end_matches('\n');
+                inline.push(text, with(Style::CODE));
+                inline.push(&line[text.len()..], plain);
+            }
+        }
+        for a in map.0 {
+            inline
+                .map
+                .push(at + a.text as usize, a.source as usize, a.len as usize);
+        }
+        self.cell_line();
+    }
+
     fn start_leaf(&mut self, leaf: Leaf) {
         self.finish_inline();
         self.inline = Some((leaf, Inline::default()));
@@ -1032,12 +909,30 @@ impl Builder<'_> {
         inline.push(IMAGE_MARK.encode_utf8(&mut [0; 4]), style);
     }
 
-    fn finish(mut self, source: &str) -> Markdown {
-        self.finish_inline();
-        // 没关上的容器（不会出现，pulldown-cmark 总是成对给出）按顺序收下。
-        while !self.stack.is_empty() {
-            self.end_any();
+    /// 记下与其他块相互影响的原文范围，与上一个相接时合并。
+    fn link_range(&mut self, range: Range<usize>) {
+        match self.linked.last_mut() {
+            Some(last) if range.start <= last.end => {
+                *last = last.start.min(range.start)..last.end.max(range.end);
+            }
+            _ => self.linked.push(range),
         }
+    }
+
+    /// 原文 `range` 处理完、没有正在收集的行内文字时调用：HTML 标签的对齐、样式或锚点延续到其后，
+    /// 或者从之前延续到这里时，记下这段范围。
+    fn link_open_html(&mut self, range: Range<usize>) {
+        let open = self.aligns.last().is_some_and(|a| *a != Align::None)
+            || self.style() != Style::default()
+            || !self.ids.is_empty()
+            || self.sources != (None, None);
+        if std::mem::replace(&mut self.html_open, open) || open {
+            self.link_range(range);
+        }
+    }
+
+    fn finish_blocks(&mut self, source: &str) -> usize {
+        self.end_html(0);
         let main = self.root.len();
         if !self.footnotes.is_empty() {
             self.root.push(Block::Rule(None));
@@ -1063,7 +958,12 @@ impl Builder<'_> {
                 self.ranges.push(range);
             }
         }
-        let has_toc = toc::contents(&mut self.root[..main]);
+        main
+    }
+
+    fn finish(mut self, source: &str) -> Markdown {
+        let main = self.finish_blocks(source);
+        let has_toc = toc::contents(&mut self.root[..main], |_, _| true).unwrap_or(false);
         for (block, range) in self.root.iter_mut().zip(&self.ranges) {
             rebase(block, range.start);
         }
@@ -1112,11 +1012,24 @@ impl Builder<'_> {
             leaves,
             len: source.len(),
             has_link_defs,
+            linked: self.linked,
             link_defs,
             has_toc,
             blank_lines: false,
             options: self.options,
         }
+    }
+
+    /// 结束第 `depth` 层之上没有写结束标签的 HTML 容器，内容按顺序收下。
+    fn end_html(&mut self, depth: usize) {
+        if !self.in_cell() {
+            self.finish_inline();
+        }
+        let in_html = std::mem::replace(&mut self.in_html, true);
+        while self.stack.len() > depth {
+            self.end_any();
+        }
+        self.in_html = in_html;
     }
 
     fn end_any(&mut self) {
@@ -1125,7 +1038,10 @@ impl Builder<'_> {
             Some(Container::List(..)) => TagEnd::List(false),
             Some(Container::Item(..)) => TagEnd::Item,
             Some(Container::Footnote(..)) => TagEnd::FootnoteDefinition,
-            Some(Container::Table(..)) => TagEnd::Table,
+            Some(Container::Table(..)) => {
+                self.end_html_row();
+                TagEnd::Table
+            }
             Some(Container::Details(..)) => return self.end_details(),
             None => return,
         };
@@ -1259,6 +1175,7 @@ fn collect_link_defs(source: &str) -> Option<std::sync::Arc<str>> {
 }
 
 mod blank;
+mod budget;
 pub mod cells;
 mod delims;
 mod emoji;
@@ -1274,11 +1191,14 @@ mod item;
 mod list;
 mod mark;
 mod parse_options;
+pub use budget::{parse_bounded_at, storage};
 mod shrink;
+mod source;
 pub mod syntax;
 mod table_math;
 mod toc;
 pub(crate) use html::named_entity;
+use source::locate;
 use syntax::{link_url, options};
 pub mod math;
 pub mod mermaid;

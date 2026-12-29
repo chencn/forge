@@ -29,16 +29,40 @@ pub(super) fn scope_of(command: &Command, all: &[Selection]) -> Scope {
 /// 按行操作的一组选区执行完 `transaction` 后，组内选区 `selection` 的新位置。
 ///
 /// 移动行、复制行整块平移，组内各选区移动同样的距离；删除行后都落到删除处；其余命令（缩进、
-/// 切换行注释等）按修改逐处映射。
+/// 切换行注释等）按修改逐处映射。同一行的几个光标合并行后都落到两段文本相接处。
 fn member_after(command: &Command, selection: Selection, transaction: &Transaction) -> Selection {
     match command {
         Command::MoveLines { .. } | Command::CopyLines { .. } => {
-            let delta = transaction.after.head as isize - transaction.before.head as isize;
+            // 整块的终点可能被限制在文本末尾之内，起点不会。
+            let delta = transaction.after.anchor as isize - transaction.before.anchor as isize;
             let moved = |pos: usize| pos.saturating_add_signed(delta);
             Selection::new(moved(selection.anchor), moved(selection.head))
         }
         Command::DeleteLine => transaction.after,
+        Command::JoinLines if transaction.after.is_empty() => transaction.after,
         _ => shift_selection(selection, &transaction.changes),
+    }
+}
+
+/// 缩进和切换注释的修改从前往后排列。选区之前的修改只累计位移，选区内及边界上的逐处映射。
+fn shift_line_members(selections: &mut [Selection], mut changes: &[Change]) {
+    let mut delta = 0isize;
+    for selection in selections {
+        while let Some((change, rest)) = changes.split_first() {
+            let removed = change.removed.chars().count();
+            if change.start + removed >= selection.from().saturating_add_signed(delta) {
+                break;
+            }
+            delta += change.inserted.chars().count() as isize - removed as isize;
+            changes = rest;
+        }
+        *selection = offset(*selection, delta);
+        for change in changes {
+            if change.start > selection.to() {
+                break;
+            }
+            *selection = shift_selection(*selection, std::slice::from_ref(change));
+        }
     }
 }
 
@@ -94,6 +118,13 @@ impl Positions {
         };
         if members.len() == 1 {
             self.selections[members.start] = transaction.after;
+        } else if !self.unordered
+            && matches!(
+                command,
+                Command::IndentLines | Command::Outdent | Command::ToggleComment
+            )
+        {
+            shift_line_members(&mut self.selections[members], changes);
         } else {
             for selection in &mut self.selections[members] {
                 *selection = member_after(command, *selection, transaction);

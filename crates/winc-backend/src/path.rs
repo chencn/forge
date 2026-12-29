@@ -16,6 +16,8 @@ use std::io;
 use std::path::{Component, Path, PathBuf};
 
 use crate::Target;
+use crate::host_path::windows_text;
+use crate::remote::{self, Host, Shell};
 
 /// 虚拟根所在的位置（Unix）：一个不是目录的设备文件，见模块说明。
 #[cfg(unix)]
@@ -176,15 +178,32 @@ pub fn display(path: &Path) -> Option<String> {
     Some(format!("{}:{remote}", location.target.as_str()))
 }
 
-/// 返回 `path` 在文件所在的机器上的写法：本机路径原样返回，虚拟路径返回远端的路径。
+/// 本机路径原样返回，虚拟路径返回其中远端的路径，Windows 主机上也以 `/` 开头（`/C:/…`）。
 ///
-/// 用于把路径交给用户（复制路径）或在远端执行的程序。不构成有效 UTF-8 的字节换成替换字符，
-/// 结果不能再换算回原路径。
+/// 交给用户或在远端执行的程序时用 [`host_text`]。不构成有效 UTF-8 的字节换成替换字符，结果
+/// 不能再换算回原路径。
 pub fn native_lossy(path: &Path) -> Cow<'_, str> {
     match locate(path) {
         None => path.to_string_lossy(),
         Some(location) => String::from_utf8_lossy(&location.path).into_owned().into(),
     }
+}
+
+/// 返回 `path` 在文件所在的机器上的写法，交给用户（复制路径）或那里的程序：Windows 主机上是
+/// `C:\…`（用 Git Bash 等登录时是 `C:/…`），其余同 [`native_lossy`]。
+///
+/// 没有到该主机的连接时不知道它的系统，按 [`native_lossy`] 返回。不等待网络，可以在界面线程上
+/// 调用。
+pub fn host_text(path: &Path) -> String {
+    let windows = locate(path).and_then(|at| {
+        let text = windows_text(&at.path)?;
+        Some(match remote::host(&at.target)? {
+            Host::Windows(Shell::Posix) => text,
+            Host::Windows(_) => text.replace('/', "\\"),
+            Host::Unix | Host::Macos | Host::Linux => return None,
+        })
+    });
+    windows.unwrap_or_else(|| native_lossy(path).into_owned())
 }
 
 /// 返回 `path` 相对于目录 `root` 的写法；不在 `root` 之下、两者不在同一台机器上时返回 `None`，
@@ -248,16 +267,27 @@ fn leading_target(components: &mut std::path::Components<'_>) -> Option<Target> 
 ///
 /// 本机与远端之间换算一次（见 `escape::carry`）：Windows 上远端的文件名在虚拟路径中经过转义，
 /// 复制到本机时还原，本机不允许的部分写成 `%XX`（`50%25.txt` 为 `50%.txt`，`a?.md` 为
-/// `a%3F.md`）；本机的名字复制到远端时转义。同在本机、同在远端，以及其他系统上原样返回。
+/// `a%3F.md`）。复制到远端 Windows 主机时也先换成该系统可用的名字，再按本机需要转义。
 pub fn carry_name(name: &std::ffi::OsStr, from: &Path, to: &Path) -> std::ffi::OsString {
+    if let Some(dest) = locate(to)
+        && remote::host(&dest.target).is_some_and(Host::is_windows)
+        && locate(from).is_none_or(|src| src.target != dest.target)
+    {
+        let bytes = if is_remote(from) {
+            segment_bytes(name)
+        } else {
+            Some(crate::host_path::bytes(name))
+        };
+        if let Some(bytes) = bytes {
+            return segment_name(crate::escape::windows_name(&bytes).as_bytes());
+        }
+    }
     #[cfg(windows)]
     if let Some(carried) =
         (name.to_str()).and_then(|text| crate::escape::carry(text, is_remote(from), is_remote(to)))
     {
         return carried.into();
     }
-    #[cfg(not(windows))]
-    let _ = (from, to);
     name.to_owned()
 }
 

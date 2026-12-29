@@ -86,7 +86,7 @@ pub fn write(keys: &[Key]) -> String {
 /// 解析以 `<` 开头的 `text` 起始处的尖括号记法，返回按键与记法占用的字节数。
 ///
 /// 起始处不是合法的记法时返回 `None`。
-fn special(text: &str) -> Option<(Key, usize)> {
+pub(crate) fn special(text: &str) -> Option<(Key, usize)> {
     let body = text.strip_prefix('<')?;
     let (mods, rest) = split_mods(body);
     // 修饰键之后紧跟 `>` 时，该 `>` 是按键的字符，其后还需要一个右尖括号（`<C->>`）。

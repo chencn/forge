@@ -2,11 +2,12 @@
 //!
 //! 重新解析的窗口向两侧扩展到与相邻块隔着空行的位置；窗口的解析结果替换其中的块，之后的块
 //! 只平移位置和行号。改动可能影响窗口之外的结构时不做局部解析，由调用方解析全文：YAML 头、
-//! 脚注、链接引用定义、围栏和 HTML 块、目录中的标题，以及跨空行延续的列表。
+//! 脚注、链接引用定义、围栏和 HTML 块、延续到其他块的 HTML 对齐和样式、目录中的标题，以及跨空行
+//! 延续的列表。
 
 use std::ops::Range;
 
-use super::{Block, LeafRange, Markdown, parse_with};
+use super::{Block, Inline, LeafRange, Markdown, parse_with};
 
 /// 返回原文中是否可能有链接引用定义（`[id]: url`，脚注除外）。
 ///
@@ -59,12 +60,12 @@ fn indent(gap: &str) -> usize {
     gap.rfind('\n').map_or(0, |at| gap.len() - at - 1)
 }
 
-/// 返回块 `block` 的第一行是否可能缩进：顶层段落的范围从行首算起，缩进在范围之内，段落的
-/// 文字因而不从范围的起点开始。
+/// 返回块 `block` 的第一行是否可能缩进：顶层段落和段落中的公式块的范围从行首算起，缩进在范围
+/// 之内，文字因而不从范围的起点开始。
 ///
 /// 以 `**` 这类标记开头的段落同样命中；误判时只是不做局部解析。
 fn starts_indented(block: &Block) -> bool {
-    matches!(block, Block::Paragraph(inline) if inline.source > 0)
+    matches!(block, Block::Paragraph(Inline { source, .. }) | Block::Math(_, source) if *source > 0)
 }
 
 /// 返回原文 `text` 的开头能否接在前面的列表之后：缩进（列表项的后续内容），或可能是列表标记。
@@ -218,6 +219,18 @@ impl Markdown {
         if old_start > old_edit.start || old_end < old_edit.end {
             return None;
         }
+        // HTML 表格单元格里的列表、引用排在表格之前，表格的范围仍包含它们。
+        if self.ranges[first..body].iter().any(|r| r.start < old_start) {
+            return None;
+        }
+        // 改动可能去掉标记，因此按改动前的范围判断。
+        if self
+            .linked
+            .iter()
+            .any(|r| r.start < old_end && r.end > old_start)
+        {
+            return None;
+        }
         let replaced = &self.blocks[first..end];
         let heading = |b: &Block| matches!(b, Block::Heading(..));
         if replaced.iter().any(block_may_affect_boundary)
@@ -235,8 +248,24 @@ impl Markdown {
             // 单独解析时开头的 `---` 会被当作元数据。
             || window.starts_with("---")
             || reaches_outside(&window)
+            // 文首的分隔线与窗口中的 `---` 之间会成为元数据。
+            || (self.ranges[0].start == 0
+                && matches!(self.blocks[0], Block::Rule(_))
+                && window.lines().any(|l| matches!(l.trim_end(), "---" | "...")))
         {
             return None;
+        }
+        // 代码块、公式块的范围不含末尾的换行，间隔只有一个换行时与窗口相接：公式与其后的文字属于
+        // 同一段，代码块之后的空行是两块之间的分隔，单独解析时会多出一个空段落。
+        if first > 0 && gap_before.matches('\n').count() == 1 {
+            let joined = match self.blocks[first - 1] {
+                Block::Math(..) => true,
+                Block::Code { .. } => window.lines().next().is_none_or(|l| l.trim().is_empty()),
+                _ => false,
+            };
+            if joined {
+                return None;
+            }
         }
         // 前一块是列表时，窗口的开头可能接在列表之后。
         let list = |b: &Block| matches!(b, Block::List(..));
@@ -307,10 +336,11 @@ impl Markdown {
         })
     }
 
-    /// 把原文的 `old_edit` 换成 `new_edit` 后，只重新解析改动所在的顶层块；返回是否已更新。
+    /// 把原文的 `old_edit` 换成 `new_edit` 后，只重新解析改动所在的顶层块。
+    /// 成功时返回能否沿用各块的标题列表和分节信息。
     ///
     /// 结果与全文解析（及 [`Markdown::with_blank_lines`]）逐项相同，其余块原样保留。改动可能影响
-    /// 窗口之外的结构，或窗口超过 `max_window` 字节时不做改动并返回 `false`，调用方应解析全文。
+    /// 窗口之外的结构，或窗口超过 `max_window` 字节时不做改动并返回 `None`，调用方应解析全文。
     /// `new_len` 是改动后原文的字节数；`line_of_byte`、`slice` 读取改动后的原文：字节位置所在的
     /// 行（从 0 起）和一段字节范围的文字。
     pub fn reparse_local(
@@ -319,10 +349,8 @@ impl Markdown {
         (new_len, max_window): (usize, usize),
         line_of_byte: impl Fn(usize) -> usize,
         slice: impl Fn(Range<usize>) -> String,
-    ) -> bool {
-        let Some(plan) = self.plan_local(edit, (new_len, max_window), &line_of_byte, &slice) else {
-            return false;
-        };
+    ) -> Option<bool> {
+        let plan = self.plan_local(edit, (new_len, max_window), &line_of_byte, &slice)?;
         let LocalPlan {
             blocks,
             body,
@@ -361,6 +389,9 @@ impl Markdown {
             for leaf in &mut self.leaves[leaves.end..] {
                 leaf.range = shift_range(&leaf.range, byte_delta);
             }
+            for range in self.linked.iter_mut().filter(|r| r.start >= old.end) {
+                *range = shift_range(range, byte_delta);
+            }
         }
 
         // 换上窗口的解析结果，位置换算为相对于全文。
@@ -371,13 +402,18 @@ impl Markdown {
             range: l.range.start + at..l.range.end + at,
             ..l
         });
+        let keep_sections = blocks.len() == new_blocks.len()
+            && self.blocks[blocks.clone()]
+                .iter()
+                .chain(&new_blocks)
+                .all(|b| !matches!(b, Block::Heading(..)));
         self.blocks.splice(blocks.clone(), new_blocks);
         self.hashes.splice(blocks.clone(), new_hashes);
         self.ranges.splice(blocks.clone(), new_ranges);
         self.lines.splice(blocks, new_lines);
         self.leaves.splice(leaves, new_leaves);
         self.len = new_len;
-        true
+        Some(keep_sections)
     }
 }
 

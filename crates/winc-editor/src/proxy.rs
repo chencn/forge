@@ -45,6 +45,9 @@ pub fn configure(config: &Config) {
     *SETTINGS.lock().unwrap_or_else(PoisonError::into_inner) = Settings::from_config(config);
 }
 
+/// 不经过代理的本机地址。
+const LOOPBACK: &str = "localhost,127.0.0.1,::1";
+
 /// 系统的代理设置中联网的命令用得上的部分。
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 struct SystemProxy {
@@ -89,7 +92,12 @@ impl SystemProxy {
 /// `*.example.com`、`*example.com` 去掉通配符成为后缀；地址前缀 `10.*`、`192.168.*` 和不完整的
 /// 网段 `169.254/16` 补成完整的网段（见 [`network`]）。写不成 `no_proxy` 的条目（`172.2*`、
 /// Windows 的 `<local>`）略去，这些地址仍经过代理。
+///
+/// 系统的列表通常不列出本机地址，这里总是加上。Windows 的列表含有 `<-loopback>` 时表示本机地址
+/// 也经过代理，此时不加。
 fn no_proxy(bypass: &[String]) -> String {
+    let through = bypass.iter().any(|entry| entry.trim() == "<-loopback>");
+    let loopback = (!through).then(|| LOOPBACK.to_owned());
     let hosts = bypass.iter().filter_map(|entry| {
         let entry = entry.trim();
         if let Some(network) = network(entry) {
@@ -99,7 +107,11 @@ fn no_proxy(bypass: &[String]) -> String {
         let plain = !host.is_empty() && !host.contains(['*', '/', '<']);
         plain.then(|| host.to_owned())
     });
-    hosts.collect::<Vec<_>>().join(",")
+    loopback
+        .into_iter()
+        .chain(hosts)
+        .collect::<Vec<_>>()
+        .join(",")
 }
 
 /// 把写成地址前缀的例外换成网段：`10.*` 是 `10.0.0.0/8`，`192.168.*` 是 `192.168.0.0/16`，
@@ -343,12 +355,26 @@ fn configured_with(command: &Command, inherited: impl Fn(&str) -> Option<OsStrin
         .any(|name| variable(command, name, &inherited).is_some_and(|value| !value.is_empty()))
 }
 
-/// 系统代理只补充没有代理变量的命令。
+/// 系统代理只补充没有代理变量的命令，已有的例外列表接在系统的例外之后。
 fn apply_system(command: &mut Command, inherited: impl Fn(&str) -> Option<OsString>) {
-    if !configured_with(command, inherited) {
-        for (name, value) in cached_proxy().vars() {
-            command.env(name, value);
+    if configured_with(command, &inherited) {
+        return;
+    }
+    let own = variable(command, "no_proxy", &inherited)
+        .or_else(|| variable(command, "NO_PROXY", &inherited))
+        .filter(|own| !own.is_empty());
+    for (name, value) in cached_proxy().vars() {
+        let mut value = OsString::from(value);
+        if let Some(own) = own.as_ref().filter(|_| name == "no_proxy") {
+            // 单独的 `*` 表示全部地址，和其他条目写在一起时不起作用。
+            if own == "*" {
+                value.clear();
+            } else {
+                value.push(",");
+            }
+            value.push(own);
         }
+        command.env(name, value);
     }
 }
 
@@ -364,8 +390,7 @@ fn apply_custom(
         }
     }
     if variable(command, "no_proxy", &inherited).is_none() {
-        let bypass = variable(command, "NO_PROXY", &inherited)
-            .unwrap_or_else(|| "localhost,127.0.0.1,::1".into());
+        let bypass = variable(command, "NO_PROXY", &inherited).unwrap_or_else(|| LOOPBACK.into());
         command.env("no_proxy", bypass);
     }
 }

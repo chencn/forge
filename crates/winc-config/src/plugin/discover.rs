@@ -36,6 +36,14 @@ pub struct SystemList {
     listed: Vec<(String, Vec<String>)>,
 }
 
+impl From<Vec<String>> for SystemList {
+    fn from(items: Vec<String>) -> Self {
+        Self {
+            listed: vec![("default".to_owned(), items)],
+        }
+    }
+}
+
 impl SystemList {
     /// 返回在系统 `platform` 上使用的列表：该系统自己的列表，没有时为 `default` 的列表。系统
     /// 未知时使用 `default` 的列表。
@@ -56,7 +64,11 @@ impl SystemList {
 
     /// 读取数组或按系统取值的对象，`valid` 检查每一项，`reason` 给出不合格的原因。问题的位置
     /// 相对于该值。
-    fn parse(value: &Json, valid: fn(&str) -> bool, reason: fn(String) -> Reason) -> ParseList {
+    pub(super) fn parse(
+        value: &Json,
+        valid: fn(&str) -> bool,
+        reason: fn(String) -> Reason,
+    ) -> ParseList {
         let list = |items: &Json| -> Result<Vec<String>, Issue> {
             let items = (items.as_array()).ok_or(Issue::from(Reason::Type(Expected::Strings)))?;
             if items.len() > MAX_DISCOVER_PATTERNS {
@@ -79,9 +91,7 @@ impl SystemList {
             Ok(out)
         };
         let Some(object) = value.as_object() else {
-            return Ok(Self {
-                listed: vec![("default".to_owned(), list(value)?)],
-            });
+            return Ok(Self::from(list(value)?));
         };
         if object.is_empty() {
             return Err(Reason::Empty.into());
@@ -99,7 +109,7 @@ impl SystemList {
     }
 }
 
-type ParseList = Result<SystemList, Issue>;
+pub(super) type ParseList = Result<SystemList, Issue>;
 
 /// 一个可以按系统分别给出的非空字符串。
 #[derive(Debug, Clone, PartialEq, Eq)]

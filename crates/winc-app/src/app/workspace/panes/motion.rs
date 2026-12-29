@@ -38,6 +38,7 @@ impl App {
             return;
         };
         self.declare_base(&mut renderer);
+        self.prepare_background_hover();
         let scrolled = self.begin_scroll_frame();
         let mut before = None;
         renderer.draw(|frame| {

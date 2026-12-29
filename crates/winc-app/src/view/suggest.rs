@@ -10,7 +10,7 @@ use super::*;
 use crate::app::preview::markdown::slash::QUICK_COUNT;
 use crate::app::preview::markdown::suggest::Hit;
 use crate::app::preview::markdown::suggest::SUGGEST_VISIBLE;
-use crate::app::{GRID_COLS, MenuIcon, POPUP_PAD, ScrollArea};
+use crate::app::{GRID_COLS, POPUP_PAD, ScrollArea};
 
 mod doc;
 
@@ -45,6 +45,7 @@ pub(super) fn draw_suggest(app: &mut App, frame: &mut Frame<'_>) {
     };
     let suggest = &app.preview.markdown.suggest;
     if suggest.at.is_none() || suggest.hits.is_empty() {
+        app.preview.markdown.suggest.rows = 0;
         return;
     }
     let n = suggest.hits.len();
@@ -78,13 +79,30 @@ pub(super) fn draw_suggest(app: &mut App, frame: &mut Frame<'_>) {
     let w = (text_x + widest + PAD + ROW_INSET)
         .clamp(min_w, WIDTH.1)
         .min(area.w - 2.0 * MARGIN);
-    let shown = list_len.min(SUGGEST_VISIBLE);
-    let scrolls = list_len > shown;
     let grid_h = if quick {
         grid_height_for(QUICK_COUNT)
     } else {
         0.0
     };
+    let height = |rows: usize| {
+        let sep = if quick && rows > 0 { QUICK_SEP } else { 0.0 };
+        2.0 * POPUP_PAD + grid_h + sep + rows as f32 * LIST_ROW
+    };
+    let want = list_len.min(SUGGEST_VISIBLE);
+    let below = caret.bottom() + 4.0;
+    let room_below = area.bottom() - MARGIN - below;
+    let room_above = caret.y - 4.0 - (area.y + MARGIN);
+    // 两侧都放不下时放在空间较大的一侧，并减少可见行数，不遮挡光标所在的行。
+    let down =
+        height(want) <= room_below || (height(want) > room_above && room_below >= room_above);
+    let room = if down { room_below } else { room_above };
+    let rows = (1..=SUGGEST_VISIBLE)
+        .rev()
+        .find(|&rows| height(rows) <= room)
+        .unwrap_or(1);
+    app.preview.markdown.suggest.rows = rows;
+    let shown = want.min(rows);
+    let scrolls = list_len > shown;
     let strip_h = if quick {
         grid_h + if shown > 0 { QUICK_SEP } else { 0.0 }
     } else {
@@ -94,12 +112,7 @@ pub(super) fn draw_suggest(app: &mut App, frame: &mut Frame<'_>) {
     let x = (caret.x - text_x)
         .min(area.right() - MARGIN - w)
         .max(area.x + MARGIN);
-    let below = caret.bottom() + 4.0;
-    let y = if below + h <= area.bottom() - MARGIN {
-        below
-    } else {
-        (caret.y - 4.0 - h).max(area.y + MARGIN)
-    };
+    let y = if down { below } else { caret.y - 4.0 - h };
     let card = Rect::new(x.round(), y.round(), w.round(), h);
     let palette = std::sync::Arc::clone(&app.palette);
     let p = &*palette;
@@ -209,8 +222,7 @@ pub(super) fn draw_suggest(app: &mut App, frame: &mut Frame<'_>) {
             }
             // 标题使用 Markdown 文件的图标。
             _ => {
-                let (glyph, colors) = winc_theme::file_kind(if headings { "a.md" } else { &name });
-                let icon = MenuIcon::File(glyph, colors);
+                let icon = app_ref.file_menu_icon(if headings { "a.md" } else { &name });
                 let (iw, ih) = icon.size();
                 let at = (column + (ICON - iw) / 2.0, cy - ih / 2.0);
                 app_ref.draw_menu_icon(frame, icon, at, clip);

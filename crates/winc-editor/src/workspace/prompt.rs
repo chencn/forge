@@ -31,8 +31,8 @@ pub const MAX_PROMPT_BYTES: usize = 1 << 20;
 pub fn prompt_folder_paths(dir: &Path, limit: usize) -> io::Result<Vec<PathBuf>> {
     let stop = AtomicBool::new(false);
     if winc_backend::is_remote(dir) {
-        let probes = probe_remote(dir, &[String::new()], None, &stop);
-        let Some(Probe::Dir { files, .. }) = probes.and_then(|mut found| found.pop()) else {
+        let probes = probe_remote(dir, &[String::new()], None, None, &stop);
+        let Some(Probe::Dir { files, .. }) = probes.and_then(|(mut found, _)| found.pop()) else {
             return Err(io::Error::other("remote folder listing failed"));
         };
         return Ok(files

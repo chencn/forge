@@ -3,6 +3,37 @@
 //! 收起的块不排版，见 `laid::hidden_blocks`；光标所在的一节始终显示。
 
 use super::*;
+use winc_preview::markdown::{Block, Inline, slug};
+
+/// 返回 `parsed` 中锚点 `key`（已解码，小写）所在的顶层块的序号，收起的一节和折叠块中的同样
+/// 查找。没有时为 `None`。
+pub(super) fn anchor_block(parsed: &Markdown, key: &str) -> Option<usize> {
+    let mut titles = parsed.heading_keys().into_iter();
+    (titles.position(|k| k.as_deref() == Some(key)))
+        .or_else(|| parsed.blocks.iter().position(|b| b.any(&has_anchor(key))))
+}
+
+/// 返回判断一个块自身是否带有锚点 `key` 的函数，锚点的含义同 [`laid::anchor_box`]。
+fn has_anchor(key: &str) -> impl Fn(&Block) -> bool {
+    let reference = key.strip_prefix("fnref-").map(|n| format!("#fn-{n}"));
+    move |block| {
+        let named = |inline: &Inline| match &reference {
+            Some(url) => inline.links.contains(url),
+            None => inline.ids.iter().any(|id| id == key),
+        };
+        match block {
+            Block::Heading(_, inline) => {
+                named(inline) || (reference.is_none() && slug(&inline.text) == key)
+            }
+            Block::Paragraph(inline)
+            | Block::Details {
+                summary: inline, ..
+            } => named(inline),
+            Block::Table(_, rows, _) => rows.iter().flatten().any(named),
+            _ => false,
+        }
+    }
+}
 
 impl App {
     /// 收起或展开键为 `key` 的标题（见 `Markdown::sections`）。收起时光标在这一节里的移到
@@ -25,43 +56,66 @@ impl App {
         self.request_redraw();
     }
 
-    /// 锚点 `anchor`（未解码）位于收起的一节中时展开包含它的各节，排版后跳转；返回是否展开了。
+    /// 锚点 `anchor`（未解码）位于收起的一节或折叠块中时展开包含它的各层，排版后跳转。返回是否
+    /// 展开了。
     pub(in crate::app) fn unfold_to_anchor(&mut self, anchor: &str) -> bool {
-        let key = crate::app::preview::markdown::percent_decode(anchor).to_lowercase();
-        let (Some(id), Some(parsed)) = (
-            self.editor.active().map(|d| d.id),
-            self.preview.markdown.parsed.as_ref(),
-        ) else {
+        let Some(id) = self.editor.active().map(|d| d.id) else {
             return false;
         };
-        let Some(block) = parsed
-            .heading_keys()
-            .iter()
-            .position(|k| k.as_ref() == Some(&key))
+        if !self.open_around_anchor(id, anchor) {
+            return false;
+        }
+        self.track_navigation();
+        let from = self.markdown_top_line();
+        self.preview.markdown.pending_anchor = Some((id, anchor.to_owned(), from));
+        true
+    }
+
+    /// 展开文档 `id` 中包含锚点 `anchor`（未解码）的收起的各节和折叠块，其余的不变。返回是否展开
+    /// 了。
+    pub(super) fn open_around_anchor(&mut self, id: DocumentId, anchor: &str) -> bool {
+        let key = percent_decode(anchor).to_lowercase();
+        let md = &mut self.preview.markdown;
+        let Some((parsed, block)) =
+            (md.parsed.as_ref()).and_then(|parsed| Some((parsed, anchor_block(parsed, &key)?)))
         else {
             return false;
         };
-        let Some(folds) = self.preview.markdown.folds.get_mut(&id) else {
-            return false;
-        };
-        let around: Vec<String> = (parsed.sections().into_iter().enumerate())
-            .filter_map(|(i, s)| s.filter(|s| i < block && block < s.end))
-            .map(|s| s.key)
-            .filter(|k| folds.contains(k))
-            .collect();
-        if around.is_empty() {
-            return false;
+        let mut opened = false;
+        if let Some(folds) = md.folds.get_mut(&id) {
+            for (i, section) in parsed.sections().into_iter().enumerate() {
+                if let Some(section) = section.filter(|s| i < block && block < s.end) {
+                    opened |= folds.remove(&section.key);
+                }
+            }
+            if folds.is_empty() {
+                md.folds.remove(&id);
+            }
         }
-        for k in &around {
-            folds.remove(k);
+        // 内容相同的顶层块按序号区分开合状态，与排版时一致。
+        let hash = parsed.hashes[block];
+        let repeat = parsed.hashes[..block].iter().filter(|&&h| h == hash);
+        let closed = winc_typeset::closed_around(
+            &parsed.blocks[block],
+            repeat.count() as u32,
+            &md.toggled,
+            &has_anchor(&key),
+        );
+        for id in &closed {
+            if !md.toggled.remove(id) {
+                md.toggled.insert(*id);
+            }
         }
-        if folds.is_empty() {
-            self.preview.markdown.folds.remove(&id);
+        // 各层折叠块在同一个顶层块中，按最外层的一个重排这一块。
+        if let Some(id) = closed.first() {
+            md.toggled_now = Some(format!("{}{id:x}", laid::DETAILS));
+            opened = true;
         }
-        self.preview.markdown.refold = true;
-        self.preview.markdown.pending_anchor = Some((id, anchor.to_owned()));
-        self.request_redraw();
-        true
+        if opened {
+            md.refold = true;
+            self.request_redraw();
+        }
+        opened
     }
 
     /// 光标在键为 `key` 的一节里时移到标题末尾。

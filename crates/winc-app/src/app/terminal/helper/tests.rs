@@ -149,7 +149,7 @@ fn a_folder_on_a_remote_host_opens_ssh_into_it() {
                 "22022",
                 "me@devbox",
                 "--",
-                r"cd '/srv/it'\''s here' && exec $SHELL -l",
+                r"cd '/srv/it'\''s here' && exec env 'COLORTERM=truecolor' $SHELL -l",
             ]
         );
         assert_eq!(cwd, "");
@@ -158,7 +158,14 @@ fn a_folder_on_a_remote_host_opens_ssh_into_it() {
     let plain = winc_backend::Target::new("devbox").unwrap();
     let root = winc_backend::virtual_path(&plain, b"/");
     let (_, args, _) = launched(None, root.to_str().unwrap(), false);
-    assert_eq!(args[3..], ["devbox", "--", "cd '/' && exec $SHELL -l"]);
+    assert_eq!(
+        args[3..],
+        [
+            "devbox",
+            "--",
+            "cd '/' && exec env 'COLORTERM=truecolor' $SHELL -l",
+        ]
+    );
 }
 
 #[test]
@@ -237,7 +244,7 @@ fn a_windows_host_gets_a_command_its_login_shell_understands() {
     );
     assert_eq!(
         command(Shell::PowerShell, None),
-        r"Set-Location -LiteralPath 'C:\Users\me\My App'; & 'powershell.exe' '-NoLogo'"
+        r"$env:COLORTERM = 'truecolor'; Set-Location -ErrorAction Stop -LiteralPath 'C:\Users\me\My App'; & (Get-Process -Id $PID).Path -NoLogo"
     );
     // 含空格的程序路径：cmd 中加双引号，PowerShell 中加单引号并经调用运算符启动。
     let bash = Some(r#""C:\Program Files\Git\bin\bash.exe" --login -i"#);
@@ -247,7 +254,7 @@ fn a_windows_host_gets_a_command_its_login_shell_understands() {
     );
     assert_eq!(
         command(Shell::PowerShell, bash),
-        r"Set-Location -LiteralPath 'C:\Users\me\My App'; & 'C:\Program Files\Git\bin\bash.exe' '--login' '-i'"
+        r"$env:COLORTERM = 'truecolor'; Set-Location -ErrorAction Stop -LiteralPath 'C:\Users\me\My App'; & 'C:\Program Files\Git\bin\bash.exe' '--login' '-i'"
     );
 }
 

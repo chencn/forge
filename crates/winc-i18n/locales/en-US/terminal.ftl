@@ -2,12 +2,16 @@
 
 terminal-dock-bottom = Dock to bottom
 terminal-dock-right = Dock to right
+terminal-tabs-top = Tabs at top
+terminal-tabs-right = Tabs on right
 terminal-maximize-panel = Maximize panel
 terminal-restore-panel = Restore panel
 terminal-move-to-editor = Move terminal to editor area
 terminal-move-to-panel = Move terminal to panel
 terminal-tab-default-name = Terminal
 terminal-new = New Terminal
+terminal-more = More Actions
+terminal-switch = Switch Terminal
 terminal-module-disabled = The terminal module isn’t enabled
 
 ## Terminal helper

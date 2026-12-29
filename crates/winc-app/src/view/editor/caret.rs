@@ -126,7 +126,177 @@ fn clamp_lines(range: &Range<usize>, lines: &Range<usize>) -> Range<usize> {
     range.start.max(lines.start)..range.end.min(lines.end)
 }
 
+/// 自动换行时一行在屏幕上的各段，同一行上的多个选区共用。
+pub(super) struct WrappedLine {
+    line: usize,
+    /// 该行第一段的顶边。
+    y: f64,
+    /// 可见段及上下各一段（用于判断圆角）的段号。
+    parts: Range<usize>,
+    /// 按整行断开的长行只取上述各段。其他行为 `None`，内容在 `chars` 和 `breaks` 中。
+    window: Option<Arc<winc_editor::LineWindow>>,
+    /// 行首的字符，最多 [`MAX_LINE_CHARS`] 个。
+    chars: Vec<char>,
+    breaks: winc_core::wrap::Breaks,
+    /// 行首的字符是否不是整行。
+    truncated: bool,
+    /// 窗口（没有窗口时为该行）第一个字符的位置。
+    start: usize,
+    /// 行末位置。
+    end: usize,
+}
+
+impl WrappedLine {
+    /// 读取第 `line` 行：`y` 是第一段的顶边，`line_start` 是行首位置，`content` 是逐行读取的内容，
+    /// `chars` 是可以复用的缓冲区。
+    fn read(
+        app: &App,
+        (line, y): (usize, f64),
+        line_start: usize,
+        content: &str,
+        mut chars: Vec<char>,
+    ) -> Self {
+        let doc = app.editor.active().expect("调用方保证有当前文档");
+        // 按整行断开的长行可达数千段，只取可见段及上下各一段。
+        let count = doc.rows_of(line);
+        let shown = visible_parts(y, count, app.layout.text, app.fonts.line_height);
+        let parts = shown.start.saturating_sub(1)..(shown.end + 1).min(count);
+        let window = (count > 1 && exceeds_head(content))
+            .then(|| doc.line_window(line, parts.clone()))
+            .flatten();
+        chars.clear();
+        let mut truncated = false;
+        let mut breaks = winc_core::wrap::Breaks::default();
+        if window.is_none() {
+            chars.extend(content.chars().take(MAX_LINE_CHARS + 1));
+            truncated = chars.len() > MAX_LINE_CHARS;
+            chars.truncate(MAX_LINE_CHARS);
+            breaks = fit_breaks(doc.line_breaks(line), chars.len());
+        }
+        let (start, len) = match &window {
+            Some(w) => (line_start + w.col, w.chars.len()),
+            None => (line_start, chars.len()),
+        };
+        Self {
+            line,
+            y,
+            parts,
+            window,
+            chars,
+            breaks,
+            truncated,
+            start,
+            end: line_end(doc.text(), line, start, len, truncated),
+        }
+    }
+
+    /// 确保 `held` 中是第 `line` 行，`y` 是该行第一段的顶边。
+    pub(super) fn hold<'a>(
+        held: &'a mut Option<Self>,
+        app: &App,
+        line: usize,
+        y: f64,
+    ) -> Option<&'a Self> {
+        if held.as_ref().is_none_or(|h| h.line != line) {
+            let mut chars = held.take().map_or_else(Vec::new, |h| h.chars);
+            let text = app.editor.active().expect("调用方保证有当前文档").text();
+            text.visit_lines(line, MAX_LINE_BYTES, |line, line_start, content| {
+                let chars = std::mem::take(&mut chars);
+                *held = Some(Self::read(app, (line, y), line_start, content, chars));
+                ControlFlow::Break(())
+            });
+        }
+        held.as_ref()
+    }
+
+    /// 返回（字符，断点，第一段的段号，是否延伸到行尾）。
+    fn content(&self) -> (&[char], &winc_core::wrap::Breaks, usize, bool) {
+        match self.window.as_deref() {
+            Some(w) => (&w.chars, &w.breaks, w.part, w.ends),
+            None => (&self.chars, &self.breaks, 0, true),
+        }
+    }
+
+    /// 返回 `parts` 各段的位置范围（左闭右开），含最后一段时没有上限。
+    pub(super) fn shown(&self) -> Range<usize> {
+        let (chars, breaks, first_part, ends) = self.content();
+        let first = self.parts.start.saturating_sub(first_part);
+        let end = self.parts.end.saturating_sub(first_part);
+        let from = breaks.start_of(first.min(breaks.rows() - 1));
+        let to = match end < breaks.rows() {
+            true => self.start + breaks.start_of(end),
+            false if ends => usize::MAX,
+            false => self.start + chars.len(),
+        };
+        self.start + from..to
+    }
+
+    /// 把选区 `selection` 涉及的各段及上下各一段加入 `rows`：（y，选中部分的 x 范围）。
+    fn spans(
+        &self,
+        app: &App,
+        selection: Selection,
+        origin_x: f32,
+        rows: &mut Vec<(f32, Option<(f32, f32)>)>,
+    ) {
+        let doc = app.editor.active().expect("调用方保证有当前文档");
+        let (chars, breaks, first_part, ends) = self.content();
+        let rule = doc.cell_rule(doc.tab_width(app.editor.tab_width));
+        // 按窗口读取的长行和截断的行没有内联提示。
+        let gaps = match self.window.is_none() && !self.truncated {
+            true => doc.inlay_gaps(self.line),
+            false => text::Gaps::NONE,
+        };
+        let len = chars.len();
+        let part_at = |pos: usize| first_part + breaks.row_of(pos.saturating_sub(self.start));
+        let touched = part_at(selection.from()).saturating_sub(1)..part_at(selection.to()) + 2;
+        let parts = touched.start.max(self.parts.start)..touched.end.min(self.parts.end);
+        for (whole_part, part) in parts
+            .filter_map(|p| Some((p, p.checked_sub(first_part)?)))
+            .filter(|&(_, part)| part < breaks.rows())
+        {
+            let r = breaks.range(part, len);
+            let r = r.start.min(len)..r.end.min(len);
+            let (a, b) = (self.start + r.start, self.start + r.end);
+            let last = ends && part + 1 == breaks.rows();
+            // 该段的末尾：最后一段为行尾，其他段到下一段的开头（不含）。
+            let end = if last { self.end } else { b };
+            let layout = text::RowX::segment(
+                &chars[r.clone()],
+                breaks.indent_units(part),
+                rule,
+                gaps,
+                r.start,
+            );
+            let x_at = |pos: usize| {
+                app.metrics
+                    .text_x(origin_x)
+                    .x(layout.x_of(pos.saturating_sub(a)))
+            };
+            // 最后一段按行尾判断；其他段只检查该段内的字符。
+            let covered = if last {
+                selection.from() <= end && selection.to() > a
+            } else {
+                selection.from() < end && selection.to() > a
+            };
+            let span = covered.then(|| {
+                let x0 = x_at(selection.from().max(a));
+                let mut x1 = x_at(selection.to().min(end));
+                // 选区跨过行尾时多绘制一小截（0.6 个字符宽），表示换行符也被选中。
+                if last && selection.to() > end {
+                    x1 += app.metrics.cell * 0.6;
+                }
+                (x0, x1.max(x0 + 1.0))
+            });
+            let y = self.y + whole_part as f64 * f64::from(app.fonts.line_height);
+            rows.push((y as f32, span));
+        }
+    }
+}
+
 /// 绘制自动换行时的选区 `selection`：每一段一块，相邻的块连成一片。
+///
+/// `held` 是上一个选区读取的最后一行，同一行上的下一个选区不再读取。
 ///
 /// # Panics
 ///
@@ -138,20 +308,22 @@ pub(super) fn draw_wrapped_selection(
     segments: &[Range<usize>],
     origin_x: f32,
     row_y: &dyn Fn(usize) -> f64,
+    held: &mut Option<WrappedLine>,
 ) {
     let doc = app.editor.active().expect("调用方保证有当前文档");
     let text = doc.text();
-    let (cell, tab_width, clip, lh) = (
-        app.metrics.cell,
-        doc.tab_width(app.editor.tab_width),
-        app.layout.text,
-        app.fonts.line_height,
-    );
+    let (clip, lh) = (app.layout.text, app.fonts.line_height);
     // 屏幕上从上到下的每一段：（y，选中部分的 x 范围）。
     let mut rows: Vec<(f32, Option<(f32, f32)>)> = Vec::new();
-    let mut chars: Vec<char> = Vec::new();
     let lines = selection_lines(text, selection);
     for range in segments.iter().map(|r| clamp_lines(r, &lines)) {
+        if range.len() == 1 {
+            let y = row_y(range.start);
+            if let Some(line) = WrappedLine::hold(held, app, range.start, y) {
+                line.spans(app, selection, origin_x, &mut rows);
+            }
+            continue;
+        }
         if range.is_empty() {
             continue;
         }
@@ -159,76 +331,10 @@ pub(super) fn draw_wrapped_selection(
             if line >= range.end {
                 return ControlFlow::Break(());
             }
-            let y = row_y(line);
-            // 只测量可见段及上下各一段（用于判断圆角）。按整行断开的长行可达数千段，这类行只取
-            // 上述各段（行内窗口），以下位置均相对窗口开头 `line_start`。
-            let count = doc.rows_of(line);
-            let shown = visible_parts(y, count, clip, lh);
-            let parts = shown.start.saturating_sub(1)..(shown.end + 1).min(count);
-            let window = (count > 1 && exceeds_head(content))
-                .then(|| doc.line_window(line, parts.clone()))
-                .flatten();
-            let (chars, breaks, truncated) = match &window {
-                Some(w) => (&w.chars[..], w.breaks.clone(), false),
-                None => {
-                    chars.clear();
-                    chars.extend(content.chars().take(MAX_LINE_CHARS + 1));
-                    let truncated = chars.len() > MAX_LINE_CHARS;
-                    chars.truncate(MAX_LINE_CHARS);
-                    let breaks = fit_breaks(doc.line_breaks(line), chars.len());
-                    (&chars[..], breaks, truncated)
-                }
-            };
-            let (first_part, first_col, ends) =
-                (window.as_deref()).map_or((0, 0, true), |w| (w.part, w.col, w.ends));
-            // 按窗口读取的长行和截断的行没有内联提示。
-            let gaps = match window.is_none() && !truncated {
-                true => doc.inlay_gaps(line),
-                false => text::Gaps::NONE,
-            };
-            let line_start = line_start + first_col;
-            let len = chars.len();
-            let line_end = line_end(text, line, line_start, len, truncated);
-            for (whole_part, part) in parts
-                .filter_map(|p| Some((p, p.checked_sub(first_part)?)))
-                .filter(|&(_, part)| part < breaks.rows())
-            {
-                let r = breaks.range(part, len);
-                let r = r.start.min(len)..r.end.min(len);
-                let (a, b) = (line_start + r.start, line_start + r.end);
-                let last = ends && part + 1 == breaks.rows();
-                // 该段的末尾：最后一段为行尾，其他段到下一段的开头（不含）。
-                let end = if last { line_end } else { b };
-                let rule = doc.cell_rule(tab_width);
-                let layout = text::RowX::segment(
-                    &chars[r.clone()],
-                    breaks.indent_units(part),
-                    rule,
-                    gaps,
-                    r.start,
-                );
-                let x_at = |pos: usize| {
-                    app.metrics
-                        .text_x(origin_x)
-                        .x(layout.x_of(pos.saturating_sub(a)))
-                };
-                // 最后一段按行尾判断；其他段只检查该段内的字符。
-                let covered = if last {
-                    selection.from() <= end && selection.to() > a
-                } else {
-                    selection.from() < end && selection.to() > a
-                };
-                let span = covered.then(|| {
-                    let x0 = x_at(selection.from().max(a));
-                    let mut x1 = x_at(selection.to().min(end));
-                    // 选区跨过行尾时多绘制一小截（0.6 个字符宽），表示换行符也被选中。
-                    if last && selection.to() > end {
-                        x1 += cell * 0.6;
-                    }
-                    (x0, x1.max(x0 + 1.0))
-                });
-                rows.push(((y + whole_part as f64 * f64::from(lh)) as f32, span));
-            }
+            let chars = held.take().map_or_else(Vec::new, |h| h.chars);
+            let read = WrappedLine::read(app, (line, row_y(line)), line_start, content, chars);
+            read.spans(app, selection, origin_x, &mut rows);
+            *held = Some(read);
             ControlFlow::Continue(())
         });
     }
@@ -336,7 +442,7 @@ pub(super) fn draw_selection(
                 if let Some(c) = columns {
                     let to = selection.to().min(line_end) - line_start;
                     c.layout(
-                        slice,
+                        (slice, doc.open_field(line)),
                         rule.with_advance(text::Advance::GRID),
                         to,
                         &mut cells,
@@ -638,11 +744,12 @@ pub(in crate::view) fn caret_bar(app: &App, frame: &mut Frame<'_>, x: f32, y: f3
 ///
 /// 结果按（文档、版本号、光标位置）缓存：在大文件中向前查找需要读取多行，光标不动时无需每帧重算。
 pub(super) fn matching_brace(app: &mut App, index: usize) -> Option<(usize, usize)> {
-    let doc = &app.editor.documents[index];
+    let doc = &mut app.editor.documents[index];
     let key = BraceKey {
         doc: doc.id,
         revision: doc.revision,
         head: doc.selection.head,
+        syntax: doc.highlighter.syntax_revision(),
     };
 
     let pane = app.editor.panes.focused;
@@ -652,7 +759,7 @@ pub(super) fn matching_brace(app: &mut App, index: usize) -> Option<(usize, usiz
         return found;
     }
 
-    let found = movement::matching_bracket(doc.text(), doc.selection.head, BRACE_SCAN_LIMIT);
+    let found = doc.matching_bracket(BRACE_SCAN_LIMIT);
     app.caches.brace_cache.insert(pane, (key, found));
     found
 }

@@ -1,0 +1,12 @@
+language qml
+name QML
+extensions qml qmltypes qmlproject
+interpreters qml qmlscene
+comment line //
+comment block /* */
+name-chars "$"
+indent-after "{(["
+editor single-quotes backticks
+
+limn qml
+role word capitalized -> type

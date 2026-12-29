@@ -1,4 +1,4 @@
-//! 插件运行时输入的按项目记住值在状态文件中的读写。
+//! 插件运行时输入和插件设置的按项目保存的值在状态文件中的读写。
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -6,10 +6,10 @@ use std::path::{Path, PathBuf};
 use super::State;
 use crate::json::Json;
 
-/// 记住的插件输入最多保留的项目数量，超出时丢弃最久未使用的项目。
+/// 记住的插件输入和单独的插件设置各自最多保留的项目数量，超出时丢弃最久未使用的项目。
 pub const MAX_PLUGIN_INPUT_PROJECTS: usize = 50;
 
-/// 单个项目或无项目状态下的插件输入记住值。
+/// 单个项目或无项目状态下各插件保存的值。
 #[derive(Debug, Clone, PartialEq)]
 pub(super) struct PluginProjectInputs {
     /// 项目根目录的绝对路径，单文件无项目时为 `None`。
@@ -57,10 +57,13 @@ fn read_plugins_map(value: &Json) -> BTreeMap<String, BTreeMap<String, Json>> {
         .collect()
 }
 
-/// 从状态文件的根对象读出 `pluginInputs`。
-pub(super) fn read_plugin_inputs(root: &BTreeMap<String, Json>) -> Vec<PluginProjectInputs> {
+/// 从状态文件的根对象读出 `field`（`pluginInputs` 或 `pluginSettings`）。
+pub(super) fn read_plugin_inputs(
+    root: &BTreeMap<String, Json>,
+    field: &str,
+) -> Vec<PluginProjectInputs> {
     let mut out: Vec<PluginProjectInputs> = Vec::new();
-    let Some(raw) = root.get("pluginInputs") else {
+    let Some(raw) = root.get(field) else {
         return out;
     };
     let mut push = |project: Option<PathBuf>, plugins: BTreeMap<String, BTreeMap<String, Json>>| {
@@ -105,7 +108,7 @@ pub(super) fn read_plugin_inputs(root: &BTreeMap<String, Json>) -> Vec<PluginPro
     out
 }
 
-/// 返回 `pluginInputs` 在状态文件中的 JSON 表示。
+/// 返回 `pluginInputs` 或 `pluginSettings` 在状态文件中的 JSON 表示。
 pub(super) fn plugin_inputs_json(entries: &[PluginProjectInputs]) -> Option<Json> {
     if entries.is_empty() {
         return None;
@@ -215,11 +218,46 @@ impl State {
         }
     }
 
-    /// 清除某插件在所有项目下记住的输入值。
+    /// 清除某插件在所有项目下记住的输入值和单独的设置。
     pub fn forget_all_plugin_inputs(&mut self, plugin_id: &str) {
-        self.plugin_inputs.retain_mut(|entry| {
-            entry.plugins.remove(plugin_id);
-            !entry.plugins.is_empty()
-        });
+        for entries in [&mut self.plugin_inputs, &mut self.plugin_settings] {
+            entries.retain_mut(|entry| {
+                entry.plugins.remove(plugin_id);
+                !entry.plugins.is_empty()
+            });
+        }
+    }
+
+    /// 返回项目 `project` 中使用单独设置的插件，以及它们在该项目中的设置值。
+    pub fn project_plugin_settings(
+        &self,
+        project: &Path,
+    ) -> Option<&BTreeMap<String, BTreeMap<String, Json>>> {
+        (self.plugin_settings.iter())
+            .find(|entry| entry.project.as_deref() == Some(project))
+            .map(|entry| &entry.plugins)
+    }
+
+    /// 保存插件 `plugin_id` 在项目 `project` 中的设置值，`None` 表示改用全局设置。值为空时插件
+    /// 仍使用单独的设置，各项的值与全局设置相同。
+    pub fn set_project_plugin_settings(
+        &mut self,
+        project: &Path,
+        plugin_id: &str,
+        values: Option<BTreeMap<String, Json>>,
+    ) {
+        let at = (self.plugin_settings.iter())
+            .position(|entry| entry.project.as_deref() == Some(project));
+        let mut plugins =
+            at.map_or_else(BTreeMap::new, |at| self.plugin_settings.remove(at).plugins);
+        match values {
+            Some(values) => plugins.insert(plugin_id.to_owned(), values),
+            None => plugins.remove(plugin_id),
+        };
+        if !plugins.is_empty() {
+            let project = Some(project.to_path_buf());
+            (self.plugin_settings).insert(0, PluginProjectInputs { project, plugins });
+            self.plugin_settings.truncate(MAX_PLUGIN_INPUT_PROJECTS);
+        }
     }
 }

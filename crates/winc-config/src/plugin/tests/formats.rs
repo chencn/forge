@@ -201,6 +201,9 @@ fn plugin_files_come_from_commands_discover_commands_and_permissions() {
             {"kind":"process","command":"sh","args":["${plugin:dir}/run.sh"]},
             {"kind":"process","command":"${plugin:dir}/bin/tool"},
             {"kind":"process","command":"${plugin:dir}/.winc-bin/server"}],
+        "main":{"command":{"default":"python3.12 -u 'my dir/main.py' --version 1.2.3",
+                           "windows":"node.exe '${plugin:dir}/main.js' --stdio",
+                           "linux":"python3 -m example.module"}},
         "contributes":{
             "settings":[{"key":"pick","title":"Pick","type":"choice",
                 "discover":{"command":{"command":"${plugin:dir}/bin/list","shell":false}}}],
@@ -229,7 +232,9 @@ fn plugin_files_come_from_commands_discover_commands_and_permissions() {
             "bin/list",
             "bin/tool",
             "c.toml",
+            "main.js",
             "my dir/a.sh",
+            "my dir/main.py",
             "run.sh"
         ]
     );

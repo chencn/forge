@@ -9,10 +9,14 @@ repository.workspace = true
 homepage.workspace = true
 
 [dependencies]
+miniz_oxide.workspace = true
 regex.workspace = true
 winc-backend.workspace = true
 winc-syntax.workspace = true
 winc-i18n.workspace = true
+
+[build-dependencies]
+miniz_oxide.workspace = true
 
 [lints]
 workspace = true

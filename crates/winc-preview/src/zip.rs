@@ -49,6 +49,8 @@ struct Entry {
     size: usize,
     /// 本地文件头的偏移（字节，从包的起点算起）。
     offset: usize,
+    /// 中央目录记录的偏移（字节，从包的起点算起）。
+    cd_offset: usize,
     regular: bool,
     /// 记录的 Unix 权限位中是否有可执行位。
     executable: bool,
@@ -131,6 +133,7 @@ impl<'a> Archive<'a> {
                 compressed: compressed as usize,
                 size: size as usize,
                 offset: offset as usize,
+                cd_offset: at,
                 regular: matches!((field(38)? >> 16) & 0o170000, 0 | 0o100000),
                 executable,
             });
@@ -194,7 +197,7 @@ impl<'a> Archive<'a> {
     pub fn is_executable(&self, index: usize) -> bool {
         self.entries
             .get(index)
-            .is_some_and(|entry| entry.executable)
+            .is_some_and(|entry| entry.regular && entry.executable)
     }
 
     /// 测试用：把累计解压量的上限改为 `budget` 字节。
@@ -210,6 +213,91 @@ impl<'a> Archive<'a> {
     /// 处理，调用方转换完后用它判断。
     pub(crate) fn exceeded(&self) -> bool {
         self.refused.load(std::sync::atomic::Ordering::Relaxed)
+    }
+
+    /// 零重压缩裁剪压缩包：仅保留满足 `keep` 的条目，将原始压缩流与头信息拼成新 zip。
+    ///
+    /// 丢弃的压缩字节不足 `min_savings` 时返回 `None`，避免对小包做无意义的拷贝。
+    pub(crate) fn compact(
+        &self,
+        min_savings: usize,
+        keep: impl Fn(&str) -> bool,
+    ) -> Option<Vec<u8>> {
+        let mut dropped = 0usize;
+        let mut kept_payload = 0usize;
+        let mut kept_count = 0usize;
+        for e in &self.entries {
+            if keep(&e.name) {
+                kept_payload = kept_payload.saturating_add(
+                    e.compressed
+                        .saturating_add(e.name.len().saturating_mul(2))
+                        .saturating_add(30 + 46),
+                );
+                kept_count += 1;
+            } else {
+                dropped = dropped.saturating_add(e.compressed);
+            }
+        }
+        let size = kept_payload.saturating_add(END_LEN);
+        if dropped < min_savings || kept_count > 0xfffe || size >= self.bytes.len() {
+            return None;
+        }
+        // 多个目录项可能指向同一段数据，复制前按每项的头部和数据长度核对总大小。
+        let bytes = self.bytes;
+        let mut out = Vec::with_capacity(size);
+        let mut central = Vec::with_capacity(bytes.len().min(kept_count.saturating_mul(64)));
+        for e in &self.entries {
+            if !keep(&e.name) {
+                continue;
+            }
+            if u32_at(bytes, e.offset) != Some(LOCAL_SIGNATURE) {
+                return None;
+            }
+            let local_name_len = usize::from(u16_at(bytes, e.offset + 26)?);
+            let local_extra_len = usize::from(u16_at(bytes, e.offset + 28)?);
+            let data_start = e
+                .offset
+                .checked_add(30 + local_name_len + local_extra_len)?;
+            let payload = bytes.get(data_start..data_start.checked_add(e.compressed)?)?;
+
+            let cd = bytes.get(e.cd_offset..)?;
+            let name_len = usize::from(u16_at(cd, 28)?);
+            let name_bytes = cd.get(46..46 + name_len)?;
+            let flags = (u16_at(cd, 8)? & !(1 << 3)).to_le_bytes();
+            let shared = cd.get(10..30)?;
+            let new_offset = u32::try_from(out.len()).ok().filter(|&v| v != u32::MAX)?;
+
+            out.extend(LOCAL_SIGNATURE.to_le_bytes());
+            out.extend(&cd[6..8]);
+            out.extend(flags);
+            out.extend(shared);
+            out.extend([0u8; 2]);
+            out.extend(name_bytes);
+            out.extend(payload);
+
+            central.extend(ENTRY_SIGNATURE.to_le_bytes());
+            central.extend(&cd[4..8]);
+            central.extend(flags);
+            central.extend(shared);
+            central.extend([0u8; 6]);
+            central.extend(&cd[36..42]);
+            central.extend(new_offset.to_le_bytes());
+            central.extend(name_bytes);
+        }
+        let cd_start = u32::try_from(out.len()).ok().filter(|&v| v != u32::MAX)?;
+        let cd_len = u32::try_from(central.len())
+            .ok()
+            .filter(|&v| v != u32::MAX)?;
+        let count = u16::try_from(kept_count).ok()?;
+        out.extend(&central);
+        out.extend(END_SIGNATURE.to_le_bytes());
+        out.extend([0u8; 4]);
+        out.extend(count.to_le_bytes());
+        out.extend(count.to_le_bytes());
+        out.extend(cd_len.to_le_bytes());
+        out.extend(cd_start.to_le_bytes());
+        out.extend([0u8; 2]);
+        (out.len() < bytes.len()).then_some(out)
     }
 
     /// 解压 `entry` 的数据；`entry` 必须来自本包的中央目录。

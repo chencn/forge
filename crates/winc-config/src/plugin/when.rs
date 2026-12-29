@@ -97,8 +97,8 @@ impl When {
         Self::parse_with(when, false, field, notes)
     }
 
-    /// 读取工具条目的 `when` 字段，只接受 `settings`，其他键作为未知键报告并忽略。问题的位置
-    /// 相对于条目。
+    /// 读取只依据插件设置取值的条目（工具条目和设置项）的 `when` 字段，只接受 `settings`，
+    /// 其他键作为未知键报告并忽略。问题的位置相对于条目。
     pub(super) fn parse_settings(item: &Json, notes: &mut Vec<Issue>) -> Result<Self, Issue> {
         let Some(when) = item.get("when") else {
             return Ok(Self::default());
@@ -205,9 +205,20 @@ impl When {
     /// 检查 `settings` 与 `gitHosts` 引用的设置：须为本插件的非机密设置，取值须符合设置的
     /// 声明，`gitHosts` 引用的须为字符串设置。问题的位置相对于条件对象。
     pub(super) fn check_settings(&self, settings: &[Setting]) -> Result<(), Issue> {
+        self.check_settings_for(settings, None)
+    }
+
+    pub(super) fn check_settings_for(
+        &self,
+        settings: &[Setting],
+        self_key: Option<&str>,
+    ) -> Result<(), Issue> {
         for (key, values) in self.settings.iter().flatten() {
             let at = |reason: Reason| Issue::from(reason).at(key).at("settings");
-            let Some(setting) = settings.iter().find(|setting| setting.key == *key) else {
+            let Some(setting) = settings
+                .iter()
+                .find(|setting| setting.key == *key && self_key != Some(setting.key.as_str()))
+            else {
                 return Err(at(Reason::UnknownSetting(key.clone())).on_key());
             };
             if setting.is_secret() {

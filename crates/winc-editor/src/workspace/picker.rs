@@ -15,13 +15,14 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, TryRecvError};
 use std::thread;
+use std::time::Instant;
 
 use winc_search::Probe;
 
 use crate::background;
 use crate::workspace::listing::probe_remote;
 use crate::workspace::tree::{folder_prefixes, is_listed_file, walker};
-use crate::workspace::watch::Changes;
+use crate::workspace::watch::{Changes, rest_after};
 
 /// 索引收录的最大文件数（个，取自调参）。
 ///
@@ -65,6 +66,8 @@ struct Files {
     names: Vec<u32>,
     /// 文件太多、只收录了浅层目录时，收录的层数（从 1 起）；全部收录时为 `None`。
     layers: Option<usize>,
+    /// 文件超过上限，有文件不在表中。
+    truncated: bool,
     /// 有远端的目录没能列出文件，其中的文件不在表中。
     failed: bool,
     /// 遍历过的目录（相对路径，不含根目录）。
@@ -194,6 +197,7 @@ impl Files {
         for index in order {
             files.push(paths.get(index as usize));
         }
+        files.truncated = paths.len() > limit;
         files
     }
 
@@ -283,8 +287,14 @@ pub struct FileIndex {
     receiver: Option<Receiver<Option<Patched>>>,
     /// 后台更新时确认已不存在的文件和目录，由 [`Self::take_missing`] 取走。
     missing: Vec<PathBuf>,
-    /// 后台忙碌时收到的变化，后台完成后再处理。
-    queued: Vec<PathBuf>,
+    /// 后台忙碌或间隔期间收到的变化，之后再处理。
+    queued: HashSet<PathBuf>,
+    /// 后台这一次按路径更新的开始时刻。
+    started: Option<Instant>,
+    /// 在此时刻之前不处理 `queued`（见 [`rest_after`]），`eager` 为真时不等。
+    rest: Option<Instant>,
+    /// 文件表正在使用，变化要立即处理。
+    eager: bool,
     /// 后台忙碌时收到的变化超过 [`MAX_QUEUED`]：不再逐个记录，后台完成后整个重新遍历。
     rewalk: bool,
     /// 后台每完成一项工作调用一次，唤醒界面线程来取结果。
@@ -367,13 +377,14 @@ impl FileIndex {
         } else {
             background::spawn
         };
+        self.started = matches!(job, Job::Patch(_)).then(Instant::now);
         spawn(Box::new(move || {
             let files = match job {
                 Job::Walk => Some(Patched {
                     files: Some(collect_all(&root, &extra, MAX_FILES, &worker_cancel)),
                     missing: Vec::new(),
                 }),
-                Job::Patch(paths) => patch(&root, &base, &paths, &worker_cancel),
+                Job::Patch(paths) => patch(&root, &extra, &base, &paths, &worker_cancel),
             };
             // 发送失败说明界面一侧已不再需要结果，直接退出。
             if !worker_cancel.load(Ordering::Relaxed)
@@ -414,14 +425,20 @@ impl FileIndex {
     /// 重新列出结果。
     pub fn poll(&mut self) -> bool {
         let Some(receiver) = &self.receiver else {
+            self.apply_queued(Instant::now(), self.eager);
             return false;
         };
 
         let changed = match receiver.try_recv() {
             Ok(Some(patched)) => {
                 if let Some(root) = &self.root {
-                    let gone = patched.missing.iter().map(|rel| absolute_in(root, rel));
-                    self.missing.extend(gone);
+                    let extra = &self.extra;
+                    self.missing.extend(
+                        patched
+                            .missing
+                            .iter()
+                            .map(|rel| resolve_in(extra, root, rel)),
+                    );
                 }
                 let changed = patched.files.is_some();
                 if let Some(files) = patched.files {
@@ -437,14 +454,31 @@ impl FileIndex {
             Err(TryRecvError::Disconnected) => false,
         };
         self.receiver = None;
+        let took = self.started.take().map(|started| started.elapsed());
+        self.rest = took.and_then(rest_after).map(|rest| Instant::now() + rest);
 
+        self.apply_queued(Instant::now(), self.eager);
+        changed
+    }
+
+    /// 间隔已过或 `eager` 为真时把暂存的变化交给后台处理，返回仍要等到的时刻。
+    pub fn apply_queued(&mut self, now: Instant, eager: bool) -> Option<Instant> {
+        if self.receiver.is_some() {
+            return None;
+        }
         if std::mem::take(&mut self.rewalk) {
             self.start(Job::Walk);
-        } else if !self.queued.is_empty() {
-            let paths = std::mem::take(&mut self.queued);
-            self.start(Job::Patch(paths));
+            return None;
         }
-        changed
+        if self.queued.is_empty() {
+            return None;
+        }
+        if let Some(rest) = self.rest.filter(|rest| !eager && now < *rest) {
+            return Some(rest);
+        }
+        let paths = std::mem::take(&mut self.queued).into_iter().collect();
+        self.start(Job::Patch(paths));
+        None
     }
 
     /// 处理目录中的变化（由 [`crate::Watcher`] 送来）：在后台按变化的路径更新文件表，不整个
@@ -453,18 +487,30 @@ impl FileIndex {
     /// 更新完成后与建好时一样唤醒界面来取。系统丢失通知（`changes.rescan`）时整个重新遍历。
     /// 没有根目录（还没有为任何目录建过索引）时什么也不做，下次使用时索引自然是新的。
     pub fn apply(&mut self, changes: Changes) {
+        self.apply_when(changes, true);
+    }
+
+    /// 处理目录中的变化（由 [`crate::Watcher`] 送来）：普通变化（包括附加目录内的变化）按路径
+    /// 增量更新文件表。需要整个重新遍历时，`eager_rewalk` 为真则立即在后台重新遍历；为假时
+    /// 放弃本次后台重扫并返回 `true`，由调用方标记索引过期、待下次打开面板时再刷新。
+    pub fn apply_when(&mut self, changes: Changes, eager_rewalk: bool) -> bool {
         if self.root.is_none() {
-            return;
+            return false;
         }
-        // 附加的目录中的变化不逐个更新，整个重新遍历。
-        // 根目录下与某个前缀同名的项变化时同样重新遍历，前缀随之重新确定。
+        // 附加目录内的变化按路径增量更新；只有根目录下出现与某个前缀同名的项时才需要重新确定前缀。
         let root = self.root.clone().unwrap_or_default();
-        let outside = |path: &PathBuf| {
-            (self.extra.iter()).any(|(label, folder)| {
-                path.starts_with(folder) || path.starts_with(absolute_in(&root, label))
+        let label_collision = |path: &PathBuf| {
+            self.extra.iter().any(|(label, folder)| {
+                let collision = absolute_in(&root, label);
+                folder != &collision && path.starts_with(&collision)
             })
         };
-        if changes.rescan || changes.paths.iter().any(outside) {
+        if changes.rescan || changes.paths.iter().any(label_collision) {
+            if !eager_rewalk {
+                self.queued.clear();
+                self.rewalk = false;
+                return true;
+            }
             // 后台正在遍历或更新时不打断它，完成后再整个重新遍历：编译、安装依赖持续写入时每批
             // 变化都可能要求重新扫描，每次都从头开始时遍历永远无法完成，文件表一直是旧的。
             if self.receiver.is_some() {
@@ -473,30 +519,39 @@ impl FileIndex {
             } else {
                 self.refresh();
             }
-            return;
+            return false;
         }
         if changes.paths.is_empty() {
-            return;
+            return false;
         }
-        if self.receiver.is_some() {
+        self.eager = eager_rewalk;
+        let now = Instant::now();
+        let resting = !eager_rewalk && self.rest.is_some_and(|rest| now < rest);
+        if self.receiver.is_some() || resting || !self.queued.is_empty() {
             // 后台正在遍历或更新：等它完成后再处理这些变化，因为它开始之后发生的变化不一定被看到。
             // 遍历大目录需要数秒，期间持续有程序写文件（安装依赖、编译）时暂存的路径数会
             // 迅速超过 `MAX_QUEUED`，不如完成后整个重新遍历。
             if !self.rewalk {
                 self.queued.extend(changes.paths);
                 if self.queued.len() > MAX_QUEUED {
-                    self.queued = Vec::new();
+                    self.queued.clear();
+                    if !eager_rewalk {
+                        self.rewalk = false;
+                        return true;
+                    }
                     self.rewalk = true;
                 }
             }
+            self.apply_queued(now, eager_rewalk);
         } else {
             self.start(Job::Patch(changes.paths));
         }
+        false
     }
 
-    /// 索引是否已经就绪（要么建好了，要么原本就不需要建）。
+    /// 索引是否已经就绪（要么建好了，要么原本就不需要建），且没有暂存的变化。
     pub fn is_ready(&self) -> bool {
-        self.receiver.is_none()
+        self.receiver.is_none() && self.queued.is_empty()
     }
 
     /// 停止后台任务（换了工作区或关闭窗口时调用）。
@@ -509,6 +564,11 @@ impl FileIndex {
     /// 是否有远端的目录没能列出文件；此时文件表不全，[`Self::refresh`] 会重试。
     pub fn failed(&self) -> bool {
         self.files.failed
+    }
+
+    /// 是否因文件太多而没有收录全部文件。
+    pub fn truncated(&self) -> bool {
+        self.files.truncated
     }
 
     /// 取走后台更新时确认已不存在的文件和目录（绝对路径）：调用方据此清理别处记着的这些路径，
@@ -756,12 +816,20 @@ impl FileIndex {
     /// 返回表中的相对路径 `path` 对应的完整路径：以附加目录的前缀开头时在那个目录中，否则在根目录
     /// `root` 中。
     fn resolve(&self, root: &Path, path: &str) -> PathBuf {
-        let inside = |(label, folder): &(String, PathBuf)| {
-            let rest = path.strip_prefix(label.as_str())?.strip_prefix('/')?;
-            Some(absolute_in(folder, rest))
-        };
-        (self.extra.iter().find_map(inside)).unwrap_or_else(|| absolute_in(root, path))
+        resolve_in(&self.extra, root, path)
     }
+}
+
+/// 返回表中的相对路径 `path` 对应的完整路径：以 `extra` 中某个前缀开头时在对应目录中，否则在 `root` 中。
+fn resolve_in(extra: &[(String, PathBuf)], root: &Path, path: &str) -> PathBuf {
+    let inside = |(label, folder): &(String, PathBuf)| {
+        let rest = path.strip_prefix(label.as_str())?.strip_prefix('/')?;
+        Some(absolute_in(folder, rest))
+    };
+    extra
+        .iter()
+        .find_map(inside)
+        .unwrap_or_else(|| absolute_in(root, path))
 }
 
 /// 返回 `path` 在目录 `dir` 下的相对路径（以 `/` 分隔）；不在其下、就是它自己或含非 UTF-8 的

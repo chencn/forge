@@ -3,7 +3,7 @@
 //!
 //! 合成器只接受附带激活令牌的切换请求。令牌由新启动的 winc 随目标交来（见
 //! `crate::instance::LaunchTokens`），或由用户正在操作的窗口申请（见
-//! `App::focus_window_with`）；`winit` 只在新建窗口时使用令牌，已有窗口由本模块激活。
+//! `App::request_focus`）；`winit` 只在新建窗口时使用令牌，已有窗口由本模块激活。
 //! 本模块接入 `winit` 的 `wl_display`，在自己的事件队列上绑定 `xdg_activation_v1` 与
 //! `zxdg_exporter_v2`。
 

@@ -5,6 +5,7 @@
 use std::path::{Path, PathBuf};
 
 use super::Entry;
+use crate::background::{REMOTE_TOGETHER, together};
 use crate::tools::shell::process::Cancel;
 
 /// [`scan_repositories`] 最多查看的目录项数（个）：在后台运行，比 [`SCAN_ENTRIES`] 宽松，又不至于
@@ -12,6 +13,9 @@ use crate::tools::shell::process::Cancel;
 const SCAN_DEEP_ENTRIES: usize = 65_536;
 /// [`scan_repositories`] 不进入的目录：依赖和构建产物，里面不会有用户自己的仓库，文件却很多。
 const SCAN_SKIPPED: [&str; 4] = ["node_modules", "target", "vendor", "__pycache__"];
+/// [`scan_repositories`] 在远端每次一起读取的目录数（个）：各个目录同时读取，其中各项的 `.git` 合在
+/// 一次往返中查询。额度用完时，已经一起读出的目录不再查看。
+const SCAN_GROUP: usize = 64;
 /// [`find_repositories`] 最多查看的目录项数（个，取自调参）：放着大量文件的目录不拖慢打开。
 const SCAN_ENTRIES: usize = 4096;
 
@@ -112,26 +116,39 @@ pub fn scan_repositories(dir: &Path, depth: usize, cancel: &Cancel) -> Vec<PathB
     let mut found = Vec::new();
     let mut level = vec![dir.to_path_buf()];
     let mut budget = SCAN_DEEP_ENTRIES;
+    let size = match winc_backend::is_remote(dir) {
+        true => SCAN_GROUP,
+        false => 1,
+    };
     for _ in 0..depth {
         let mut next = Vec::new();
-        for parent in &level {
+        for group in level.chunks(size) {
             if cancel.is_cancelled() || budget == 0 {
                 found.sort();
                 return found;
             }
-            let Ok(entries) = winc_backend::fs::read_dir(parent) else {
-                continue;
+            let read = |index: usize| {
+                (!cancel.is_cancelled())
+                    .then(|| winc_backend::fs::read_dir(&group[index]).ok())
+                    .flatten()
             };
+            let listed = together(group.len(), REMOTE_TOGETHER, read);
+            if cancel.is_cancelled() {
+                found.sort();
+                return found;
+            }
             let mut candidates = Vec::new();
-            for entry in entries.flatten().take(budget) {
-                budget -= 1;
-                let name = entry.name.to_string_lossy();
-                let skipped = name.starts_with('.') || SCAN_SKIPPED.contains(&name.as_ref());
-                if !skipped && entry.kind.is_dir() {
-                    candidates.push(entry.path());
+            for entries in listed.into_iter().flatten() {
+                for entry in entries.flatten().take(budget) {
+                    budget -= 1;
+                    let name = entry.name.to_string_lossy();
+                    let skipped = name.starts_with('.') || SCAN_SKIPPED.contains(&name.as_ref());
+                    if !skipped && entry.kind.is_dir() {
+                        candidates.push(entry.path());
+                    }
                 }
             }
-            // 这一个目录下各项的 `.git` 一次查完。
+            // 这一组目录下各项的 `.git` 一次查完。
             let repositories = are_repositories(&candidates);
             for (path, is_repo) in candidates.into_iter().zip(repositories) {
                 if is_repo {

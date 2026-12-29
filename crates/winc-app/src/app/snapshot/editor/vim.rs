@@ -3,6 +3,7 @@
 
 use winc_editor::Command;
 use winc_vim::{Code, Mode, Named, notation};
+use winit::keyboard::{Key, NamedKey};
 
 use super::*;
 use crate::app::Focus;
@@ -111,11 +112,73 @@ fn switching_tabs_returns_to_normal_mode_and_ends_the_insert() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// 插入模式下无论是待查补全（120 ms 防抖未弹出）还是已弹出的补全列表，首次按 `Esc` 都必须同时取消补全并退出插入模式。
+#[test]
+fn escape_cancels_pending_and_visible_completion_without_staying_in_insert() {
+    let dir = sample_folder("vim-escape-completion");
+    let file = dir.join("example.ts");
+    std::fs::write(&file, "").unwrap();
+    std::fs::create_dir_all(dir.join("snippets")).unwrap();
+    std::fs::write(
+        dir.join("snippets/typescript.json"),
+        r#"{ "Log": { "prefix": "clg", "body": "console.log($1);$0" } }"#,
+    )
+    .unwrap();
+    let mut app = app_with(&file, false);
+    app.store.config_path = Some(dir.join("config.json"));
+    app.config.plugins_enabled = Some(true);
+    app.receive_plugins(None);
+    app.config.vim_enabled = Some(true);
+    app.vim_apply_config();
+
+    // 1. 待查/尚未绘制卡片的补全：`dismiss_editor_completion_on_escape` 取消补全且不吞掉 Esc。
+    keys(&mut app, "iclg");
+    assert_eq!(app.vim_mode(), Some(Mode::Insert));
+    app.show_lsp_completion();
+    assert!(!app.dismiss_editor_completion_on_escape());
+    assert!(!app.escape_lsp_completion());
+    keys(&mut app, "<Esc>");
+    assert_eq!(app.vim_mode(), Some(Mode::Normal));
+
+    // 2. 已弹出的补全列表：`suggest_key(Esc)` 关掉列表并立即退回普通模式。
+    keys(&mut app, "a");
+    assert_eq!(app.vim_mode(), Some(Mode::Insert));
+    app.show_lsp_completion();
+    paint(&mut app);
+    assert!(app.suggest_key(&Key::Named(NamedKey::Escape)));
+    assert_eq!(app.vim_mode(), Some(Mode::Normal));
+
+    // 3. 通过 `Ctrl+[` 退出插入模式时同样清理已挂起的补全状态。
+    keys(&mut app, "a");
+    app.show_lsp_completion();
+    keys(&mut app, "<C-[>");
+    assert_eq!(app.vim_mode(), Some(Mode::Normal));
+    assert!(!app.escape_lsp_completion());
+
+    let _ = delete_for_test(&dir);
+}
+
 /// 在命令行的输入条中输入 `line` 并回车。
 fn ex(app: &mut App, line: &str) {
     keys(app, ":");
     app.edit_field(|field| field.insert(line));
     app.submit_prompt();
+}
+
+#[test]
+fn switching_buffers_does_not_undo_a_multiline_substitution_in_the_old_tab() {
+    let mut editor = Editor::default();
+    editor.open_untitled_with("other", "other\n");
+    let old = editor.open_untitled_with("draft", "a\r\nbc\r\n");
+    let mut app = App::for_test(editor, Config::default());
+    app.focus = Focus::Editor;
+    app.config.vim_enabled = Some(true);
+    app.vim_apply_config();
+    ex(&mut app, r"s/a\nb/X/");
+    assert_eq!(text(&app), "Xc\r\n");
+    ex(&mut app, "bn | u");
+    assert_eq!(text(&app), "other\n");
+    assert_eq!(app.editor.documents[old].text().rope().unwrap(), "Xc\r\n");
 }
 
 #[test]

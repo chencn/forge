@@ -41,9 +41,45 @@ pub enum ContextVariable {
     HostArch,
     /// 插件所在的目录。
     PluginDir,
+    /// Git 菜单所在仓库的根目录。
+    GitRepository,
+    /// Git 菜单所指的完整提交号。
+    GitCommit,
+    /// Git 菜单所指的分支名。
+    GitBranch,
+    /// Git 菜单所指的标签名。
+    GitTag,
+    /// Git 菜单所指的储藏，例如 `stash@{0}`。
+    GitStash,
+    /// 快速打开面板中来源前缀之后的输入。
+    PickerQuery,
+    /// 快速打开面板中选中项的值。
+    PickerValue,
+    /// 快速打开面板中选中项的文字。
+    PickerLabel,
+    /// 快速打开面板中选中项的说明。
+    PickerDetail,
 }
 
 impl ContextVariable {
+    /// 是否为只有 Git 菜单提供的变量。
+    pub fn is_git(self) -> bool {
+        matches!(
+            self,
+            Self::GitRepository | Self::GitCommit | Self::GitBranch | Self::GitTag | Self::GitStash
+        )
+    }
+}
+
+impl ContextVariable {
+    /// 是否为只有快速打开面板的来源提供的变量。
+    pub fn is_picker(self) -> bool {
+        matches!(
+            self,
+            Self::PickerQuery | Self::PickerValue | Self::PickerLabel | Self::PickerDetail
+        )
+    }
+
     /// 是否是光标或选区的行列号：需要当前文件已在编辑器中打开，不要求选中文本。
     pub fn is_position(self) -> bool {
         matches!(
@@ -101,6 +137,15 @@ pub fn references(mut text: &str) -> impl Iterator<Item = (&str, Option<Referenc
                 "host:os" => ContextVariable::HostOs,
                 "host:arch" => ContextVariable::HostArch,
                 "plugin:dir" => ContextVariable::PluginDir,
+                "git:repository" => ContextVariable::GitRepository,
+                "git:commit" => ContextVariable::GitCommit,
+                "git:branch" => ContextVariable::GitBranch,
+                "git:tag" => ContextVariable::GitTag,
+                "git:stash" => ContextVariable::GitStash,
+                "picker:query" => ContextVariable::PickerQuery,
+                "picker:value" => ContextVariable::PickerValue,
+                "picker:label" => ContextVariable::PickerLabel,
+                "picker:detail" => ContextVariable::PickerDetail,
                 _ => {
                     let reference = if let Some(key) = name.strip_prefix("setting:") {
                         Reference::Setting(key)
@@ -114,6 +159,8 @@ pub fn references(mut text: &str) -> impl Iterator<Item = (&str, Option<Referenc
                         || name.starts_with("selection:")
                         || name.starts_with("host:")
                         || name.starts_with("plugin:")
+                        || name.starts_with("git:")
+                        || name.starts_with("picker:")
                     {
                         Reference::Unknown(name)
                     } else {
@@ -236,6 +283,15 @@ pub(super) fn variable_name(variable: ContextVariable) -> &'static str {
         ContextVariable::HostOs => "host:os",
         ContextVariable::HostArch => "host:arch",
         ContextVariable::PluginDir => "plugin:dir",
+        ContextVariable::GitRepository => "git:repository",
+        ContextVariable::GitCommit => "git:commit",
+        ContextVariable::GitBranch => "git:branch",
+        ContextVariable::GitTag => "git:tag",
+        ContextVariable::GitStash => "git:stash",
+        ContextVariable::PickerQuery => "picker:query",
+        ContextVariable::PickerValue => "picker:value",
+        ContextVariable::PickerLabel => "picker:label",
+        ContextVariable::PickerDetail => "picker:detail",
     }
 }
 

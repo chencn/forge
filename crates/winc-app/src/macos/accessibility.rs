@@ -1,9 +1,5 @@
-//! 辅助功能接口中的选中内容：内容视图报告为文本区，向划词、翻译、读屏等工具提供选中的文字及其
-//! 范围（`AXSelectedText`、`AXSelectedTextRange`）。
-//!
-//! 文字由 Winc 自行绘制，`winit` 的内容视图没有实现辅助功能的方法，系统看到的焦点元素是整个窗口。
-//! 本模块给内容视图的类添加四个只读的方法；各窗口的选中内容按内容视图分别保存，由应用在选区
-//! 变化时更新（见 [`publish_selection`]）。只在主线程访问。
+//! 内容视图按窗口公开选中文字及其范围，紧凑按钮获得焦点时提供按钮名称。
+//! 各窗口的内容按视图地址分别保存，只在主线程访问。
 
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -26,7 +22,7 @@ struct Published {
 }
 
 thread_local! {
-    /// 各窗口公开的选中内容，键为内容视图的地址；没有选区的窗口不在其中。
+    static CONTROLS: RefCell<HashMap<usize, (&'static str, String)>> = RefCell::default();
     static SELECTIONS: RefCell<HashMap<usize, Published>> = RefCell::default();
 }
 
@@ -68,10 +64,14 @@ fn add_methods(class: &AnyClass) {
             flag,
             &types(Bool::ENCODING.to_string()),
         );
-        let role = std::mem::transmute::<Object, Imp>(role);
-        add_raw_method(class, sel!(accessibilityRole), role, &object);
-        let text = std::mem::transmute::<Object, Imp>(selected_text);
-        add_raw_method(class, sel!(accessibilitySelectedText), text, &object);
+        for (selector, method) in [
+            (sel!(accessibilityRole), role as Object),
+            (sel!(accessibilityLabel), control_label as Object),
+            (sel!(accessibilitySelectedText), selected_text as Object),
+        ] {
+            let implementation = std::mem::transmute::<Object, Imp>(method);
+            add_raw_method(class, selector, implementation, &object);
+        }
         let range = std::mem::transmute::<Range, Imp>(selected_range);
         let range_types = types(NSRange::ENCODING.to_string());
         add_raw_method(
@@ -90,9 +90,33 @@ pub fn publish_selection(window: &Window, selected: Option<((usize, usize), Sele
         return;
     };
     store(std::ptr::from_ref(view) as usize, selected);
-    if let Some(name) = ns_string(SELECTED_TEXT_CHANGED) {
+    notify(view, SELECTED_TEXT_CHANGED);
+}
+
+/// 紧凑按钮或画布获得或失去焦点时更新窗口公开的角色与名称。
+pub(crate) fn publish_page_control(window: &Window, control: Option<(&'static str, &str)>) {
+    let Some(view) = ns_view(window) else { return };
+    let key = std::ptr::from_ref(view) as usize;
+    let changed = CONTROLS.with_borrow_mut(|all| {
+        if all.get(&key).map(|(role, label)| (*role, label.as_str())) == control {
+            return false;
+        }
+        if let Some((role, label)) = control {
+            all.insert(key, (role, label.to_owned()));
+        } else {
+            all.remove(&key);
+        }
+        true
+    });
+    if changed {
+        notify(view, "AXFocusedUIElementChanged");
+    }
+}
+
+fn notify(view: &AnyObject, notification: &str) {
+    if let Some(name) = ns_string(notification) {
         let view = std::ptr::from_ref(view).cast_mut();
-        // SAFETY: 在主线程调用；`view` 是窗口仍然持有的内容视图，`name` 在调用期间有效。
+        // SAFETY: 在主线程调用，`view` 是窗口仍然持有的内容视图，`name` 在调用期间有效。
         unsafe { NSAccessibilityPostNotification(view, Retained::as_ptr(&name).cast_mut()) };
     }
 }
@@ -114,9 +138,17 @@ extern "C-unwind" fn is_element(_this: *mut AnyObject, _cmd: Sel) -> Bool {
     Bool::YES
 }
 
-/// 实现 `- (NSAccessibilityRole)accessibilityRole`：文本区。
-extern "C-unwind" fn role(_this: *mut AnyObject, _cmd: Sel) -> *mut AnyObject {
-    ns_string(TEXT_AREA_ROLE).map_or(std::ptr::null_mut(), Retained::autorelease_return)
+/// 返回当前焦点元素的角色。
+extern "C-unwind" fn role(this: *mut AnyObject, _cmd: Sel) -> *mut AnyObject {
+    let control = CONTROLS.with_borrow(|all| all.get(&(this as usize)).map(|(role, _)| *role));
+    ns_string(control.unwrap_or(TEXT_AREA_ROLE))
+        .map_or(std::ptr::null_mut(), Retained::autorelease_return)
+}
+
+extern "C-unwind" fn control_label(this: *mut AnyObject, _cmd: Sel) -> *mut AnyObject {
+    CONTROLS
+        .with_borrow(|all| ns_string(&all.get(&(this as usize))?.1))
+        .map_or(std::ptr::null_mut(), Retained::autorelease_return)
 }
 
 /// 实现 `- (NSString *)accessibilitySelectedText`：选中的文字；没有选区时为空字符串。

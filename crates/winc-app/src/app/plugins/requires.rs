@@ -224,6 +224,8 @@ pub(crate) enum RequiresFound {
     Discover(super::discover::DiscoverFound),
     /// 安装命令（完整标识）成功结束后重新查找的结果：该命令安装的各个程序及其是否找到。
     Installed(String, Vec<(Need, Option<bool>)>),
+    /// 快速打开面板的来源列出的候选项。
+    Picker(super::pickers::PickerFound),
     /// 其他窗口的安装命令结束后，本窗口已刷新查找程序所用的 `PATH`。
     Refreshed,
 }
@@ -376,8 +378,13 @@ impl App {
                 self.plugin_install_checked(&command, found);
                 return false;
             }
+            RequiresFound::Picker(found) => {
+                self.receive_picker_items(found);
+                return false;
+            }
             RequiresFound::Refreshed => {
                 self.look_up_plugin_requires(true);
+                self.clear_missing_code_programs();
                 return false;
             }
         };
@@ -425,7 +432,7 @@ impl App {
                 },
             ) => {
                 let at = target.as_target();
-                if let PluginTarget::Tab(id) = at
+                if let Some(id) = at.tab()
                     && self.editor.document(id).is_none()
                 {
                     let title = command.command.run.name.as_str();
@@ -474,12 +481,15 @@ impl App {
         self.notify_optional(NoticeKind::Warning, message, need.message.clone(), action);
     }
 
-    /// 安装命令 `id`（完整标识）是否是当前存在的插件命令。
+    /// 安装命令 `id`（完整标识）是否是当前存在、支持运行主机系统的插件命令。独立设置窗口把命令
+    /// 交给编辑窗口运行，不知道那里的主机，只看命令是否存在。
     pub(in crate::app) fn install_exists(&self, id: Option<&str>) -> bool {
         id.is_some_and(|id| {
-            self.plugin_commands()
-                .iter()
-                .any(|command| command.id == id)
+            let platform = program_platform(self.plugin_folder());
+            self.plugin_commands().iter().any(|command| {
+                command.id == id
+                    && (self.is_settings_window() || matches_platform(command.platforms, platform))
+            })
         })
     }
 
@@ -498,7 +508,9 @@ impl App {
         };
         let setting = (manifest.settings.iter().enumerate())
             .find(|(_, setting)| setting.key == key)
-            .map(|(row, setting)| Setting::PluginValue(index, row, setting.kind));
+            .map(|(row, setting)| {
+                Setting::PluginValue(index, row, setting.kind, SettingsPage::Plugins)
+            });
         self.open_plugin_search_hit(setting.unwrap_or(Setting::Plugin(index)));
     }
 

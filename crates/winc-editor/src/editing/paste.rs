@@ -24,6 +24,9 @@ const IMAGE_NAME: &str = "image.png";
 
 /// 图片目录和图片名设置中表示文档主名的占位符。
 const FILENAME: &str = "${filename}";
+/// 图片目录设置中表示当前项目根目录的占位符（同时兼容小写 `${projectRoot}`）。
+const PROJECT_ROOT: &str = "${ProjectRoot}";
+const PROJECT_ROOT_LOWER: &str = "${projectRoot}";
 /// 图片名设置中表示粘贴时刻的占位符。
 const DATE: &str = "${date}";
 
@@ -31,7 +34,7 @@ const DATE: &str = "${date}";
 ///
 /// 与 [`winc_preview::image::is_image`]（编辑器能否作为图片预览）不同：这里还包括 SVG、AVIF、
 /// HEIC、TIFF 等编辑器自己不作预览、但写进 Markdown 后能显示成图片的格式。
-fn is_markdown_image(path: &Path) -> bool {
+pub fn is_markdown_image(path: &Path) -> bool {
     path.extension()
         .and_then(|ext| ext.to_str())
         .is_some_and(|ext| IMAGE_EXTENSIONS.contains(&ext.to_ascii_lowercase().as_str()))
@@ -102,13 +105,34 @@ fn free_path(dir: &Path, name: &OsStr, is_dir: bool, naming: Naming) -> PathBuf 
 
 /// 按设置 `folder`（`markdown.imageFolder`）返回文档 `doc` 的图片目录。
 ///
-/// 相对路径以文档所在的目录为基准，`${filename}` 替换为文档主名；未设置时为文档所在的目录。
-pub fn image_folder(doc: &Path, folder: Option<&str>) -> PathBuf {
+/// 相对路径以文档所在的目录为基准，`${filename}` 替换为文档主名，开头的 `${ProjectRoot}`（及
+/// `${projectRoot}`）替换为文档所属的项目根目录 `root`；未设置时为文档所在的目录。
+/// 设置中引用了项目根变量但 `root` 为 `None`（未打开工作区或文档不在项目内），或占位符位置
+/// 无效（不在路径开头或后未紧跟分隔符）时返回 `None`，由调用方提示错误而不落到意外位置。
+pub fn image_folder(doc: &Path, root: Option<&Path>, folder: Option<&str>) -> Option<PathBuf> {
     let dir = doc.parent().unwrap_or(Path::new(""));
-    match folder.map(str::trim).filter(|f| !f.is_empty()) {
-        Some(folder) => dir.join(folder.replace(FILENAME, &doc_stem(doc))),
-        None => dir.to_path_buf(),
+    let Some(folder) = folder.map(str::trim).filter(|f| !f.is_empty()) else {
+        return Some(dir.to_path_buf());
+    };
+    let expanded = folder.replace(FILENAME, &doc_stem(doc));
+    if let Some(rest) = expanded
+        .strip_prefix(PROJECT_ROOT)
+        .or_else(|| expanded.strip_prefix(PROJECT_ROOT_LOWER))
+        && (rest.is_empty() || rest.starts_with(['/', '\\']))
+        && !rest.contains(PROJECT_ROOT)
+        && !rest.contains(PROJECT_ROOT_LOWER)
+    {
+        let root = root?;
+        let mut joined = root.to_path_buf();
+        for part in rest.split(['/', '\\']).filter(|p| !p.is_empty()) {
+            joined.push(part);
+        }
+        return Some(joined);
     }
+    if expanded.contains(PROJECT_ROOT) || expanded.contains(PROJECT_ROOT_LOWER) {
+        return None;
+    }
+    Some(dir.join(expanded))
 }
 
 /// 按设置 `name`（`markdown.imageName`）返回粘贴图片的文件名（含扩展名 `.png`）。
@@ -328,13 +352,6 @@ fn copy_one(
     })?;
     let name = winc_backend::carry_name(name, source, dir);
 
-    if meta.is_dir() && inside(dir, source) {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidInput,
-            t!("editor-paste-into-itself"),
-        ));
-    }
-
     let target = free_path(dir, &name, meta.is_dir(), naming);
     match skips {
         Some(skips) => download_item(source, &target, copy_symlink, copying, skips)?,
@@ -391,12 +408,12 @@ fn same(a: &Path, b: &Path) -> bool {
 ///
 /// 两边都能解析成真实路径时按真实路径比较（`/tmp` 与 `/private/tmp` 视为同一处），否则按
 /// 字面比较。
-fn inside(path: &Path, dir: &Path) -> bool {
+pub(crate) fn inside(path: &Path, dir: &Path) -> bool {
     match (
         winc_config::files::canonicalize(path),
         winc_config::files::canonicalize(dir),
     ) {
-        (Ok(path), Ok(dir)) => path.starts_with(dir),
+        (Ok(path), Ok(dir)) => winc_backend::fs::path_inside(&path, &dir),
         _ => path.starts_with(dir),
     }
 }
@@ -412,9 +429,18 @@ fn copy_symlink(from: &Path, to: &Path) -> io::Result<()> {
     winc_backend::fs::copy_symlink(from, to)
 }
 
-/// 其他平台上创建符号链接需要额外权限，复制链接指向的内容。
+/// 在同一台远端 Unix 主机上由主机复制链接。Windows 上创建文件链接需要额外权限，
+/// 复制链接指向的内容。同一主机上指向目录的链接复制链接本身，避免递归复制。
 #[cfg(not(unix))]
 fn copy_symlink(from: &Path, to: &Path) -> io::Result<()> {
+    if crate::host::same_host(from, to)
+        && (winc_backend::locate(from)
+            .and_then(|at| winc_backend::remote::host(&at.target))
+            .is_some_and(|host| !host.is_windows())
+            || winc_backend::fs::metadata(from).is_ok_and(|meta| meta.is_dir()))
+    {
+        return winc_backend::fs::copy_symlink(from, to);
+    }
     winc_backend::fs::copy(from, to).map(drop)
 }
 

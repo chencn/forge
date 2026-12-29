@@ -269,6 +269,7 @@ git-worktree-trash-failed = Couldn’t remove worktree “{ $name }”: { $error
 git-worktree-remove-record-failed = The folder was moved to the { common-trash }, but the worktree record couldn’t be removed from Git ({ $error }). Use “Prune Stale Worktrees” later
 git-worktree-branch-deleted = Deleted branch “{ $branch }”
 git-worktree-branch-delete-failed = The folder was moved to the { common-trash }, but branch “{ $branch }” couldn’t be deleted: { $error }
+git-worktree-branch-delete-failed-remote = The folder on the remote host was deleted, but branch “{ $branch }” couldn’t be deleted: { $error }
 git-op-checkout-new-worktree = checking out “{ $name }” in a new worktree
 git-op-checkout-commit-new-worktree = checking out { $commit } in a new worktree
 git-op-prune-worktrees = pruning stale worktrees
@@ -280,6 +281,7 @@ git-op-remove-worktree = removing worktree “{ $name }”
 git-log-no-selection = Select a Commit
 git-log-no-selection-detail = Select a commit on the left to see its message and changed files
 git-log-details-commit = Commit
+git-log-details-committed = committed { $time }
 git-log-details-collapse = Show less
 git-log-details-expand = Show { $count } more lines
 git-log-details-parents = { $count ->
@@ -298,6 +300,9 @@ git-compare-branch-identical = “{ $name }” matches “{ $branch }”
 git-compare-branch-title = { $branch } ↔ { $name }
 git-patch-merge = Git doesn’t create patches for merge commits
 git-log-copied-patch = Copied the patch of commit { $commit }
+git-log-file-restore-confirm = Restore “{ $name }” from { $rev }?
+git-log-file-restore-confirm-detail = Any uncommitted changes to this file will be overwritten. This can’t be undone.
+git-log-file-restore-confirm-button = Restore
 git-log-patch-failed = Couldn’t create the patch: { $error }
 git-log-details-branches = Branches
 git-log-details-branches-loading = Looking…
@@ -421,6 +426,9 @@ git-commit-push-others = { $count ->
    *[other] Also pushes { $count } repositories: { $names }
 }
 git-push-others-failed = Pushed the current repository; other repositories failed: { $failed }
+git-commit-not-pushed = Committed but not pushed: another Git operation was running
+git-commit-not-pushed-in = Committed in “{ $name }” but not pushed: the repository was switched during the commit
+git-commit-not-folded = Committed but not combined with the earlier commit: another Git operation was running
 git-commit-partial = committed in { $done }; { $name }: { $error }
 git-commit-others-left = Committed. { $count ->
     [one] 1 checked file in other repositories was
@@ -430,8 +438,8 @@ git-commit-hint-subject = Subject { $count }/{ $limit }
 git-commit-hint-blank-line = Blank line after subject
 git-generate = Generate Commit Message
 git-generate-stop = Stop Generating
-git-generate-off = Turn on “Generate Commit Messages” on the AI page of Settings first
-git-generate-unset = Enter a model on the AI page of Settings first
+git-generate-off = Turn on “Generate Commit Messages” on the Git page of Settings first
+git-generate-unset = Enter a model on the Git page of Settings first
 git-generate-nothing = Select the changes to commit first
 git-generate-failed = Couldn’t generate the commit message: { $error }
 git-generate-empty = The model returned no commit message
@@ -482,14 +490,34 @@ git-push-confirm-more = { $count ->
 }
 git-push-confirm-push-button = Push
 git-push-confirm-sync = Sync with { $upstream }?
-git-push-confirm-sync-detail = Pulls { $behind } and pushes { $ahead } commits with { $target }.
-git-push-confirm-sync-detail-to = Pulls { $behind } commits from { $target } and pushes { $ahead } to { $destination }.
+git-push-confirm-sync-detail = { $ahead ->
+    [one] Pulls { $behind } and pushes { $ahead } commit with { $target }.
+   *[other] Pulls { $behind } and pushes { $ahead } commits with { $target }.
+}
+git-push-confirm-sync-detail-to = { $behind ->
+    [one] Pulls { $behind } commit from { $target } and pushes { $ahead } to { $destination }.
+   *[other] Pulls { $behind } commits from { $target } and pushes { $ahead } to { $destination }.
+}
 git-push-confirm-sync-button = Sync
 git-push-form-title = Push { $branch }
+git-push-multi-title = Push Commits
 git-push-form-title-upto = Push { $branch } up to { $commit }
 git-push-form-remote = Remote
 git-push-form-branch = Branch
 git-push-form-commits = Commits
+git-push-form-repo-commits = { $count ->
+    [one] 1 commit
+   *[other] { $count } commits
+}
+git-push-form-repo-publish = publish
+git-push-form-repo-up-to-date = up to date
+git-push-form-push-count = Push ({ $count })
+git-force-push-multi-confirm = Force push { $count ->
+    [one] 1 selected repository
+   *[other] { $count } selected repositories
+}?
+git-force-push-multi-confirm-detail = Each selected repository’s remote branch will be overwritten using --force-with-lease, failing safely if the remote has new commits.
+git-fetch-others-failed = Fetch failed in some repositories: { $failed }
 git-push-form-tags = Push tags
 git-push-form-tags-hint = All local tags
 git-push-form-pushing = Pushing…
@@ -511,6 +539,12 @@ git-commit-stage-all-detail-untracked = { $count ->
    *[other] Nothing is staged. { $count } files ({ $untracked } untracked) will be staged and committed.
 }
 git-commit-stage-all-button = Stage and Commit
+git-commit-unmarked-confirm = { $count ->
+    [one] Commit 1 conflicted file as it is?
+   *[other] Commit { $count } conflicted files as they are?
+}
+git-commit-unmarked-confirm-detail = Git couldn’t merge { $names } automatically. The version in the working tree will be committed as it is, and changes from the other side that it doesn’t contain will be lost.
+git-commit-unmarked-confirm-button = Commit This Version
 git-commit-push-confirm = Commit and push?
 git-commit-push-confirm-scope = { $count ->
     [one] 1 file will be committed to “{ $branch }” and pushed to upstream.
@@ -537,8 +571,11 @@ git-undo-commit-done = Undid commit { $oid }; its changes are staged
 git-undo-commit-done-in = Undid commit { $oid } in “{ $name }”
 git-undo-commit-failed = Couldn’t undo the commit: { $error }
 git-commit-partial-not-utf8 = “{ $name }” isn’t UTF-8 text, so its changes can’t be partially committed
+git-partial-link = “{ $name }” is a symbolic link, so its changes can only be staged, committed or discarded as a whole
 git-discard-partial-not-utf8 = “{ $name }” isn’t UTF-8 text, so its changes can’t be partially discarded
 git-rollback-nothing-unstaged = No unstaged changes to roll back
+git-rollback-occupied = Rolling back would overwrite “{ $name }”. Move it somewhere else first.
+git-restore-occupied = “{ $name }” is where a folder has to be restored. Move it somewhere else first.
 git-stage-partial-not-utf8 = “{ $name }” isn’t UTF-8 text, so its changes can’t be partially staged
 git-stage-failed = Couldn’t update the staging area: { $error }
 git-stage-nothing = The current file has no unstaged changes
@@ -581,17 +618,18 @@ git-no-file-in-tab = The current tab has no file
 git-diff-title = { $name } · Diff
 git-diff-title-changes = { $name } · Changes
 git-diff-title-staged = { $name } · Staged Changes
-git-diff-submodule = “{ $name }” is a submodule; no diff is shown
 git-diff-head-unreadable = Couldn’t read the last committed version of “{ $name }”: { $error }
 git-diff-index-unreadable = Couldn’t read the staged version of “{ $name }”: { $error }
 git-diff-too-large = “{ $name }” is too large; no diff is shown
 git-diff-binary = “{ $name }” is a binary file; no diff is shown
+git-diff-directory = “{ $name }” is a folder; no diff is shown
 git-image-diff-missing = Not present in this version
 git-image-diff-read-failed = Can’t read image: { $error }
 git-image-diff-zoom = Switch between fit and original size
 git-diff-identical = “{ $name }” is the same as in the last commit; no changes
 git-diff-line-endings-only = “{ $name }” differs from the last commit only in line endings
 git-diff-side-worktree-deleted = Working Tree · Deleted
+git-diff-side-worktree-missing = Working Tree · Missing
 git-diff-side-head-missing = HEAD · File Doesn’t Exist
 git-diff-side-index = Staging Area
 git-diff-side-index-missing = Staging Area · File Doesn’t Exist
@@ -635,6 +673,7 @@ git-operation-abort = Abort
 git-commit-message-placeholder = Commit message ({ $key } to commit)
 git-commit-message-amend-placeholder = Amended commit message
 git-branch-picker-placeholder = Search or create a branch
+git-merge-branch-picker-placeholder = Merge a branch into “{ $branch }”
 git-branch-picker-new = New Branch
 git-branch-picker-new-worktree = New Worktree
 git-branch-picker-create-row = Create branch “{ $name }”
@@ -681,6 +720,8 @@ git-carry-conflict = Finished { $what }; some uncommitted changes conflict with 
 git-carry-kept = Finished { $what }, but the uncommitted changes couldn’t be restored and remain in the stash
 git-switch-failed-restored = { $error } (your uncommitted changes were restored)
 git-switch-failed-stashed = { $error } (your uncommitted changes are stashed and can be restored from the stash list)
+git-switch-index-kept = The working tree was restored, but the staged versions couldn’t be and remain in the stash
+git-switch-drop-failed = The changes were restored, but the stash couldn’t be deleted: { $error }
 git-switch-stash-message = Changes on “{ $branch }” before switching branches
 git-commit-button-nothing = No Changes to Commit
 git-branch-picker-empty = No matching branches
@@ -788,7 +829,10 @@ git-op-new-worktree = creating worktree “{ $name }”
 
 git-op-checkout-commit = checking out { $commit }
 git-op-cherry-pick = cherry-picking { $commit }
-git-op-cherry-pick-commits = cherry-picking { $count } commits
+git-op-cherry-pick-commits = { $count ->
+    [one] cherry-picking { $count } commit
+   *[other] cherry-picking { $count } commits
+}
 git-op-revert = reverting { $commit }
 git-op-reset = resetting “{ $branch }” to { $commit }
 git-op-reset-hard = hard resetting “{ $branch }” to { $commit }
@@ -1019,17 +1063,21 @@ git-squash-title = Squash Commits
 git-squash-count = { $count } commits
 git-squash-button = Squash
 git-squash-pushed-warning = Some of these commits are already pushed; you’ll need to force push after squashing
-git-squash-not-consecutive = Only consecutive commits on the current branch can be squashed
+git-rewrite-not-on-branch = Selected commits must all be on the current branch’s linear history
 git-op-squash = squashing commits
 git-op-reword = editing the commit message
 git-op-drop-commit = dropping commit { $commit }
+git-op-drop-commits = dropping { $count } commits
 git-drop-commit-confirm = Drop “{ $subject }”?
+git-drop-commits-confirm = Drop { $count } Selected Commits?
 git-drop-commit-confirm-detail = Its changes will be removed from the current branch.
+git-drop-commits-confirm-detail = Their changes will be removed from the current branch.
 git-drop-commit-confirm-later = { $count ->
     [one] 1 later commit will be reapplied.
    *[other] { $count } later commits will be reapplied.
 }
 git-drop-commit-confirm-pushed = This commit is already pushed; you’ll need to force push afterward.
+git-drop-commits-confirm-pushed = Some commits are already pushed; you’ll need to force push afterward.
 git-drop-commit-confirm-button = Drop Commit
 git-merge-three-pane = Three-Way
 git-merge-panes-not-utf8 = Can’t show a three-way merge for “{ $name }”: the file isn’t UTF-8
@@ -1083,3 +1131,39 @@ git-log-select-apply = Apply
 git-log-select-empty = No matches
 git-log-repositories-all = All repositories
 git-log-repositories-count = { $count } repositories
+git-commit-graph-slow = Loading Git log for “{ $name }” was slow
+git-commit-graph-slow-detail = Building Git’s commit-graph index speeds up commit graph loading.
+git-commit-graph-build = Build Index
+git-commit-graph-building = Building commit-graph index for “{ $name }”…
+git-commit-graph-done = Built commit-graph index for “{ $name }”
+git-commit-graph-failed = Couldn’t build commit-graph index for “{ $name }”: { $error }
+
+git-conflict-use-current = Accept Current
+git-conflict-use-current-target = Accept Current ({ $target })
+git-conflict-use-incoming = Accept Incoming
+git-conflict-use-incoming-target = Accept Incoming ({ $target })
+git-conflict-resolve-current-one = Accept Current Version for “{ $name }”?
+git-conflict-resolve-current-many = { $count ->
+    [one] Accept Current Version for { $count } Conflicted File?
+   *[other] Accept Current Version for { $count } Conflicted Files?
+}
+git-conflict-resolve-incoming-one = Accept Incoming Version for “{ $name }”?
+git-conflict-resolve-incoming-many = { $count ->
+    [one] Accept Incoming Version for { $count } Conflicted File?
+   *[other] Accept Incoming Version for { $count } Conflicted Files?
+}
+git-conflict-resolve-detail = Working tree changes in the selected files will be overwritten with the chosen version and marked as resolved. This can’t be undone.
+git-conflict-resolve-detail-target = Working tree changes in the selected files will be replaced with the version from “{ $target }” and marked as resolved. This can’t be undone.
+git-conflict-resolve-detail-rebase = During a rebase, “Current” is the target base ({ $ours }) and “Incoming” is the commit being replayed ({ $theirs }). Working tree changes in the selected files will be overwritten and marked as resolved. This can’t be undone.
+git-op-accept-current = { $count ->
+    [one] Accept current version ({ $count } file)
+   *[other] Accept current version ({ $count } files)
+}
+git-op-accept-incoming = { $count ->
+    [one] Accept incoming version ({ $count } file)
+   *[other] Accept incoming version ({ $count } files)
+}
+git-op-mark-resolved-many = { $count ->
+    [one] Mark { $count } file as resolved
+   *[other] Mark { $count } files as resolved
+}

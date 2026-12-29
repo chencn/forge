@@ -5,6 +5,7 @@ use cpui_render::{Color, ColorStop, Font, Frame, GradientShape, Rect, StrokeStyl
 
 use crate::app::App;
 use crate::app::editor::color_picker::hsv_to_rgb;
+use crate::app::plugins::code::views::PALETTE;
 
 /// 绘制颜色选择器浮窗（未打开时不绘制）。
 pub(in crate::view) fn draw_color_picker(app: &App, frame: &mut Frame<'_>) {
@@ -156,6 +157,19 @@ pub(in crate::view) fn draw_color_picker(app: &App, frame: &mut Frame<'_>) {
         picker.format_tag(),
         p.text_muted,
     );
+
+    // 4. 批注的预设颜色：圆形色块，与当前颜色相同的外加一圈强调色。
+    let [r, g, b, _] = picker.rgba();
+    for (rect, rgb) in parts.swatches.iter().flatten().zip(PALETTE) {
+        let radius = rect.h / 2.0;
+        frame.rect_clipped(*rect, radius, Color::hex(rgb), clip);
+        let line = StrokeStyle::new(1.0);
+        frame.stroke_rounded(*rect, radius, line, p.popup_border, clip);
+        if rgb == u32::from_be_bytes([0, r, g, b]) {
+            let ring = rect.inset(-3.0, -3.0);
+            frame.stroke_rounded(ring, radius + 3.0, StrokeStyle::new(1.5), p.accent, clip);
+        }
+    }
 }
 
 fn draw_slider_thumb(frame: &mut Frame<'_>, bar: Rect, t: f32, fill: Color, clip: Rect) {

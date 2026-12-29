@@ -1,7 +1,7 @@
 //! 多仓库时改动列表中各仓库的标题行，以及其他仓库的分组行、文件行。
 
 use super::*;
-use crate::app::{OtherGroup, OtherRow};
+use crate::app::{OtherGroup, OtherRow, OtherRows};
 use crate::view::git::track;
 
 /// 绘制多仓库时当前仓库改动列表以外的各行，记下可点击的位置。
@@ -122,7 +122,7 @@ pub(super) fn draw_other_rows(
 /// 那一版排：子行位置不动、只露出已露出的一段，其后各行随之移动。
 pub(super) struct OtherLayout {
     /// 要画的各行：动画期间是行数较多的那一版。
-    pub rows: Vec<OtherRow>,
+    pub rows: OtherRows,
     list: Rect,
     scroll: f32,
     /// 当前仓库标题行及其上方的行数。
@@ -487,6 +487,7 @@ fn draw_other_group(
 ) {
     let p = &*app.palette;
     let staging = app.git.commit.staging();
+    let show_stats = app.git_line_counts_shown();
     let summary = app.other_status(repo, |root, status| {
         let mut count = 0usize;
         let (mut added, mut removed) = (0usize, 0usize);
@@ -496,8 +497,9 @@ fn draw_other_group(
             .filter(|e| app.git.commit.other_group_holds(root, group, e))
         {
             count += 1;
-            if let Some((a, r)) =
-                file_line_stats(status, entry, staging, group == OtherGroup::Staged)
+            if show_stats
+                && let Some((a, r)) =
+                    file_line_stats(status, entry, staging, group == OtherGroup::Staged)
             {
                 added += a;
                 removed += r;
@@ -577,11 +579,14 @@ fn draw_other_file(
     let p = &*app.palette;
     let read = |root: &Path, status: &Status| {
         let entry = status.entries.get(entry)?;
-        let name = entry.path.file_name()?.to_string_lossy().into_owned();
-        let dir = entry.path.parent().and_then(|d| d.strip_prefix(root).ok());
-        let dir = dir.map(|d| d.to_string_lossy().into_owned());
+        let name = winc_editor::display_name(&entry.path).into_owned();
+        let dir = (entry.path.parent()).and_then(|d| winc_backend::relative_lossy(d, root));
         let change = file_change(entry, side);
-        let stats = file_line_stats(status, entry, side.is_some(), side == Some(true));
+        let stats = if app.git_line_counts_shown() {
+            file_line_stats(status, entry, side.is_some(), side == Some(true))
+        } else {
+            None
+        };
         let fixed = entry.conflicted();
         let selected = app.other_file_selected(root, entry, side);
         let diag = (!entry.is_dir && change != Change::Deleted)
@@ -639,13 +644,12 @@ fn draw_other_file(
         icons::folder(frame, (icon_x, (cy - 6.0).round()), false, p.folder, list);
     } else {
         let inset = (icons::FOLDER_WIDTH - icons::FILE_WIDTH) / 2.0;
-        draw_file_icon(frame, p, (icon_x + inset, cy), &name, list);
+        draw_file_icon(frame, app, (icon_x + inset, cy), &name, list);
     }
     let letter = change.letter().to_string();
     let letter_w = frame.measure(Font::ui(app.fonts.ui_small), &letter);
     let letter_x = band.right() - END_CENTER - letter_w / 2.0;
-    let stat = strip
-        .is_none()
+    let stat = (strip.is_none() && stats.is_some())
         .then(|| {
             let min_room = frame
                 .measure(Font::ui(app.fonts.ui), &name)

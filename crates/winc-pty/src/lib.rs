@@ -4,9 +4,11 @@
 //! - [`term`]：终端仿真，字节流经 `vte` 切分成序列后作用到屏幕网格和回滚缓冲，产出帧和事件。
 //! - [`protocol`]：主程序和辅助进程之间的二进制分帧协议，两端使用同一份编解码。
 //! - [`width`]：一个字符占几格，主程序绘制格子时必须采用同一套宽度。
+//! - [`msys`]：识别 Git for Windows 和 MSYS2 中的 shell，换算它们使用的路径。
 //! - [`input`]、[`client`]：编码按键与粘贴，启动辅助进程并收发消息。
 
 mod host;
+pub mod msys;
 pub mod protocol;
 pub mod scripts;
 pub mod term;

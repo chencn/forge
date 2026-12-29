@@ -1,17 +1,19 @@
 //! 提交和回滚：先保存要提交的文件、请用户确认回滚，在后台运行 git 并收下结果。
 
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, PoisonError};
 
-use crate::app::git::PushPreview;
+use crate::app::git::{PushPreview, PushRepoEntry};
 use winc_editor::git::Synced;
 use winc_i18n::t;
 
-use super::picks::discarded_content;
+use super::picks::{PartialFile, discarded_content};
 use super::*;
 use crate::app::NoticeKind;
 use crate::app::git::branch::{Then, keep_changes, split_upstream};
+use crate::app::git::diffs::may_share_name;
 use crate::app::lifecycle::notice::NoticeAction;
-use winc_editor::git::{Branch, Git};
+use winc_editor::git::{Branch, Change, Git};
 
 /// 回滚的目标。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -131,32 +133,48 @@ impl App {
     }
 
     /// 在后台同步（[`winc_editor::git::Git::sync`]）；需要强制推送而 `force` 为假时转为询问。
-    /// 确认强制推送以后，询问前一并提交了的其他仓库仍然推送出去。
     pub(in crate::app) fn run_git_sync(&mut self, force: bool) {
-        let others = match force {
-            true => std::mem::take(&mut self.git.commit.force_others),
-            false => Vec::new(),
-        };
-        self.run_git_sync_with(others, force);
+        self.run_git_sync_with(Vec::new(), force);
     }
 
-    /// 同步当前分支，之后把一并提交了的其他仓库 `others` 推送出去（见 [`push_others`]）。
-    /// 需要先确认强制推送时记下 `others`，确认以后再推（见 [`App::run_git_sync`]）。
+    /// 同步当前分支，之后把一并提交了的其他仓库 `others` 推送出去（见 [`push_with_others`]）。
+    /// 当前分支需要先确认强制推送时，`others` 不等确认，失败的原因随询问一起交回。
     fn run_git_sync_with(&mut self, others: Vec<PathBuf>, force: bool) {
-        self.git.commit.force_others = others.clone();
+        let Some(root) = self.git.root.clone() else {
+            return;
+        };
         let rebase = self.pull_mode();
-        self.git_operate_then(t!("git-op-sync").into(), move |git, root| {
-            let (synced, then) = keep_changes(git, root, t!("git-op-sync"), |git| {
-                git.sync(root, force, rebase)
-            })?;
-            Ok(match synced {
-                Synced::Done(summary) => {
-                    push_others(git, &others)?;
-                    (summary, then)
+        self.git_operate_declinable(
+            root,
+            t!("git-op-sync").into(),
+            move |git, root, declined| {
+                let synced = keep_changes(git, root, t!("git-op-sync"), |git| {
+                    git.sync(root, force, rebase)
+                });
+                let (own, then) = match synced {
+                    Ok((Synced::NeedsForce(count), _)) => {
+                        let failed = push_others(git, &others, declined);
+                        let warning = match failed.is_empty() {
+                            true => String::new(),
+                            false => {
+                                let error = failed.join(t!("common-list-separator"));
+                                t!("git-op-failed", what = t!("git-op-push"), error = error)
+                            }
+                        };
+                        return Ok((warning, Then::ConfirmForcePush(count)));
+                    }
+                    Ok((Synced::Done(summary), then)) => (Ok(summary), then),
+                    Err(error) => (Err(error), Then::Nothing),
+                };
+                match (push_with_others(git, root, own, &others, declined), then) {
+                    // 未提交的更改没有恢复到工作区：与推送失败一并说明。
+                    (Err(error), Then::Warn(warning)) => {
+                        Ok((String::new(), Then::Warn(format!("{warning}\n{error}"))))
+                    }
+                    (pushed, then) => pushed.map(|summary| (summary, then)),
                 }
-                Synced::NeedsForce(count) => (String::new(), Then::ConfirmForcePush(count)),
-            })
-        });
+            },
+        );
     }
 
     /// 发布、推送或同步当前分支前用提示框确认，写明推到哪个远程仓库；配置项 `git.confirmPush`
@@ -203,16 +221,43 @@ impl App {
     }
 
     /// 在后台读出 `intent` 会送出的提交，读到以后确认（[`App::take_push_preview`]）。
+    ///
+    /// 多仓库工作区推送当前分支时，一并读出工作区内全部可推送仓库（含当前仓库）的待推提交，
+    /// 供「推送提交」对话框统一勾选与批量推送。
     fn preview_push(&mut self, intent: PushIntent, source: PushSource) {
         let Some(root) = self.git.root.clone() else {
             return;
+        };
+        let all_roots: Vec<(usize, PathBuf)> = if source == PushSource::Head
+            && intent != PushIntent::Sync
+            && self.git.repositories.len() >= 2
+        {
+            self.git.repositories.iter().cloned().enumerate().collect()
+        } else {
+            Vec::new()
         };
         self.git.push_preview = Arc::default();
         let slot = Arc::clone(&self.git.push_preview);
         self.spawn_git(UserEvent::GitStatus, move |tool| {
             let preview = tool
                 .ok()
-                .and_then(|git| PushPreview::read(&git, &root, intent.clone(), source.clone()).ok())
+                .map(|git| {
+                    let mut preview =
+                        PushPreview::read(&git, &root, intent.clone(), source.clone())
+                            .unwrap_or_else(|_| PushPreview::empty(intent.clone(), source.clone()));
+                    if !all_roots.is_empty() {
+                        let mut repos: Vec<PushRepoEntry> = all_roots
+                            .iter()
+                            .filter_map(|(i, repo)| PushRepoEntry::read(&git, repo, *i))
+                            .collect();
+                        if repos.len() >= 2 {
+                            // 有待推提交或待发布的仓库排在前面，已是最新排在后面（保持同组内原有顺序）。
+                            repos.sort_by_key(|repo| !repo.checked);
+                            preview.repos = repos;
+                        }
+                    }
+                    preview
+                })
                 .unwrap_or_else(|| PushPreview::empty(intent, source));
             *slot.lock().unwrap_or_else(PoisonError::into_inner) = Some(preview);
         });
@@ -290,8 +335,7 @@ impl App {
         intent: PushIntent,
         defaults: (String, String),
         (source, remote, target): (PushSource, String, String),
-        tags: bool,
-        never: bool,
+        (tags, never): (bool, bool),
         expected: Option<String>,
     ) {
         if never {
@@ -318,18 +362,50 @@ impl App {
             (_, false) => t!("git-op-push").into(),
         };
         self.git_operate_then(what, move |git, root| {
-            let then = match sync {
-                true => keep_changes(git, root, t!("git-op-pull"), |git| git.pull(root, rebase))?.1,
-                false => Then::Nothing,
+            let to = (source.rev(), &remote, &target);
+            let push = |git: &Git| {
+                git.push_to(root, (&to.0, to.1, to.2), tags, track, expected.as_deref())
             };
-            let summary = git.push_to(
-                root,
-                (&source.rev(), &remote, &target),
-                tags,
-                track,
-                expected.as_deref(),
-            )?;
-            Ok((summary, then))
+            if !sync {
+                return push(git).map(|summary| (summary, Then::Nothing));
+            }
+            keep_changes(git, root, t!("git-op-pull"), |git| {
+                git.pull(root, rebase)?;
+                push(git)
+            })
+        });
+    }
+
+    /// 多仓库「推送提交」对话框按了主按钮：依次推送所有勾选的仓库，单个失败不中断其余仓库。
+    pub(in crate::app) fn submit_push_repos(
+        &mut self,
+        repos: Vec<PushRepoEntry>,
+        tags: bool,
+        forced: bool,
+    ) {
+        if repos.is_empty() {
+            return;
+        }
+        self.git_operate(t!("git-op-push").into(), move |git, _| {
+            let mut failed = Vec::new();
+            for repo in &repos {
+                let track = repo.publish && !repo.target.starts_with("refs/");
+                let expected = forced.then_some(repo.commits.expected.as_deref()).flatten();
+                if let Err(error) = git.push_to(
+                    &repo.root,
+                    ("HEAD", &repo.remote, &repo.target),
+                    tags,
+                    track,
+                    expected,
+                ) {
+                    failed.push(format!("{}: {error}", repo.name));
+                }
+            }
+            if !failed.is_empty() {
+                let failed = failed.join(t!("common-list-separator"));
+                return Err(t!("git-push-others-failed", failed = failed));
+            }
+            Ok(String::new())
         });
     }
 
@@ -385,25 +461,41 @@ impl App {
     }
 
     /// 按 `intent` 推送当前分支，之后把一并提交了的其他仓库 `others` 推送出去（见
-    /// [`push_others`]）。
+    /// [`push_with_others`]）。
     fn run_push_with(&mut self, intent: PushIntent, others: Vec<PathBuf>) {
-        match intent {
-            PushIntent::Publish(remote) => {
-                self.git_operate(t!("git-op-push").into(), move |git, root| {
-                    let summary = git.publish(root, &remote)?;
-                    push_others(git, &others).map(|()| summary)
-                });
-            }
-            PushIntent::Push => self.git_operate(t!("git-op-push").into(), move |git, root| {
-                let summary = git.push(root, true)?;
-                push_others(git, &others).map(|()| summary)
-            }),
-            PushIntent::Sync => self.run_git_sync_with(others, false),
+        let remote = match intent {
+            PushIntent::Publish(remote) => Some(remote),
+            PushIntent::Push => None,
+            PushIntent::Sync => return self.run_git_sync_with(others, false),
+        };
+        let Some(root) = self.git.root.clone() else {
+            return;
+        };
+        self.git_operate_declinable(
+            root,
+            t!("git-op-push").into(),
+            move |git, root, declined| {
+                let own = match remote {
+                    Some(remote) => git.publish(root, &remote),
+                    None => git.push(root, true),
+                };
+                let pushed = push_with_others(git, root, own, &others, declined);
+                pushed.map(|summary| (summary, Then::Nothing))
+            },
+        );
+    }
+
+    /// 提示没有推送成功的其他仓库，`warning` 为空时不提示。
+    pub(in crate::app::git) fn warn_unpushed(&mut self, warning: String) {
+        if !warning.is_empty() {
+            self.notify(NoticeKind::Warning, warning);
         }
     }
 
-    /// 同步需要强制推送：用提示框询问，确认后才替换上游的 `count` 个提交。
-    pub(in crate::app) fn confirm_force_push(&mut self, count: usize) {
+    /// 同步需要强制推送：用提示框询问，确认后才替换上游的 `count` 个提交。`warning` 说明没有推送
+    /// 成功的其他仓库，不为空时先提示。
+    pub(in crate::app) fn confirm_force_push(&mut self, count: usize, warning: String) {
+        self.warn_unpushed(warning);
         let branch = (self.git.branches.iter())
             .find(|b| b.current)
             .map_or("HEAD", |b| b.name.as_str());
@@ -427,8 +519,21 @@ impl App {
         self.confirm_commit_then(true);
     }
 
+    /// 是否有分支操作正在进行，此时在状态栏说明。推送、同步和并入历史提交要等它结束才能开始，因此
+    /// 需要这些后续操作的提交不开始。
+    pub(super) fn commit_follow_up_blocked(&mut self) -> bool {
+        let blocked = self.git.branch.running.is_some();
+        if blocked {
+            self.flash(t!("git-op-busy"));
+        }
+        blocked
+    }
+
     /// 「提交并推送」（`sync` 为假）或「提交并同步」的询问。
     fn confirm_commit_then(&mut self, sync: bool) {
+        if self.commit_follow_up_blocked() {
+            return;
+        }
         let ready = !self.git.commit.busy
             && (self.git.status.as_ref())
                 .is_some_and(|status| self.commit_blocker(status).is_none());
@@ -518,6 +623,9 @@ impl App {
     /// 没写提交信息、没有可以提交的内容时在状态栏说明，不提交。冲突已解决（不再有冲突标记）的
     /// 文件随提交加入暂存区。
     pub(in crate::app) fn git_commit(&mut self) {
+        if self.git.commit.into.is_some() && self.commit_follow_up_blocked() {
+            return;
+        }
         // 这是一次新的、不推送的提交；已有提交在进行或等待时不改它的意图。
         if !self.git.commit.pending() {
             self.git.commit.drop_push_intent();
@@ -544,7 +652,7 @@ impl App {
             self.git.commit.commit_queued = true;
             return;
         }
-        if self.stage_all_first() {
+        if self.ask_unmarked() || self.stage_all_first() {
             return;
         }
         // 提交前先格式化、再检查新增的 TODO：都在后台进行，做完再随后提交（见
@@ -588,9 +696,12 @@ impl App {
             return;
         }
         // 仍有冲突标记的文件不能提交，否则 `git add` 将其视为已解决，标记和两侧内容会一并进入
-        // 提交；这里读取刚保存的磁盘内容，使编辑器刚移除标记、状态尚未刷新时的结果也正确。
+        // 提交；这里读取刚保存的本机磁盘内容，使编辑器刚移除标记、状态尚未刷新时的结果也正确。
+        // 远端仓库的冲突标记改在后台线程检查（见 `picks::refuse_unresolved`）。
         let unresolved = (conflicted.iter())
-            .filter(|path| winc_editor::git::merge::file_has_conflicts(path))
+            .filter(|path| {
+                !winc_backend::is_remote(path) && winc_editor::git::merge::file_has_conflicts(path)
+            })
             .count();
         if unresolved > 0 {
             self.flash(t!("git-commit-unresolved-conflicts", count = unresolved));
@@ -599,9 +710,7 @@ impl App {
         // 变基停下来时：解决了的文件标记为已解决，继续变基（git 用原来的提交信息）。
         if rebasing {
             self.git_operate(t!("git-op-continue-rebase").to_owned(), move |git, root| {
-                if !conflicted.is_empty() {
-                    git.stage(root, &conflicted)?;
-                }
+                super::picks::stage_resolved(git, root, &conflicted)?;
                 git.continue_operation(root, Operation::Rebase)
             });
             return;
@@ -617,14 +726,14 @@ impl App {
         let sender = self.git.commit.results.0.clone();
         self.git.commit.busy = true;
         self.git.commit.stage_all = StageAll::Unasked;
+        self.git.commit.unmarked_agreed.clear();
+        let pushes = self.git.commit.push_after;
         self.run_git_job(move |git, root| {
             // 先提交当前仓库，再依次提交其他仓库暂存的内容；其中一个失败就停下，已经提交的保留。
             let result = git.and_then(|git| {
-                let mut done = CommittedIn::default();
+                let mut done = super::others::CommittedIn::default();
                 if own {
-                    if !conflicted.is_empty() {
-                        git.stage(root, &conflicted)?;
-                    }
+                    super::picks::stage_resolved(git, root, &conflicted)?;
                     done.add(root, git.commit_with(root, &message, options)?);
                 }
                 for (other, sign_off) in &others {
@@ -638,7 +747,8 @@ impl App {
                 }
                 Ok(done.first.unwrap_or_default())
             });
-            let _ = sender.send(Outcome::Committed(result, message, root.to_path_buf()));
+            let root = root.to_path_buf();
+            let _ = sender.send(Outcome::Committed(result, message, root, pushes));
         });
     }
 
@@ -647,12 +757,9 @@ impl App {
     /// 有一个保存失败就停下；失败的原因保存时已经说明了。
     pub(in crate::app) fn save_dirty_documents(&mut self, paths: &[PathBuf]) -> bool {
         for path in paths {
-            let canonical = self.editor.document_path(path);
             let dirty = self
-                .editor
-                .documents
-                .iter()
-                .find(|d| d.path.as_deref() == Some(canonical.as_path()) && d.is_dirty())
+                .open_doc_at(path)
+                .filter(|d| d.is_dirty())
                 .map(|d| d.id);
             if let Some(id) = dirty
                 && !self.write_document(id, None, true)
@@ -749,10 +856,11 @@ impl App {
         let Some((root, _)) = paths.first().and_then(|path| self.repo_of(path)) else {
             return;
         };
+        let wanted: HashSet<&PathBuf> = paths.iter().collect();
         let pick = |status: &Status| {
             let paths_where = |keep: fn(&Entry) -> bool| -> Vec<PathBuf> {
                 (status.entries.iter())
-                    .filter(|e| keep(e) && paths.contains(&e.path))
+                    .filter(|e| keep(e) && wanted.contains(&e.path))
                     .map(|e| e.path.clone())
                     .collect()
             };
@@ -828,14 +936,16 @@ impl App {
         if self.git.commit.staging() {
             return;
         }
+        let paths: HashSet<PathBuf> = paths.into_iter().collect();
         let (mut whole, mut partial) = (Vec::new(), Vec::new());
         for entry in self.checked_rollback_entries() {
             if !paths.contains(&entry.path) {
                 continue;
             }
-            match self.git.commit.picks.skips(&entry.path) {
-                [] => whole.push(entry.path.clone()),
-                skipped => partial.push((entry.path.clone(), skipped.to_vec())),
+            let path = entry.path.clone();
+            match self.git.commit.picks.file_skips(&path).cloned() {
+                None => whole.push(path),
+                Some(skipped) => partial.push(PartialFile { path, skipped }),
             }
         }
         self.rollback_files(whole, partial, RollbackTo::Head);
@@ -844,8 +954,8 @@ impl App {
     /// 把 `paths` 回滚到 `to`，未跟踪的文件移到废纸篓。各项都在第一项所在的仓库中，可以不是
     /// 当前仓库。
     ///
-    /// 回滚到 `HEAD` 时，新加入版本管理的文件从暂存区移除并移到废纸篓。已打开的文档由目录监视
-    /// 重新读取。
+    /// 回滚到 `HEAD` 时，新加入版本管理的文件从暂存区移除并移到废纸篓，只登记了路径
+    /// （`git add -N`）的文件回滚到哪里都是如此。已打开的文档由目录监视重新读取。
     pub(in crate::app) fn git_rollback(&mut self, paths: Vec<PathBuf>, to: RollbackTo) {
         self.rollback_files(paths, Vec::new(), to);
     }
@@ -853,60 +963,141 @@ impl App {
     /// 同 [`App::git_rollback`]，另外把 `partial` 中的文件改为放弃勾上的改动之后的内容（见
     /// [`discarded_content`]）；`partial` 与 `paths` 在同一个仓库中。这些文件留下的都是勾掉的
     /// 改动，成功后取消勾选。
-    fn rollback_files(
-        &mut self,
-        paths: Vec<PathBuf>,
-        partial: Vec<(PathBuf, Vec<Skip>)>,
-        to: RollbackTo,
-    ) {
-        let first = paths.first().or(partial.first().map(|(path, _)| path));
+    fn rollback_files(&mut self, paths: Vec<PathBuf>, partial: Vec<PartialFile>, to: RollbackTo) {
+        let first = paths.first().or(partial.first().map(|file| &file.path));
         let Some((root, _)) = first.and_then(|path| self.repo_of(path)) else {
             return;
         };
+        let wanted: HashSet<&PathBuf> = paths.iter().collect();
         let sort = |status: &Status| {
-            let (mut restore, mut added, mut trash) = (Vec::new(), Vec::new(), Vec::new());
-            for entry in status.entries.iter().filter(|e| paths.contains(&e.path)) {
+            let (mut restore, mut submodules, mut added, mut trash) =
+                (Vec::new(), Vec::new(), Vec::new(), Vec::new());
+            // 工作区中已删除的文件，以及其中删除已经暂存、磁盘上可能仍有文件的路径。
+            let (mut deleted, mut untracked) = (HashSet::new(), Vec::new());
+            for entry in status.entries.iter().filter(|e| wanted.contains(&e.path)) {
+                if to == RollbackTo::Index && entry.unstaged.is_none() {
+                    continue;
+                }
+                let gone = entry.unstaged == Some(Change::Deleted);
+                if (gone || entry.staged_deletion()) && !entry.is_submodule {
+                    deleted.insert(&entry.path);
+                    if !gone {
+                        untracked.push(entry.path.clone());
+                    }
+                }
                 if entry.untracked() {
                     trash.push(entry.path.clone());
-                } else if to == RollbackTo::Index {
-                    restore.push(entry.path.clone());
-                } else if entry.staged == Some(winc_editor::git::Change::Added) {
+                } else if entry.staged.is_none()
+                    && matches!(entry.unstaged, Some(Change::Added | Change::Renamed))
+                {
+                    // 只登记了路径（`git add -N`）的文件，暂存区中没有它的内容。
                     added.push(entry.path.clone());
                     trash.push(entry.path.clone());
+                    if entry.unstaged == Some(Change::Renamed) {
+                        restore.extend(entry.from.clone());
+                    }
+                } else if to == RollbackTo::Index {
+                    if entry.is_submodule {
+                        submodules.push(entry.path.clone());
+                    } else {
+                        restore.push(entry.path.clone());
+                    }
+                } else if entry.staged == Some(Change::Added) {
+                    added.push(entry.path.clone());
+                    // 已删除的文件原处可能是一个目录，其中的文件没有选中。
+                    if !gone {
+                        trash.push(entry.path.clone());
+                    }
                 } else {
                     restore.push(entry.path.clone());
                     restore.extend(entry.from.clone());
-                }
-            }
-            (restore, added, trash)
-        };
-        let Some((restore, added, trash)) = self.status_in(&root, sort) else {
-            return;
-        };
-        let current = self.git.root.as_deref() == Some(root.as_path());
-        let count = paths.len() + partial.len();
-        // 本机的文件在界面线程上移到废纸篓（和文件树的删除同一个入口）；远端主机上的文件在后台
-        // 直接删除，删完后再刷新一次状态。git 在后台。
-        if let Some(first) = trash.first().cloned() {
-            let (to_trash, remote) = (self.trash, winc_backend::is_remote(&first));
-            let remove = move || crate::system::trash_many(trash, to_trash);
-            self.file_work(&first, remove, move |app, results| {
-                for (path, result) in results {
-                    if let Err(e) = result {
-                        let (name, error) = (winc_editor::display_name(&path), e.to_string());
-                        app.notify(
-                            NoticeKind::Error,
-                            t!("git-rollback-file-failed", name = name, error = error),
-                        );
+                    if entry.is_submodule {
+                        submodules.push(entry.path.clone());
                     }
                 }
-                if remote {
-                    app.git_refresh();
-                    app.git_read_summaries();
-                }
-            });
+            }
+            // 改名前的路径不在 `wanted` 中，与已删除的文件一样可能被其他文件占用。
+            let targets = (restore.iter()).filter(|p| deleted.contains(p) || !wanted.contains(p));
+            let occupied = occupied_by(status, &wanted, targets.map(PathBuf::as_path).collect());
+            (restore, submodules, added, trash, untracked, occupied)
+        };
+        let Some((mut restore, submodules, added, trash, untracked, occupied)) =
+            self.status_in(&root, sort)
+        else {
+            return;
+        };
+        if let Some(path) = occupied {
+            let name = winc_editor::display_name(&path);
+            self.notify(NoticeKind::Error, t!("git-rollback-occupied", name = name));
+            return;
         }
-        if restore.is_empty() && added.is_empty() && partial.is_empty() {
+        // 先等待正在进行的后台保存完成，避免回滚或移入废纸篓期间旧的保存晚一步把文件重新写出。
+        // 远端的保存在按顺序改动远端文件的线程上，回滚经过这个线程之后才开始。
+        let remote = winc_backend::is_remote(&root);
+        if !remote {
+            self.wait_for_saves();
+        }
+        let current = self.git.root.as_deref() == Some(root.as_path());
+        let (count, mut whole) = (paths.len() + partial.len(), paths);
+        whole.retain(|_| to == RollbackTo::Head);
+        let only_trash =
+            restore.is_empty() && submodules.is_empty() && added.is_empty() && partial.is_empty();
+        self.git.commit.busy |= current && !only_trash;
+        // 未跟踪和新加入的文件在后台移到废纸篓（和文件树的删除同一个入口），远端主机上的直接删除。
+        // git 在删完之后执行：工作区里仍有文件时 `git rm --cached` 可能拒绝移除新加入的文件。
+        if remote || !trash.is_empty() || !untracked.is_empty() {
+            let changes = Some([trash.as_slice(), &untracked].concat());
+            let (mut trash, to_trash) = (trash, self.trash);
+            let remove = move || {
+                trash.retain(|path| !crate::system::is_gone(path));
+                // 只取消了跟踪的文件仍在磁盘上，恢复时会被覆盖，先一并移走。
+                let found = winc_backend::fs::symlink_metadata_many(&untracked);
+                let files = (untracked.into_iter().zip(found))
+                    .filter(|(_, found)| found.as_ref().is_ok_and(|m| !m.is_dir()));
+                trash.extend(files.map(|(path, _)| path));
+                trash.sort();
+                trash.dedup();
+                crate::system::trash_many(trash, to_trash)
+            };
+            self.file_work_in_background(changes, remove, move |app, results| {
+                let failed: Vec<_> = (results.into_iter())
+                    .filter_map(|(path, result)| result.err().map(|e| (path, e)))
+                    .collect();
+                app.notify_delete_failed(&failed, |name, error| {
+                    t!("git-rollback-file-failed", name = name, error = error)
+                });
+                whole.retain(|path| failed.iter().all(|(kept, _)| kept != path));
+                // 没能移走的文件留在原处，不恢复会覆盖它们的文件。
+                restore.retain(|path| {
+                    (failed.iter())
+                        .all(|(kept, _)| !kept.starts_with(path) && !path.starts_with(kept))
+                });
+                app.rollback_in_git(root, to, restore, submodules, added, partial, count, whole);
+            });
+        } else {
+            self.rollback_in_git(root, to, restore, submodules, added, partial, count, whole);
+        }
+    }
+
+    /// 在仓库 `root` 中把 `restore` 回滚到 `to`，把 `added` 从暂存区移除，把 `partial` 改为放弃
+    /// 勾上的改动之后的内容（见 [`App::rollback_files`]）。普通文件与子模块分开处理，子模块的
+    /// 工作区最后用 `git submodule update` 更新。各项都为空时只提示完成并刷新状态。
+    /// `count` 是回滚的文件数，`whole` 是成功后清理勾选和变更列表的文件。
+    #[allow(clippy::too_many_arguments)]
+    fn rollback_in_git(
+        &mut self,
+        root: PathBuf,
+        to: RollbackTo,
+        restore: Vec<PathBuf>,
+        submodules: Vec<PathBuf>,
+        added: Vec<PathBuf>,
+        partial: Vec<PartialFile>,
+        count: usize,
+        whole: Vec<PathBuf>,
+    ) {
+        let current = self.git.root.as_deref() == Some(root.as_path());
+        if restore.is_empty() && submodules.is_empty() && added.is_empty() && partial.is_empty() {
+            self.forget_rolled_back(&root, &whole, &[]);
             self.flash(t!("git-rollback-done", count = count));
             match current {
                 true => self.git_refresh(),
@@ -916,28 +1107,31 @@ impl App {
         }
         let sender = self.git.commit.results.0.clone();
         let indent_heuristic = self.editor.diff_indent_heuristic;
-        self.git.commit.busy |= current;
-        let unchecked: Vec<PathBuf> = partial.iter().map(|(path, _)| path.clone()).collect();
+        let unchecked: Vec<PathBuf> = partial.iter().map(|file| file.path.clone()).collect();
         self.spawn_git(UserEvent::GitCommit, move |tool| {
             let result = tool.as_ref().map_err(unusable).and_then(|git| {
                 match to {
                     RollbackTo::Head => git.rollback(&root, &restore, &added)?,
-                    RollbackTo::Index => git.discard_unstaged(&root, &restore)?,
+                    RollbackTo::Index => {
+                        git.rollback(&root, &[], &added)?;
+                        git.discard_unstaged(&root, &restore)?;
+                    }
                 }
-                for (path, skipped) in &partial {
-                    let content = discarded_content(git, &root, path, skipped, indent_heuristic)?;
+                git.update_submodules(&root, &submodules)?;
+                for file in &partial {
+                    let content = discarded_content(git, &root, file, indent_heuristic)?;
                     // 留下的改动只在这个文件里：写入中途失败时不能只剩部分内容。
                     let options = winc_backend::fs::SaveOptions {
                         in_memory: true,
                         ..Default::default()
                     };
                     let write = |out: &mut dyn std::io::Write| out.write_all(&content);
-                    winc_backend::fs::save(path, &options, write)
-                        .map_err(|e| format!("{}: {e}", winc_editor::display_name(path)))?;
+                    winc_backend::fs::save(&file.path, &options, write)
+                        .map_err(|e| format!("{}: {e}", winc_editor::display_name(&file.path)))?;
                 }
                 Ok(count)
             });
-            let _ = sender.send(Outcome::RolledBack(result, root, unchecked));
+            let _ = sender.send(Outcome::RolledBack(result, root, whole, unchecked));
         });
     }
 
@@ -952,20 +1146,39 @@ impl App {
                     self.peek_diff_arrived(request, title, view);
                 }
                 Outcome::History(outcome) => self.history_arrived(outcome),
-                Outcome::LastMessage(message) => {
-                    // 等结果的时候用户已经关闭了「修改上一次提交」，就不填。
-                    if self.git.commit.amend {
-                        self.git.commit.message.set_text(&message);
-                        self.git.commit.message.set_caret(message.len(), false);
+                Outcome::LastMessage(message, root) => {
+                    // 等结果的时候用户已经关闭了「修改上一次提交」、换了仓库或改过输入框，就不填。
+                    let commit = &mut self.git.commit;
+                    if commit.amend
+                        && self.git.root.as_deref() == Some(root.as_path())
+                        && commit.draft.as_deref() == Some(commit.message.text())
+                    {
+                        commit.message.set_text(&message);
+                        commit.message.set_caret(message.len(), false);
                     }
                 }
-                Outcome::Committed(result, message, root) => {
-                    // 提交的时候已经换到了别的仓库：只说一声结果，不推送（会推到现在这个仓库）、
-                    // 也不动现在这个仓库的提交视图（换的时候已经清过，见 `reset_commit_view`）。
+                Outcome::Committed(result, message, root, pushes) => {
+                    // 提交的时候已经换到了别的仓库：只说一声结果，不推送（会推到现在这个仓库），
+                    // 现在这个仓库的提交视图除带过来的提交信息外不动（换的时候已经清过，见
+                    // `reset_commit_view`）。
                     if self.git.root.as_deref() != Some(root.as_path()) {
                         let name = winc_editor::display_name(&root);
                         match result {
-                            Ok(oid) => self.flash(t!("git-commit-done-in", name = name, oid = oid)),
+                            Ok(oid) => {
+                                self.git.commit.forget_draft(&root, &message);
+                                // 多仓库时换仓库带着提交信息：已经提交的清掉。
+                                if self.commit_shows_others()
+                                    && self.git.commit.commit_message() == message
+                                {
+                                    self.git.commit.message.set_text("");
+                                }
+                                if pushes {
+                                    let text = t!("git-commit-not-pushed-in", name = name);
+                                    self.notify(NoticeKind::Warning, text);
+                                } else {
+                                    self.flash(t!("git-commit-done-in", name = name, oid = oid));
+                                }
+                            }
                             Err(e) => {
                                 let message = t!("git-commit-failed-in", name = name, error = e);
                                 let action = self.git_trust_action(Some(&root));
@@ -993,34 +1206,65 @@ impl App {
                                 self.git.commit.message.set_text("");
                             }
                             self.git.commit.template_used();
+                            // 拣选、还原的其余提交再次中断时，重新填入那次中断的提交信息。
+                            self.git.commit.prefilled = None;
+                            // 正在生成的信息针对已经提交的改动，不再填入。
+                            let generating = std::mem::take(&mut self.git.commit.generating);
+                            self.git.commit.generating = generating.carried();
                             let subject = message.lines().next().unwrap_or_default();
+                            // 提交期间开始了别的分支操作：后续的推送、并入没有进行，最后说明。
+                            let blocked = self.git.branch.running.is_some();
                             // 「提交并推送」「提交并同步」已经确认过，推送、同步不再询问。没有上游
                             // 时同步无从谈起，与推送一样发布到远程。
                             let sync = std::mem::take(&mut self.git.commit.sync_after);
-                            if std::mem::take(&mut self.git.commit.push_after)
-                                && let Some(intent) = self.push_intent()
-                            {
-                                match (sync, intent) {
-                                    (true, PushIntent::Push) => {
+                            let push_after = std::mem::take(&mut self.git.commit.push_after);
+                            if push_after {
+                                match self.push_intent() {
+                                    Some(PushIntent::Push) if sync => {
                                         self.run_git_sync_with(others, false)
                                     }
-                                    (_, intent) => self.run_push_with(intent, others),
+                                    Some(intent) => self.run_push_with(intent, others),
+                                    // 当前仓库没有远程，已经说明：只推送其他仓库。
+                                    None if !others.is_empty() => {
+                                        let what = t!("git-op-push").into();
+                                        let push = move |git: &Git, _: &Path, declined: &_| {
+                                            let failed = push_others(git, &others, declined);
+                                            match failed.is_empty() {
+                                                true => Ok((String::new(), Then::Nothing)),
+                                                false => {
+                                                    Err(failed.join(t!("common-list-separator")))
+                                                }
+                                            }
+                                        };
+                                        self.git_operate_declinable(root.clone(), what, push)
+                                    }
+                                    None => {}
                                 }
                             }
-                            // 勾上的都提交了：清理本次提交的路径，保留其他变更列表的未勾选状态。
+                            // 勾上的都提交了：清理本次提交的路径，其余文件的勾选不变。
                             let committed = std::mem::take(&mut self.git.commit.committed_paths);
                             if !self.git.commit.staging() {
                                 if self.git.commit.prune_changelist_paths(&root, &committed) {
                                     self.persist_changelists(&root);
                                 }
-                                self.git.commit.restore_picks_for(&root);
+                                let partial =
+                                    std::mem::take(&mut self.git.commit.committed_partial);
+                                self.git.commit.picks.committed(&committed, &partial);
+                                self.git.commit.own_head = Some(oid.clone());
+                                self.git.commit.restore_other_checks();
                             } else {
                                 self.git.commit.reset_checks();
                             }
                             self.git.commit.amend = false;
-                            self.finish_commit_into(&message);
+                            let folds = self.finish_commit_into(&message);
                             self.git.commit.no_verify = false;
-                            self.git.commit.draft = None;
+                            // 恢复进入修改上一次提交、并入历史提交之前写的信息。
+                            if let Some(draft) = self.git.commit.draft.take()
+                                && self.git.commit.message.text().is_empty()
+                                && !self.git.commit.unwritten_text(&draft)
+                            {
+                                self.git.commit.message.set_text(&draft);
+                            }
                             if left > 0 {
                                 self.notify(
                                     NoticeKind::Warning,
@@ -1028,6 +1272,16 @@ impl App {
                                 );
                             } else {
                                 self.flash(t!("git-commit-done", oid = &oid, subject = subject));
+                            }
+                            if blocked && pushes {
+                                self.notify(NoticeKind::Warning, t!("git-commit-not-pushed"));
+                            } else if pushes && !push_after {
+                                // 提交期间换过仓库又换回来，推送的打算已随状态清掉。
+                                let name = winc_editor::display_name(&root);
+                                let text = t!("git-commit-not-pushed-in", name = name);
+                                self.notify(NoticeKind::Warning, text);
+                            } else if blocked && folds {
+                                self.notify(NoticeKind::Warning, t!("git-commit-not-folded"));
                             }
                             let short: String = oid.chars().take(7).collect();
                             self.git.commit.committed =
@@ -1094,7 +1348,10 @@ impl App {
                         self.git_refresh();
                     }
                 }
-                Outcome::RolledBack(result, root, unchecked) => {
+                Outcome::RolledBack(result, root, whole, unchecked) => {
+                    if result.is_ok() {
+                        self.forget_rolled_back(&root, &whole, &unchecked);
+                    }
                     if self.git.root.as_deref() != Some(root.as_path()) {
                         // 另一个仓库：重读该仓库的状态，打开着的文档由目录监视重新读取。
                         self.git_read_summaries();
@@ -1112,17 +1369,13 @@ impl App {
                     }
                     self.git.commit.busy = false;
                     match result {
-                        Ok(count) => {
-                            for path in &unchecked {
-                                self.git.commit.picks.set(path, false);
-                            }
-                            self.flash(t!("git-rollback-done", count = count));
-                        }
+                        Ok(count) => self.flash(t!("git-rollback-done", count = count)),
                         Err(e) => {
                             self.notify(NoticeKind::Error, t!("git-rollback-failed", error = e))
                         }
                     }
                     // 重新读打开着的文档，顺带刷新仓库状态。
+                    self.git.summaries_stale = true;
                     self.check_disk();
                 }
             }
@@ -1145,6 +1398,7 @@ impl App {
         self.git.commit.seen_tracked = old.seen_tracked;
         self.git.commit.other_checked = old.other_checked;
         self.git.commit.other_skipped = old.other_skipped;
+        self.git.commit.other_kept = old.other_kept;
         self.git.commit.other_heads = old.other_heads;
         self.git.commit.other_folds = old.other_folds;
         self.git.commit.other_collapsed_dirs = old.other_collapsed_dirs;
@@ -1185,6 +1439,305 @@ impl App {
             work(tool.as_ref().map_err(unusable), &root);
         });
     }
+
+    /// 过滤并返回 `paths` 中在仓库 `root` 内仍处于冲突状态的路径（保持仓库状态顺序）。
+    fn filter_conflicted_paths(&self, root: &Path, paths: &[PathBuf]) -> Vec<PathBuf> {
+        let wanted: HashSet<&PathBuf> = paths.iter().collect();
+        self.status_in(root, |status| {
+            status
+                .entries
+                .iter()
+                .filter(|e| e.conflicted() && wanted.contains(&e.path))
+                .map(|e| e.path.clone())
+                .collect()
+        })
+        .unwrap_or_default()
+    }
+
+    /// `paths` 非空且在仓库 `root` 中全部处于冲突状态时返回 `true`。
+    pub(in crate::app) fn all_commit_paths_conflicted(
+        &self,
+        root: &Path,
+        paths: &[PathBuf],
+    ) -> bool {
+        !paths.is_empty() && self.filter_conflicted_paths(root, paths).len() == paths.len()
+    }
+
+    /// 查找编辑器中已打开的、对应磁盘路径 `path` 的文档；先以文件名快筛，每个路径至多换算一次规范路径。
+    fn open_doc_at(&self, path: &Path) -> Option<&winc_editor::Document> {
+        let mut canonical = None;
+        self.editor.documents.iter().find(|doc| {
+            doc.path.as_deref().is_some_and(|at| {
+                may_share_name(path, at)
+                    && *canonical.get_or_insert_with(|| self.editor.document_path(path)) == at
+            })
+        })
+    }
+
+    /// 返回冲突文件右键菜单中的解决操作项：采用当前版本、采用传入版本、标记为已解决。
+    pub(in crate::app) fn conflict_menu_items(
+        &self,
+        root: &Path,
+        paths: &[PathBuf],
+    ) -> Vec<crate::app::input::context_menu::MenuEntry> {
+        use crate::app::input::context_menu::{MenuCommand, MenuEntry};
+        use winc_editor::git::ConflictSide;
+        let can_mark = self.can_mark_conflicts_resolved(root, paths);
+        vec![
+            MenuEntry::Item(MenuCommand::GitResolveConflict(ConflictSide::Ours), true),
+            MenuEntry::Item(MenuCommand::GitResolveConflict(ConflictSide::Theirs), true),
+            MenuEntry::Item(MenuCommand::GitMarkResolved, can_mark),
+        ]
+    }
+
+    /// `paths` 是否已不含可识别的冲突标记、可以直接标记为已解决。
+    fn can_mark_conflicts_resolved(&self, root: &Path, paths: &[PathBuf]) -> bool {
+        if paths.is_empty() {
+            return false;
+        }
+        let unresolved: HashSet<PathBuf> = self
+            .status_in(root, |s| s.unresolved.iter().cloned().collect())
+            .unwrap_or_default();
+        paths.iter().all(|path| {
+            if winc_backend::is_remote(path) {
+                return true;
+            }
+            match self.open_doc_at(path) {
+                Some(doc) if doc.is_dirty() => doc.text().rope().is_none_or(|rope| {
+                    !doc.shows_text() || winc_editor::git::merge::find_conflicts(rope).is_empty()
+                }),
+                _ => !unresolved.contains(path),
+            }
+        })
+    }
+
+    /// 确认后将仓库 `root` 中的冲突文件 `paths` 整份采用 `side` 一侧版本并标记为已解决。
+    pub(in crate::app) fn confirm_resolve_conflicts(
+        &mut self,
+        root: PathBuf,
+        paths: Vec<PathBuf>,
+        side: winc_editor::git::ConflictSide,
+    ) {
+        use winc_editor::git::ConflictSide;
+        let paths = self.filter_conflicted_paths(&root, &paths);
+        if paths.is_empty() {
+            return;
+        }
+        if self.window.handle.is_none() {
+            self.resolve_conflicts(root, paths, side);
+            return;
+        }
+        let message = match (&paths[..], side) {
+            ([one], ConflictSide::Ours) => {
+                t!(
+                    "git-conflict-resolve-current-one",
+                    name = winc_editor::display_name(one)
+                )
+            }
+            (many, ConflictSide::Ours) => {
+                t!("git-conflict-resolve-current-many", count = many.len())
+            }
+            ([one], ConflictSide::Theirs) => {
+                t!(
+                    "git-conflict-resolve-incoming-one",
+                    name = winc_editor::display_name(one)
+                )
+            }
+            (many, ConflictSide::Theirs) => {
+                t!("git-conflict-resolve-incoming-many", count = many.len())
+            }
+        };
+        let (rebasing, targets) = self
+            .status_in(&root, |s| {
+                (s.operation == Some(Operation::Rebase), s.conflict_targets())
+            })
+            .unwrap_or((false, [None, None]));
+        let detail = if rebasing {
+            let ours = targets[0].as_deref().unwrap_or("HEAD");
+            let theirs = targets[1]
+                .as_deref()
+                .unwrap_or(t!("git-merge-side-incoming"));
+            t!(
+                "git-conflict-resolve-detail-rebase",
+                ours = ours,
+                theirs = theirs
+            )
+        } else {
+            let chosen = match side {
+                ConflictSide::Ours => targets[0].as_deref(),
+                ConflictSide::Theirs => targets[1].as_deref(),
+            };
+            match chosen {
+                Some(target) => t!("git-conflict-resolve-detail-target", target = target),
+                None => t!("git-conflict-resolve-detail").to_owned(),
+            }
+        };
+        let button = match side {
+            ConflictSide::Ours => t!("git-conflict-use-current"),
+            ConflictSide::Theirs => t!("git-conflict-use-incoming"),
+        };
+        self.show_confirm(&message, &detail, button, move |ok| {
+            ok.then(|| UserEvent::GitResolveConflicts(root.clone(), paths.clone(), side))
+        });
+    }
+
+    /// 在后台将 `root` 中的冲突文件 `paths` 整份采用 `side` 一侧的版本并标记为已解决。
+    pub(in crate::app) fn resolve_conflicts(
+        &mut self,
+        root: PathBuf,
+        paths: Vec<PathBuf>,
+        side: winc_editor::git::ConflictSide,
+    ) {
+        if paths.is_empty() {
+            return;
+        }
+        if !winc_backend::is_remote(&root) {
+            self.wait_for_saves();
+        }
+        let what = match side {
+            winc_editor::git::ConflictSide::Ours => {
+                t!("git-op-accept-current", count = paths.len())
+            }
+            winc_editor::git::ConflictSide::Theirs => {
+                t!("git-op-accept-incoming", count = paths.len())
+            }
+        };
+        let resolved = self.conflict_documents(&paths);
+        self.git_operate_in(root.clone(), what, move |git, dir| {
+            let summary = git.resolve_conflicts(dir, &paths, side)?;
+            Ok((
+                summary,
+                crate::app::git::branch::Then::ResolvedConflicts(root, resolved),
+            ))
+        });
+    }
+
+    /// 返回冲突文件 `paths` 中已打开的文档：标识、当前版本和路径。
+    fn conflict_documents(&self, paths: &[PathBuf]) -> Vec<(DocumentId, u64, PathBuf)> {
+        (paths.iter())
+            .filter_map(|path| {
+                let doc = self.open_doc_at(path)?;
+                Some((doc.id, doc.revision, doc.path.clone()?))
+            })
+            .collect()
+    }
+
+    /// 冲突文件解决完成后，仅同步操作开始时已打开的标签 `docs`（收起冲突三栏、用磁盘新版本替换
+    /// 已确认覆盖的未保存缓冲，或关闭/标记因采用删除侧而移除的文件），不触碰任何其他打开的文档。
+    /// 操作期间编辑过的文档保留其内容。
+    pub(in crate::app::git) fn sync_resolved_conflict_docs(
+        &mut self,
+        docs: &[(DocumentId, u64, PathBuf)],
+    ) {
+        let active_panes_doc = self
+            .git
+            .merge
+            .panes
+            .as_ref()
+            .filter(|p| p.kind == crate::app::git::merge::PanesKind::Conflict)
+            .map(|p| p.doc);
+        let mut close_panes = false;
+        let mut to_take = Vec::new();
+        let mut to_close = Vec::new();
+        let mut to_mark_deleted = Vec::new();
+        for (id, revision, path) in docs {
+            let Some(doc) = self.editor.document(*id) else {
+                continue;
+            };
+            if doc.path.as_ref() != Some(path) {
+                continue;
+            }
+            if active_panes_doc == Some(doc.id) {
+                close_panes = true;
+            }
+            if doc.revision != *revision {
+                continue;
+            }
+            let gone = !winc_backend::is_remote(path) && crate::system::is_gone(path);
+            if gone {
+                if doc.is_dirty() {
+                    to_mark_deleted.push(doc.id);
+                } else {
+                    to_close.push(doc.id);
+                }
+            } else if doc.is_dirty() {
+                to_take.push(doc.id);
+            }
+        }
+        if close_panes {
+            self.unfold_merge_conflicts();
+            self.git.merge.panes = None;
+        }
+        if !to_close.is_empty() {
+            self.close_documents(&to_close);
+        }
+        for id in to_mark_deleted {
+            if let Some(doc) = self.editor.document_mut(id) {
+                doc.set_deleted_on_disk(true);
+            }
+        }
+        for id in to_take {
+            self.take_disk_version(id);
+        }
+    }
+
+    /// 将冲突标记已清除的文件 `paths` 保存并暂存（标记为已解决）；仍有冲突标记时提示并不暂存。
+    pub(in crate::app) fn mark_conflicts_resolved(&mut self, root: PathBuf, paths: Vec<PathBuf>) {
+        let paths = self.filter_conflicted_paths(&root, &paths);
+        if paths.is_empty() || !self.save_dirty_documents(&paths) {
+            return;
+        }
+        let unresolved = paths
+            .iter()
+            .filter(|p| {
+                !winc_backend::is_remote(p) && winc_editor::git::merge::file_has_conflicts(p)
+            })
+            .count();
+        if unresolved > 0 {
+            self.flash(t!("git-commit-unresolved-conflicts", count = unresolved));
+            return;
+        }
+        let what = match &paths[..] {
+            [one] => t!(
+                "git-op-mark-resolved",
+                name = winc_editor::display_name(one)
+            ),
+            many => t!("git-op-mark-resolved-many", count = many.len()),
+        };
+        let resolved = self.conflict_documents(&paths);
+        self.git_operate_in(root.clone(), what, move |git, dir| {
+            super::picks::stage_resolved(git, dir, &paths)?;
+            Ok((
+                String::new(),
+                crate::app::git::branch::Then::ResolvedConflicts(root, resolved),
+            ))
+        });
+    }
+}
+
+/// 返回回滚会删除的一个未选中的文件：git 恢复 `targets` 中的文件时，直接删除占用这些路径或其上级
+/// 目录的未跟踪文件。`wanted` 是选中的路径。
+fn occupied_by(
+    status: &Status,
+    wanted: &HashSet<&PathBuf>,
+    targets: HashSet<&Path>,
+) -> Option<PathBuf> {
+    if targets.is_empty() {
+        return None;
+    }
+    let parents: HashSet<&Path> = (targets.iter())
+        .flat_map(|path| path.ancestors().skip(1))
+        .collect();
+    let untracked = (status.entries.iter().filter(|e| e.untracked())).map(|e| (&e.path, !e.is_dir));
+    // 被忽略的路径可能是目录，恢复其中的文件不影响其余内容。
+    let others = (status.ignored.iter().chain(&status.nested)).map(|path| (path, false));
+    (untracked.chain(others))
+        .filter(|(path, _)| !wanted.contains(path))
+        .find(|(path, file)| {
+            path.ancestors().any(|at| targets.contains(at))
+                || (*file && parents.contains(path.as_path()))
+        })
+        .map(|(path, _)| path.clone())
 }
 
 /// 回滚确认框的标题：只有一个文件时写出文件名，否则写出个数。
@@ -1199,60 +1752,47 @@ fn rollback_message(paths: &[PathBuf]) -> String {
 }
 
 /// 「提交并推送」「提交并同步」时把一并提交了的其他仓库 `others` 的当前分支依次推到各自的
-/// 上游，没有上游时发布。只推送、不拉取。当前仓库这时已经推送了：一个仓库失败不影响其余的，
-/// 最后的说明写明当前仓库已推送、哪些仓库失败及原因，由用户到那些仓库同步。
-fn push_others(git: &Git, others: &[PathBuf]) -> Result<(), String> {
+/// 上游，没有上游时发布。只推送、不拉取。一个仓库失败不影响其余的，返回失败的仓库及原因，由用户
+/// 到那些仓库同步。
+///
+/// 推送以后清除取消输入的标记 `declined`：结果按仓库逐个说明，不以「已取消」代替。
+fn push_others(git: &Git, others: &[PathBuf], declined: &AtomicBool) -> Vec<String> {
     let mut failed = Vec::new();
     for other in others {
-        let upstream = [
-            "rev-parse",
-            "--abbrev-ref",
-            "--symbolic-full-name",
-            "@{upstream}",
-        ];
-        let tracked = git.operate(other, &upstream).is_ok();
+        let tracked = crate::app::git::repo_has_upstream(git, other);
         if let Err(error) = git.push(other, tracked) {
             failed.push(format!("{}: {error}", winc_editor::display_name(other)));
         }
     }
-    if !failed.is_empty() {
-        let failed = failed.join(t!("common-list-separator"));
-        return Err(t!("git-push-others-failed", failed = failed));
-    }
-    Ok(())
+    declined.store(false, Ordering::Relaxed);
+    failed
 }
 
-/// 一次提交依次写入几个仓库时，已经提交了的：失败时的说明里写明哪些仓库已经提交，用户不会
-/// 以为什么都没发生。
-#[derive(Default)]
-pub(super) struct CommittedIn {
-    /// 第一个新提交的提交号。
-    pub first: Option<String>,
-    /// 已经提交了的仓库的名字。
-    names: Vec<String>,
-}
-
-impl CommittedIn {
-    /// 记下仓库 `root` 已经提交，新提交号是 `oid`。
-    pub fn add(&mut self, root: &Path, oid: String) {
-        self.first.get_or_insert(oid);
-        self.names
-            .push(winc_editor::display_name(root).into_owned());
+/// 当前仓库 `root` 的推送以 `own` 结束之后推送其他仓库（见 [`push_others`]），返回合在一起的
+/// 结果：当前仓库失败时其他仓库仍然推送，说明中写明每个失败的仓库。用户在推送当前仓库时取消了
+/// 输入（`declined`）则不再推送其他仓库。
+fn push_with_others(
+    git: &Git,
+    root: &Path,
+    own: Result<String, String>,
+    others: &[PathBuf],
+    declined: &AtomicBool,
+) -> Result<String, String> {
+    if others.is_empty() || (own.is_err() && declined.load(Ordering::Relaxed)) {
+        return own;
     }
-
-    /// 仓库 `root` 提交失败（原因 `error`）时的说明：写明是哪个仓库，前面已经提交了的一并写出。
-    pub fn failed(&self, root: &Path, error: &str) -> String {
-        let name = winc_editor::display_name(root);
-        if self.names.is_empty() {
-            return format!("{name}: {error}");
+    let mut failed = push_others(git, others, declined);
+    let separator = t!("common-list-separator");
+    match own {
+        Ok(summary) if failed.is_empty() => Ok(summary),
+        Ok(_) => Err(t!(
+            "git-push-others-failed",
+            failed = failed.join(separator)
+        )),
+        Err(error) => {
+            failed.insert(0, format!("{}: {error}", winc_editor::display_name(root)));
+            Err(failed.join(separator))
         }
-        let done = self.names.join(t!("common-list-separator"));
-        t!(
-            "git-commit-partial",
-            done = done,
-            name = name,
-            error = error
-        )
     }
 }
 

@@ -135,11 +135,16 @@ impl DiffSide {
         if line >= self.text.len_lines() {
             return 0;
         }
+        let settled = (self.highlighter).prepare(&self.text, line);
         let language = self.highlighter.language();
         let (text, highlighter) = (&self.text, &mut self.highlighter);
         let mut quoted = |line| starts_quoted(highlighter, text, line);
-        let memo = self.sticky_memo.get(self.revision, tab_width);
-        scopes::depth(text, language, line, tab_width, &mut quoted, memo)
+        let memo = self.sticky_memo.records(self.revision, tab_width);
+        let depth = scopes::depth(text, language, line, tab_width, &mut quoted, memo);
+        if !settled {
+            self.sticky_memo.discard();
+        }
+        depth
     }
 }
 
@@ -404,7 +409,8 @@ pub struct DiffView {
     pub blamed: [bool; 2],
     /// 并排时两侧是否按改动对齐（见 [`UnifiedMap::aligned_pos`]），而不是在视口中线对齐。
     ///
-    /// 多个文件的差异上下排在一起时用：每段改动在较短的一侧留空，整段内容不随滚动错位。
+    /// 每段改动在较短的一侧留空，整段内容不随滚动错位。多个文件的差异上下排在一起时总是如此，
+    /// 单个文件的差异按设置（[`crate::Editor::diff_aligned`]）；[`DiffView::inherit`] 不沿用。
     pub aligned: bool,
     /// 图片文件的并排预览：两侧是修改前后的图片；文字差异时为 `None`。
     pub image: Option<Box<ImageDiff>>,
@@ -588,12 +594,16 @@ impl DiffView {
             }
             return;
         }
-        self.editing = old.editing;
+        self.editing = old.editing.filter(|&side| {
+            self.side(side).path == old.side(side).path
+                && self.editable_path(side) == old.editable_path(side)
+        });
         self.pinned.clone_from(&old.pinned);
-        // 选区所在一侧的文本未变（例如 `HEAD` 未变）时选区仍然有效。
-        self.read_selection = old
-            .read_selection
-            .filter(|s| self.side(s.side).text == old.side(s.side).text);
+        // 选区所在一侧的文件和文本都未变时，选区仍然有效。
+        self.read_selection = old.read_selection.filter(|s| {
+            self.side(s.side).path == old.side(s.side).path
+                && self.side(s.side).text == old.side(s.side).text
+        });
         if self.repo_path.is_none() {
             self.repo_path.clone_from(&old.repo_path);
         }
@@ -790,6 +800,9 @@ impl DiffView {
         if self.unified {
             return self.unified_row_at(side, pos);
         }
+        if self.aligned {
+            return self.aligned_row_at(side, pos);
+        }
         // 分段点按滚动位置排序：二分查找第一个不小于 `pos` 的分段点，在它与前一个之间插值。
         let i = self.knots.partition_point(|k| k.0 < pos);
         let from = self.knot(side, i);
@@ -819,6 +832,9 @@ impl DiffView {
         if self.unified {
             return self.unified_map().pos_of(side, row);
         }
+        if self.aligned {
+            return self.unified_map().aligned_pos(side, row);
+        }
         // 每一侧的显示行同样随分段点递增：二分查找第一个不小于 `row` 的分段点。
         let i = self.knots.partition_point(|k| k.1[side] < row);
         let from = self.knot(side, i);
@@ -837,8 +853,7 @@ impl DiffView {
     /// 两侧在同一对齐点上对齐：滚过半屏后对齐点位于视图中间；距开头不足半屏时对齐点随之上移，
     /// 位于开头时对齐点在顶边，两侧都停在第一行。
     pub fn side_scroll(&self, side: usize, pos: f64, visible: f64) -> f64 {
-        // 单栏只有一列，无需对齐两侧。
-        if self.unified {
+        if self.shares_scroll() {
             return self.row_at(side, pos);
         }
         let anchor = pos.min(visible / 2.0).max(0.0);
@@ -850,7 +865,7 @@ impl DiffView {
     ///
     /// 距开头不足半屏时对齐点随滚动移动，没有直接的反算公式，因此改用二分查找。
     pub fn pos_of_top(&self, side: usize, row: f64, visible: f64) -> f64 {
-        if self.unified {
+        if self.shares_scroll() {
             return self.pos_of(side, row);
         }
         let half = visible / 2.0;
@@ -868,6 +883,35 @@ impl DiffView {
             }
         }
         high
+    }
+
+    /// 是否为文字并排且两侧按改动对齐：[`DiffView::aligned`] 在单栏或图片差异时不起作用。
+    pub fn is_aligned(&self) -> bool {
+        self.image.is_none() && self.aligned && !self.unified
+    }
+
+    /// 两侧是否共用滚动位置：单栏只有一列，按改动对齐时两侧同高，都不在视图中线对齐。
+    ///
+    /// 此时一行到顶边的距离是 [`DiffView::pos_of`] 与滚动位置之差，包括其间留空的行。
+    pub fn shares_scroll(&self) -> bool {
+        self.is_unified() || self.is_aligned()
+    }
+
+    /// 返回滚动位置 `pos` 处有行的一侧，两侧都有时为右侧。
+    ///
+    /// 例如一段改动左侧 10 行、右侧 3 行：并排时后 7 行只有左侧有。
+    pub fn side_at(&self, pos: f64) -> usize {
+        if self.is_unified() {
+            return self
+                .unified_row(pos as usize)
+                .map_or(RIGHT, |(side, _)| side);
+        }
+        let i = self.knots.partition_point(|k| k.0 <= pos);
+        let (at, from) = self.knot(RIGHT, i);
+        match self.knots.get(i) {
+            Some((_, to)) if pos - at >= to[RIGHT] - from => LEFT,
+            _ => RIGHT,
+        }
     }
 
     /// 是否单栏显示。
@@ -950,15 +994,54 @@ impl DiffView {
         row + pos - at
     }
 
+    /// 返回两侧按改动对齐时（[`DiffView::aligned`]）滚动位置 `pos` 对应的第 `side` 侧显示行，
+    /// 位于较短一侧的留空处时取该侧的下一行。
+    fn aligned_row_at(&self, side: usize, pos: f64) -> f64 {
+        let i = self.knots.partition_point(|k| k.0 <= pos);
+        let (at, from) = self.knot(side, i);
+        let row = from + pos - at;
+        self.knots.get(i).map_or(row, |(_, to)| row.min(to[side]))
+    }
+
     /// 返回滚动位置为 `pos`、可见 `visible` 行时，距顶边 `below` 行（可以是小数）处对应的
-    /// 第 `side` 侧显示行。
+    /// 第 `side` 侧显示行。按改动对齐时，位于留空处取上下相邻的一行。
     pub fn row_under(&self, side: usize, pos: f64, visible: f64, below: f64) -> usize {
         let row = if self.unified {
             self.row_at(side, (pos + below).floor())
+        } else if self.aligned {
+            return self.aligned_row_under(side, pos, visible, below);
         } else {
             self.side_scroll(side, pos, visible) + below
         };
         row.floor().max(0.0) as usize
+    }
+
+    /// 两侧按改动对齐时的 [`DiffView::row_under`]。
+    ///
+    /// 位于较短一侧的留空处时，在上下相邻的两行中优先取露出的一行，都露出或都没有露出时取较近
+    /// 的一行。下面是折叠行时取上面的一行。
+    fn aligned_row_under(&self, side: usize, pos: f64, visible: f64, below: f64) -> usize {
+        let at = pos + below;
+        let row = self.aligned_row_at(side, at).floor().max(0.0) as usize;
+        let i = self.knots.partition_point(|k| k.0 <= at);
+        let (start, from) = self.knot(side, i);
+        let Some(&(end, to)) = self.knots.get(i) else {
+            return row;
+        };
+        // 留空从该侧在这一段的最后一行之下开始，到这一段的结尾。
+        let gap = start + to[side] - from;
+        let is_line = |row: usize| matches!(self.rows[side].get(row), Some(SideRow::Line { .. }));
+        if at < gap || row == 0 || !is_line(row - 1) {
+            return row;
+        }
+        let (above_shown, below_shown) = (gap > pos, end < pos + visible);
+        let nearer_above = if above_shown == below_shown {
+            at - gap < end - at
+        } else {
+            above_shown
+        };
+        let folded = matches!(self.rows[side].get(row), Some(SideRow::Fold { .. }));
+        if folded || nearer_above { row - 1 } else { row }
     }
 
     /// 计算滚动位置为 `pos`、可见 `visible` 行时左侧的滚动位置，换算方式同
@@ -1060,6 +1143,25 @@ impl DiffView {
         let (a, b) = selection.range;
         let (from, to) = (a.min(b), a.max(b).min(text.len_chars()));
         (from < to).then(|| text.slice(from..to).to_string())
+    }
+
+    /// 返回左侧第 `line` 行在右侧对应的行。
+    ///
+    /// 改动中的行按在该段中的位置对应，超出右侧该段时取其最后一行。右侧删除了该段时取删除处
+    /// 的行。右侧不存在该文件时行号不变。
+    pub fn new_line_of(&self, line: usize) -> usize {
+        if self.new.missing {
+            return line;
+        }
+        let at = self.hunks.partition_point(|h| h.old.end <= line);
+        if let Some(h) = self.hunks.get(at).filter(|h| h.old.contains(&line)) {
+            let last = h.new.end.saturating_sub(1).max(h.new.start);
+            return (h.new.start + line - h.old.start).min(last);
+        }
+        match at.checked_sub(1).map(|i| &self.hunks[i]) {
+            Some(h) => h.new.end + line - h.old.end,
+            None => line,
+        }
     }
 
     /// 返回第 `hunk` 段改动左侧的文本（含换行符），用于把右侧的该段还原。

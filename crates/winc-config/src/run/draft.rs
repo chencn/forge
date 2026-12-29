@@ -34,15 +34,15 @@ pub struct DebugDraft {
 }
 
 impl DebugDraft {
-    /// 返回配置的 JSON 原文，每行前加 `indent`。
-    pub fn text(&self, indent: &str) -> String {
+    /// 返回使用适配器 `adapter` 的配置的 JSON 原文，每行前加 `indent`。
+    pub fn text(&self, adapter: &str, indent: &str) -> String {
         let quoted = |text: &str| Json::String(text.to_owned()).compact();
         let build = self.build.as_deref();
         let program = self.program.as_deref();
         let lines = [
             "{".to_owned(),
             format!("  \"name\": {},", quoted(&self.name)),
-            "  \"type\": \"lldb\",".to_owned(),
+            format!("  \"type\": {},", quoted(adapter)),
             format!(
                 "  \"build\": {},",
                 quoted(build.unwrap_or(t!("config-debug-draft-build")))
@@ -225,18 +225,18 @@ fn cargo_draft(root: &Path, dir: &Path, file: &Path, windows: bool) -> Option<De
     })
 }
 
-/// 把 `draft` 加到项目 `root` 的配置文件的 `debug` 列表末尾，其他内容和注释保持原样。文件不存在时
-/// 新建。返回写入的名字。`root` 在远端主机上时要等待网络。
+/// 把使用适配器 `adapter` 的 `draft` 加到项目 `root` 的配置文件的 `debug` 列表末尾，其他内容和注释
+/// 保持原样。文件不存在时新建。返回写入的名字。`root` 在远端主机上时要等待网络。
 ///
 /// # Errors
 ///
 /// 无法读写文件，或现有内容不是有效的配置时返回错误，此时文件不变。
-pub fn add_debug_config(root: &Path, draft: &DebugDraft) -> io::Result<String> {
+pub fn add_debug_config(root: &Path, adapter: &str, draft: &DebugDraft) -> io::Result<String> {
     let path = run_configs_path(root);
     let source = match winc_backend::fs::read_to_string(&path) {
         Ok(source) => source,
         Err(e) if winc_backend::fs::is_absent(&e) => {
-            let text = template(root, Some(&draft.text("    ")));
+            let text = template(root, adapter, Some(&draft.text(adapter, "    ")));
             return match create(root, &text)? {
                 true => Ok(draft.name.clone()),
                 false => Err(io::ErrorKind::AlreadyExists.into()),
@@ -253,10 +253,15 @@ pub fn add_debug_config(root: &Path, draft: &DebugDraft) -> io::Result<String> {
         draft.name = format!("{base} {number}");
         number += 1;
     }
-    let text = insert(&source, &draft.text("    "))
+    let text = insert(&source, &draft.text(adapter, "    "))
         .ok_or_else(|| io::Error::other(t!("config-debug-draft-invalid")))?;
     if winc_backend::is_remote(root) {
-        winc_backend::fs::write(&path, text)?;
+        let options = winc_backend::fs::SaveOptions {
+            in_memory: true,
+            ..Default::default()
+        };
+        winc_backend::fs::save(&path, &options, |out| out.write_all(text.as_bytes()))
+            .map_err(io::Error::other)?;
     } else {
         crate::files::write_atomic(&path, &text)?;
     }

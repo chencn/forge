@@ -15,13 +15,16 @@ use super::install::{self, InstallPlugin, invalid, io_problem};
 use super::sources::plugin_dir_name;
 use crate::web::Failure;
 
+/// Winc 官方主服务提供的插件索引（支持 gzip 压缩与 `ETag` 缓存）；不可用时自动回退到 GitHub。
+const PRIMARY_INDEX_URL: &str = "https://api.winc.si/plugins/v1/index.json";
+const PRIMARY_INDEX_TIMEOUT: u64 = 8;
 const INDEX_URL: &str = "https://raw.githubusercontent.com/DEEIX-AI/winc-registry/main/index.json";
 const INDEX_API_URL: &str =
     "https://api.github.com/repos/DEEIX-AI/winc-registry/contents/index.json?ref=main";
 const MAX_INDEX: usize = 16 * 1024 * 1024;
 const MAX_ARCHIVE: u64 = 256 * 1024 * 1024;
 
-/// 一个经过来源校验的声明式插件。多个插件可以同仓库、同提交。
+/// 一个经过来源校验的插件。多个插件可以同仓库、同提交。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Entry {
     pub(super) id: String,
@@ -31,12 +34,15 @@ pub struct Entry {
     pub(super) commit: String,
     pub(super) date: String,
     pub(super) official: bool,
+    /// 是否为代码插件，市场中只有官方插件可以是代码插件。
+    code: bool,
     pub(super) digest: String,
     pub(super) status: RegistryStatus,
     identity: (u64, u64),
     revoked: BTreeSet<String>,
     names: BTreeMap<String, String>,
     descriptions: BTreeMap<String, String>,
+    pub(super) categories: Vec<plugin::Category>,
 }
 
 /// 把仓库全名 `full_name`（`owner/name`）拆成所有者和仓库名。
@@ -51,21 +57,16 @@ fn repo_parts(full_name: &str) -> Option<(&str, &str)> {
     (valid(owner) && valid(name)).then_some((owner, name))
 }
 
-fn hex(value: &str, len: usize) -> bool {
+pub(super) fn hex(value: &str, len: usize) -> bool {
     value.len() == len
         && value
             .bytes()
             .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
 }
 
-fn is_bidi_control(c: char) -> bool {
-    matches!(
-        c,
-        '\u{061C}' | '\u{200E}' | '\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}'
-    )
-}
+use super::code::messages::is_bidi_control;
 
-fn sanitize_plain_text(raw: &str, max_chars: usize) -> String {
+pub(super) fn sanitize_plain_text(raw: &str, max_chars: usize) -> String {
     let mut cleaned = String::with_capacity(raw.len().min(max_chars * 4));
     let mut pending_space = false;
     for ch in raw.chars() {
@@ -97,6 +98,17 @@ fn translations(item: &Json, key: &str, limit: usize) -> Option<BTreeMap<String,
         .iter()
         .map(|(tag, text)| Some((tag.clone(), sanitize_plain_text(text.as_str()?, limit))))
         .collect()
+}
+
+/// 读取作者声明的分类，忽略当前版本不认识的分类。
+fn categories(item: &Json) -> Vec<plugin::Category> {
+    let named = item.get("categories").and_then(Json::as_array);
+    let mut found: Vec<_> = (named.into_iter().flatten())
+        .filter_map(|name| plugin::Category::from_key(name.as_str()?))
+        .collect();
+    found.sort_unstable();
+    found.dedup();
+    found
 }
 
 fn localized(values: &BTreeMap<String, String>, locale: Locale) -> Option<&str> {
@@ -187,10 +199,12 @@ impl Entry {
             path: path.into(),
             commit: commit.into(),
             official,
+            code: item.get("kind").and_then(Json::as_str) == Some("code"),
             digest: digest.into(),
             date,
             names,
             descriptions,
+            categories: categories(item),
         })
     }
 
@@ -335,12 +349,16 @@ pub(super) fn parse_index(body: &[u8]) -> Result<Index, CommunityError> {
     let mut positions = BTreeMap::new();
     let mut entries = Vec::with_capacity(items.len());
     for item in items {
-        match item.get("kind").and_then(Json::as_str) {
-            Some("code") => continue,
-            Some("declarative") => {}
-            _ => return Err(invalid_index()),
+        if !matches!(
+            item.get("kind").and_then(Json::as_str),
+            Some("code" | "declarative")
+        ) {
+            return Err(invalid_index());
         }
         let entry = Entry::parse(item, false).ok_or_else(invalid_index)?;
+        if entry.code && !entry.official {
+            continue;
+        }
         if positions.insert(entry.id.clone(), entries.len()).is_some() {
             return Err(invalid_index());
         }
@@ -380,11 +398,29 @@ pub(super) fn parse_index(body: &[u8]) -> Result<Index, CommunityError> {
     })
 }
 
-/// 只读取 Winc 官方索引。迁移到官方域名时只需替换 `INDEX_URL` 和 `INDEX_API_URL`。
-///
-/// 原始文件主机无法访问时改用 GitHub 接口。
+/// 只读取 Winc 官方索引：优先从 `api.winc.si` 获取，不可达或响应校验未通过时回退到 GitHub
+/// 原始文件与 GitHub 接口。
 pub(super) fn fetch() -> Result<Index, CommunityError> {
-    let body = github::raw_get(INDEX_URL, INDEX_API_URL, 15, MAX_INDEX as u64, &mut false)?;
+    fetch_with(
+        || crate::web::fetch_compressed(PRIMARY_INDEX_URL, PRIMARY_INDEX_TIMEOUT, MAX_INDEX as u64),
+        || {
+            github::raw_get(INDEX_URL, INDEX_API_URL, 15, MAX_INDEX as u64, &mut false)
+                .map_err(CommunityError::from)
+        },
+    )
+}
+
+/// 优先拉取并校验主索引源，任一环节失败时静默回退到备用源。
+fn fetch_with(
+    primary: impl FnOnce() -> Result<Vec<u8>, Failure>,
+    fallback: impl FnOnce() -> Result<Vec<u8>, CommunityError>,
+) -> Result<Index, CommunityError> {
+    if let Ok(body) = primary()
+        && let Ok(index) = parse_index(&body)
+    {
+        return Ok(index);
+    }
+    let body = fallback()?;
     parse_index(&body)
 }
 
@@ -471,10 +507,11 @@ pub(super) fn prepare(
     let archive = Archive::open(bytes).map_err(|_| invalid())?;
     extract(entry, &archive, &dir, cancel)?;
     let text = super::manifest_text(&dir.join("plugin.json"))?;
-    let manifest = Json::parse(&text).ok_or_else(invalid)?;
+    let (manifest, _) = Json::parse_jsonc(&text).ok_or_else(invalid)?;
+    let kind = if entry.code { "code" } else { "declarative" };
     if manifest.get("manifestVersion").and_then(Json::as_number) != Some(1.0)
-        || manifest.get("type").and_then(Json::as_str) != Some("declarative")
-        || manifest.get("main").is_some()
+        || manifest.get("type").and_then(Json::as_str) != Some(kind)
+        || manifest.get("main").is_some() != entry.code
     {
         return Err(invalid());
     }
@@ -490,6 +527,7 @@ pub(super) fn prepare(
     if prepared.id != entry.id || prepared.version != entry.version {
         return Err(invalid());
     }
+    prepared.archive_sha256 = Some(format!("{:x}", Sha256::digest(bytes)));
     prepared.git_source.as_mut().ok_or_else(invalid)?.registry = Some(Box::new(RegistrySource {
         identity: Some(entry.identity),
         status: entry.status.clone(),

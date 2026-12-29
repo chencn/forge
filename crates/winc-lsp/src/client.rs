@@ -15,6 +15,8 @@ use std::time::{Duration, Instant};
 
 use ropey::Rope;
 
+pub use files::{RemoteChange, RemoteFiles, RemoteReport, RemoteWatch};
+
 use crate::transport::{Launch, Setup};
 use crate::{
     Capabilities, Change, Completion, CompletionItem, CompletionTrigger, Diagnostics, Hover,
@@ -30,10 +32,6 @@ const INITIALIZE_TIMEOUT: Duration = Duration::from_secs(15);
 ///
 /// 服务器可在此期间结束工作并退出。时限到达后终止进程，避免关闭应用时长时间保留失去响应的服务器。
 const SHUTDOWN_TIMEOUT: Duration = Duration::from_millis(if cfg!(test) { 300 } else { 3_000 });
-/// 每台服务器保留的标准错误上限（64 KiB）。
-///
-/// 保留最近的输出供排查启动和运行问题。持续输出时移除最早的字节，使日志内存不随运行时间增长。
-const LOG_BYTES: usize = 64 << 10;
 
 /// 客户端为协议请求分配的标识。
 pub type RequestId = i32;
@@ -74,6 +72,13 @@ pub enum Request {
     Resolve(Box<CompletionItem>),
     /// 其他交互查询。
     Interactive(crate::InteractiveRequest),
+    /// 任意方法的请求，参数原样写入。
+    Raw {
+        /// 协议方法名。
+        method: String,
+        /// 请求参数的 JSON 原文。
+        params: String,
+    },
 }
 
 /// 文档请求的结果。
@@ -93,6 +98,8 @@ pub enum Response {
     Resolved(Box<CompletionItem>),
     /// 其他交互查询的结果。
     Interactive(crate::InteractiveResponse),
+    /// 任意方法请求的 `result` 的 JSON 原文。
+    Raw(Box<str>),
 }
 
 /// 请求未成功完成的原因。
@@ -419,6 +426,8 @@ enum ResponseKind {
     Resolved,
     /// 其他交互查询的响应。
     Interactive(crate::protocol::InteractiveKind),
+    /// 保留结果原文的响应。
+    Raw,
 }
 
 impl Request {
@@ -432,6 +441,7 @@ impl Request {
             Self::Completion { .. } => ResponseKind::Completion,
             Self::Resolve(_) => ResponseKind::Resolved,
             Self::Interactive(request) => ResponseKind::Interactive(request.kind()),
+            Self::Raw { .. } => ResponseKind::Raw,
         }
     }
 }
@@ -663,7 +673,7 @@ fn show_reply(id: &crate::ServerRequestId, success: bool) -> String {
 }
 
 /// 取得互斥锁。锁中毒时仍取出受保护的状态，以便继续清理。
-fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+pub(crate) fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
 

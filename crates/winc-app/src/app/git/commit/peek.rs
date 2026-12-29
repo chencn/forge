@@ -160,7 +160,7 @@ impl App {
                         .show_diff_in(self.git.commit.peek_preview, &title, *view, None);
                 self.git.commit.peek_preview = Some(self.editor.documents[index].id);
                 self.relayout();
-                self.clamp_scroll();
+                self.show_first_hunk(index);
                 self.land_diff_file();
             }
             Err(e) => {

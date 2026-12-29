@@ -123,6 +123,7 @@ impl App {
         self.settings.community_readme_cache.clear();
         self.settings.plugin_md_layout = None;
         self.refresh_community_view();
+        self.refresh_risk_feed(true);
         self.request_redraw();
         if let Some(proxy) = self.link.proxy.clone() {
             winc_editor::background::spawn_blocking(move || {
@@ -150,6 +151,17 @@ impl App {
             _ => Setting::CommunityRefresh,
         };
         self.show_plugin_tab(winc_layout::PluginTab::Marketplace);
+    }
+
+    /// 在插件市场中搜索 `query`，不按分类筛选。
+    pub(in crate::app) fn search_community_plugins(&mut self, query: &str) {
+        if !self.plugins_enabled() {
+            return;
+        }
+        self.settings.plugin_query.set_text(query);
+        self.settings.listed.plugin_category = None;
+        self.plugin_search_changed();
+        self.browse_community_plugins();
     }
 
     pub(in crate::app) fn allow_community_plugins(&mut self) {
@@ -223,8 +235,9 @@ impl App {
         let CommunityView::Loaded(rows) = &listed.community else {
             return;
         };
+        let filtered = listed.plugins_filtered();
         let selected = &mut listed.selected_community;
-        if listed.plugin_filter.is_empty() {
+        if !filtered {
             if *selected >= rows.len() {
                 *selected = 0;
             }
@@ -257,12 +270,23 @@ impl App {
                         id: item.id.clone(),
                         title: item.name(locale).to_owned(),
                         full_name: item.repository.clone(),
-                        description: registry::notice(&item.status).map_or_else(
-                            || item.description(locale).to_owned(),
-                            |notice| format!("{notice} · {}", item.description(locale)),
-                        ),
+                        description: {
+                            let desc = item.description(locale);
+                            let prefix = match risks::match_entry(item) {
+                                Some(risk) if risk.action == risks::RiskAction::Block => {
+                                    Some(t!("settings-plugin-risk-market-blocked").to_owned())
+                                }
+                                Some(_) => Some(t!("settings-plugin-risk-market-warn").to_owned()),
+                                None => registry::notice(&item.status),
+                            };
+                            prefix.map_or_else(
+                                || desc.to_owned(),
+                                |notice| format!("{notice} · {desc}"),
+                            )
+                        },
                         version: item.version.clone(),
                         official: item.official,
+                        categories: item.categories.clone(),
                         pushed_at: item.date.clone(),
                         action: self.community_action(item),
                     })
@@ -293,7 +317,7 @@ impl App {
         }
     }
 
-    fn community_plugin_at(&self, index: usize) -> Option<&Entry> {
+    pub(super) fn community_plugin_at(&self, index: usize) -> Option<&Entry> {
         let CommunityStatus::Loaded(items) = &self.plugins.as_ref()?.community.status else {
             return None;
         };
@@ -301,7 +325,10 @@ impl App {
     }
 
     /// 同 ID 的本地或手动 Git 插件只能显式替换，不能借用市场的更新按钮。
-    fn community_action(&self, item: &Entry) -> CommunityAction {
+    pub(super) fn community_action(&self, item: &Entry) -> CommunityAction {
+        if self.downloading_registry_plugin() == Some(item.id.as_str()) {
+            return CommunityAction::Downloading;
+        }
         let Some(catalog) = self.plugins.as_ref().and_then(|p| p.catalog.as_ref()) else {
             return CommunityAction::Install;
         };
@@ -341,10 +368,26 @@ impl App {
             return;
         };
         if self.community_action(item).can_install() {
+            let name = item.name(crate::current_locale()).to_owned();
+            if let Some(risk) = risks::match_entry(item) {
+                let id = item.id.clone();
+                let commit = item.commit.clone();
+                if risk.action == risks::RiskAction::Block {
+                    self.show_risk_blocked_install(&name, &risk.reason);
+                } else {
+                    self.show_risk_warning_dialog(
+                        &name,
+                        &risk.reason,
+                        true,
+                        false,
+                        RiskProceed::InstallCommunity { id, commit },
+                    );
+                }
+                return;
+            }
             if let Some(message) = registry::notice(&item.status) {
                 let id = item.id.clone();
                 let commit = item.commit.clone();
-                let name = item.name(crate::current_locale()).to_owned();
                 self.show_confirm(
                     &message,
                     &name,
@@ -368,18 +411,36 @@ impl App {
         }
     }
 
-    /// 执行前重新检查来源，避免插件目录刷新后沿用旧的安装序号。
+    /// 执行前重新检查来源，避免插件目录刷新后沿用旧的安装序号。正在下载该插件时再次点击即取消。
     pub(in crate::app) fn run_community_plugin_button(&mut self, index: usize) {
         let Some(item) = self.community_plugin_at(index) else {
             return;
         };
         let plugin = match self.community_action(item) {
+            CommunityAction::Downloading => {
+                self.cancel_plugin_git();
+                return;
+            }
             CommunityAction::Install | CommunityAction::Replace => {
+                if self.downloading_registry_plugin().is_some() {
+                    return;
+                }
                 return self.install_community_plugin(index);
             }
-            CommunityAction::Update(plugin) => return self.update_plugin_at(plugin),
+            CommunityAction::Update(plugin) => {
+                if self.downloading_registry_plugin().is_some() {
+                    return;
+                }
+                return self.update_plugin_at(plugin);
+            }
             CommunityAction::Open(plugin) => plugin,
         };
+        let listed = &self.settings.listed;
+        if listed.plugins_filtered() && !listed.installed_matches.contains(&plugin) {
+            self.settings.plugin_query.set_text("");
+            self.settings.listed.plugin_category = None;
+            self.plugin_search_changed();
+        }
         self.settings.listed.selected_installed = plugin;
         self.settings.listed.installed_detail_tab = if self
             .settings
@@ -407,6 +468,8 @@ impl App {
             MenuEntry::Item(MenuCommand::OpenCommunityPluginUrl, true),
             MenuEntry::Item(MenuCommand::ViewCommunityReadme, true),
             MenuEntry::Item(MenuCommand::ViewCommunityOverview, true),
+            MenuEntry::Separator,
+            MenuEntry::Item(MenuCommand::ReportCommunityPlugin, true),
         ]
     }
 

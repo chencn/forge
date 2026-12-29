@@ -13,12 +13,13 @@ fn arguments_are_quoted_like_command_line_to_argv() {
     assert_eq!(quote(r#"a\"b c"#), r#""a\\\"b c""#);
 }
 
-/// 环境块按名字（不分大小写）排序，`=` 开头的名字被丢弃，结尾有两个 NUL，空表也有两个 NUL。
+/// 环境块按名字（不分大小写）排序，`=` 开头的名字被丢弃，值只取到第一个 NUL，结尾有两个 NUL，空表
+/// 也有两个 NUL。
 #[test]
 fn environment_blocks_are_sorted_and_double_terminated() {
     let env = vec![
         (b"b".to_vec(), b"2".to_vec()),
-        (b"A".to_vec(), b"1".to_vec()),
+        (b"A".to_vec(), b"1\0;x".to_vec()),
         (b"=C:".to_vec(), b"bad".to_vec()),
     ];
     let block = String::from_utf16(&environment_block(&env)).unwrap();

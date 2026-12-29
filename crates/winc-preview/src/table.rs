@@ -5,10 +5,12 @@
 //! 只取每个单元格显示的文字，不读公式、样式和图表；数字按单元格的格式写成日期、时间或百分比，
 //! 其余按常规格式。行数、列数超过 `MAX_ROWS`、`MAX_COLUMNS` 的部分不读，工作表记下被截断。
 
+use std::borrow::Cow;
 use std::path::Path;
 
 mod filter;
 mod source;
+mod sqlite;
 mod xlsx;
 
 pub use filter::{
@@ -76,6 +78,17 @@ impl Area {
     }
 }
 
+/// 独立列头信息（用于 SQLite 等自带列名与类型的数据表）。
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ColumnHeader {
+    /// 列名。
+    pub name: String,
+    /// 建表语句声明的类型名（如 `INTEGER`、`TEXT`、`VARCHAR(255)`）；未声明时为空。
+    pub type_name: String,
+    /// 是否为主键列。
+    pub primary_key: bool,
+}
+
 /// 一张工作表。
 ///
 /// 单元格的文字连续存放在一个缓冲区中，每个单元格另占 4 字节的偏移：单元格很多时不逐个分配。
@@ -83,6 +96,8 @@ impl Area {
 pub struct Sheet {
     /// 工作表的名称；csv、tsv 为空。
     pub name: String,
+    /// 独立列头（SQLite 数据表的列名、类型与主键标记）；电子表格与分隔符文本为空。
+    pub headers: Vec<ColumnHeader>,
     /// 全部单元格的文字，按行、行内按列依次相接。
     text: String,
     /// 各单元格在 `text` 中的结束位置（字节偏移），按行、行内按列排列；行内不含末尾的空单元格。
@@ -160,7 +175,17 @@ impl Rows {
     }
 
     /// 返回建好的工作表，去掉末尾的空行；`truncated` 表示来源没有读完。
-    pub(crate) fn finish(mut self, name: String, truncated: bool) -> Sheet {
+    pub(crate) fn finish(self, name: String, truncated: bool) -> Sheet {
+        self.finish_with_headers(name, Vec::new(), truncated)
+    }
+
+    /// 返回带有独立列头的工作表，去掉末尾的空行；空表也保留列数以便显示列头。
+    pub(crate) fn finish_with_headers(
+        mut self,
+        name: String,
+        headers: Vec<ColumnHeader>,
+        truncated: bool,
+    ) -> Sheet {
         let sheet = &mut self.sheet;
         while let Some(&end) = sheet.row_ends.last() {
             let above = sheet.row_ends.len().checked_sub(2);
@@ -169,6 +194,8 @@ impl Rows {
             }
             sheet.row_ends.pop();
         }
+        sheet.columns = sheet.columns.max(headers.len());
+        sheet.headers = headers;
         sheet.text.shrink_to_fit();
         sheet.ends.shrink_to_fit();
         sheet.row_ends.shrink_to_fit();
@@ -179,6 +206,16 @@ impl Rows {
 }
 
 impl Sheet {
+    /// 是否带有独立列头（SQLite 数据表等）；为真时第 0 行即为数据行。
+    pub fn has_headers(&self) -> bool {
+        !self.headers.is_empty()
+    }
+
+    /// 参与筛选和排序的首个数据行号：有独立列头时为 `0`，否则为 `1`（第 0 行视为表头）。
+    pub fn data_start_row(&self) -> usize {
+        usize::from(!self.has_headers())
+    }
+
     /// 返回行数。
     pub fn row_count(&self) -> usize {
         self.row_ends.len()
@@ -190,7 +227,10 @@ impl Sheet {
     }
 
     /// 返回把 `rows` 中各行（键为行号）换成给出的内容后的工作表；合并区域不保留。
-    pub(crate) fn with_rows(&self, rows: &std::collections::BTreeMap<usize, Vec<String>>) -> Sheet {
+    pub(crate) fn with_rows(
+        &self,
+        rows: &std::collections::BTreeMap<usize, Vec<Cow<'_, str>>>,
+    ) -> Sheet {
         let last = rows.keys().next_back().map_or(0, |&row| row + 1);
         let mut out = Rows::default();
         for row in 0..self.row_count().max(last) {
@@ -200,7 +240,7 @@ impl Sheet {
             }
             out.end_row();
         }
-        out.finish(self.name.clone(), self.truncated)
+        out.finish_with_headers(self.name.clone(), self.headers.clone(), self.truncated)
     }
 
     /// 返回第 `row` 行的单元格在 `ends` 中的范围；没有这一行时为空。
@@ -341,6 +381,18 @@ pub fn is_workbook(path: &Path) -> bool {
     extension(path).is_some_and(|e| matches!(e.as_str(), "xlsx" | "xlsm"))
 }
 
+/// `path` 是否是 SQLite 数据库文件（按扩展名，不区分大小写）。
+///
+/// 这类文件以只读多表视图打开。
+pub fn is_sqlite(path: &Path) -> bool {
+    extension(path).is_some_and(|e| {
+        matches!(
+            e.as_str(),
+            "sqlite" | "sqlite3" | "db" | "db3" | "s3db" | "sl3"
+        )
+    })
+}
+
 /// `path` 是否是以分隔符分列的文本（csv、tsv）。
 ///
 /// 这类文件按文本打开，可以切换到表格预览。
@@ -374,6 +426,15 @@ pub fn load_workbook(path: &Path) -> Result<Table, String> {
 /// 不是 xlsx，或者内容损坏时返回给用户看的原因。
 pub fn read_workbook(bytes: &[u8]) -> Result<Table, String> {
     xlsx::read(bytes)
+}
+
+/// 读 SQLite 3 数据库 `path`（自动合并同目录的 `-wal` 日志）。
+///
+/// # Errors
+///
+/// 文件无法读取、过大、不是 SQLite 3 数据库，或者内容损坏时返回给用户看的原因。
+pub fn load_sqlite(path: &Path) -> Result<Table, String> {
+    sqlite::load(path)
 }
 
 /// 读磁盘上以分隔符分列的文件 `path`，用于原文不在内存中的大文件；`tabs` 的含义同
@@ -557,7 +618,8 @@ impl Delimited {
                 return false;
             }
         }
-        true
+        // 没有结束的字段同样计入，缺少右引号的字段不会一直读到文件末尾。
+        self.rows.sheet.text.len() + self.field.len() <= MAX_TEXT
     }
 
     /// 结束读入，返回工作表。

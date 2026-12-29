@@ -23,6 +23,7 @@ use blocks::{Blocks, Redraw};
 use history::History;
 use row::Row;
 
+use crate::msys::Msys;
 use crate::protocol::{
     Block, Color, Cursor, CursorShape, Event, Frame, Line, Marks, Modes, Size, Style, Theme,
 };
@@ -425,6 +426,12 @@ impl Terminal {
         self.emu.nonce = Some(nonce);
     }
 
+    /// 设置终端中的 shell 所属的 Git for Windows 或 MSYS2 安装，此后 shell 报告的目录换算成
+    /// Windows 路径。
+    pub fn set_msys(&mut self, msys: Option<Msys>) {
+        self.emu.msys = msys;
+    }
+
     /// 列数。
     pub fn cols(&self) -> usize {
         self.emu.cols
@@ -565,6 +572,8 @@ struct Screen {
     saved: Option<Saved>,
     /// Kitty 键盘协议的标志位栈，主屏与备用屏各一个。
     keyboard: Vec<u8>,
+    /// xterm `modifyOtherKeys` 的当前级别（0 关、1 或 2），主屏与备用屏各一个。
+    modify_other_keys: u8,
 }
 
 impl Screen {
@@ -574,6 +583,7 @@ impl Screen {
             cursor: Pos::default(),
             saved: None,
             keyboard: Vec::new(),
+            modify_other_keys: 0,
         }
     }
 }
@@ -739,6 +749,8 @@ struct Emulator {
     blocks: Blocks,
     /// shell 集成脚本附带的随机数（OSC 133 `C` 的 `nonce=`）；为 `None` 时不记录命令行。
     nonce: Option<String>,
+    /// 见 [`Terminal::set_msys`]。
+    msys: Option<Msys>,
     /// 集成脚本是否声明结束标记附带随机数（OSC 133 `A` 的 `signed=1`）。
     signed_end: bool,
     /// 正在运行的命令是否由附带有效随机数的 `C` 开始。
@@ -793,6 +805,7 @@ impl Emulator {
             responses: Vec::new(),
             blocks: Blocks::default(),
             nonce: None,
+            msys: None,
             signed_end: false,
             verified: false,
             title: String::new(),
@@ -840,8 +853,13 @@ impl Emulator {
         modes
     }
 
-    fn keyboard(&self) -> u8 {
+    fn kitty_keyboard(&self) -> u8 {
         self.screen().keyboard.last().copied().unwrap_or(0)
+    }
+
+    fn keyboard(&self) -> u8 {
+        self.kitty_keyboard()
+            | (self.screen().modify_other_keys << crate::host::input::MODIFY_OTHER_KEYS_SHIFT)
     }
 
     fn reset_tabs(&mut self) {

@@ -38,21 +38,25 @@ pub enum StatusItem {
     OtherTerminal,
     /// Git 面板的开关（日志在 Git 面板中时在终端开关左边）。
     GitPanel,
-    /// 连接远端主机的按钮（远程模块开着时在终端开关左边）：点击打开主机面板，打开着远端目录时
-    /// 弹出端口转发的菜单。
+    /// 远程主机标识/连接远端主机的按钮：状态栏左侧完整显示 SSH/WSL/Docker 主机，
+    /// 点击打开远程菜单（端口转发/切换主机），连接不可用时打开主机面板。
     Remote,
     /// Maven 工具窗口的开关（工作区是 Maven 工程时位于「最近提示」右侧）。
     Maven,
     /// 设置按钮（始终在最右边）：点击打开设置。
     Settings,
+    /// 插件面板页面的开关，值为页面在面板页面中的序号（每个面板页面一个，在终端开关左边）。
+    PluginPanel(u16),
+    /// 调试会话活跃或构建中时的状态入口：点击重新呼出调试面板。
+    Debug,
     /// 后台检查找到了新版本：点击打开更新窗口。
     Update,
     /// 只读开关：菜单中可把当前文件或全部文件设为只读，或恢复为可以编辑。
     ReadOnly,
     /// 有未经查看即收起的警告或出错时的提醒：点击列出最近的提示。
     Notices,
-    /// 调试会话活跃或构建中时的状态入口：点击重新呼出调试面板。
-    Debug,
+    /// 代码插件显示的文字项，值为窗口内唯一的序号：点击告知插件。
+    Plugin(u64),
 }
 
 /// 返回状态栏上显示的缩进文案，例如「空格: 4」「制表符长度: 4」。
@@ -80,17 +84,20 @@ impl App {
         if item == StatusItem::GitPanel {
             return self.click_git_panel_button();
         }
-        if item == StatusItem::Remote {
-            return self.open_remote_status();
-        }
         if item == StatusItem::Notices {
             return self.open_notice_history();
         }
         if item == StatusItem::Maven {
             return self.toggle_maven_open();
         }
+        if let StatusItem::PluginPanel(at) = item {
+            return self.toggle_plugin_panel_button(at);
+        }
         if item == StatusItem::Debug {
             return self.show_debug_tab();
+        }
+        if let StatusItem::Plugin(serial) = item {
+            return self.code_status_clicked(serial);
         }
         // 面板开着时点在面板外先关掉它（`click_picker`），再点击一次才展开：点分支名就是开和关。
         if item == StatusItem::Branch {
@@ -101,6 +108,12 @@ impl App {
         }
         if item == StatusItem::Position {
             return self.open_goto();
+        }
+        if item == StatusItem::Remote {
+            if let Some(&(rect, _)) = self.hits.status.iter().find(|&&(_, i)| i == item) {
+                self.open_remote_menu_at(MenuButton::Status(item), rect);
+            }
+            return;
         }
         if item == StatusItem::Update {
             self.update_now();
@@ -136,8 +149,10 @@ impl App {
                 | StatusItem::Maven
                 | StatusItem::Notices
                 | StatusItem::Settings
+                | StatusItem::PluginPanel(_)
                 | StatusItem::Debug
-                | StatusItem::Update,
+                | StatusItem::Update
+                | StatusItem::Plugin(_),
                 _,
             ) => return,
         };

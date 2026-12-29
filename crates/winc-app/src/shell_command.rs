@@ -111,6 +111,29 @@ pub(crate) fn current_appimage() -> Option<std::path::PathBuf> {
     appimage_of(&exe, appdir.as_deref(), appimage.as_deref())
 }
 
+/// 返回当前的可执行文件，供再次启动。
+///
+/// 软件包升级替换运行中的程序后，Linux 在报告的路径末尾加上 ` (deleted)`，此时返回原来位置上的
+/// 新程序。
+///
+/// # Errors
+///
+/// 系统无法给出当前程序的路径时返回错误。
+pub(crate) fn current_program() -> std::io::Result<std::path::PathBuf> {
+    let exe = std::env::current_exe()?;
+    #[cfg(target_os = "linux")]
+    {
+        use std::os::unix::ffi::OsStrExt;
+        if let Some(path) = exe.as_os_str().as_bytes().strip_suffix(b" (deleted)") {
+            let path = std::path::Path::new(std::ffi::OsStr::from_bytes(path));
+            if !exe.exists() && path.exists() {
+                return Ok(path.to_path_buf());
+            }
+        }
+    }
+    Ok(exe)
+}
+
 /// AppImage：链接到用户目录的 `~/.local/bin/forge`（XDG 约定的用户可执行文件目录），不需要授权。
 #[cfg(target_os = "linux")]
 fn appimage_placement(appimage: &std::path::Path, home: &std::path::Path) -> Option<Placement> {
@@ -277,9 +300,15 @@ pub(crate) fn enter_real_path() {
 
 /// 把读不了的目标从 `args` 中移除并报告到标准错误，返回是否有这样的目标。
 ///
-/// 不存在的文件不算错误：打开时新建。临时打开（`--wait`、`-`）留在前台，由后续流程报告。
+/// 不存在的文件不算错误：打开时新建。`--wait` 与从终端读取的 `-` 留在前台，由后续流程报告；
+/// 经管道读取的 `-` 会转到后台，因此提前报告。
 pub(crate) fn report_unreadable(args: &mut Args) -> bool {
-    if args.one_off() {
+    use std::io::IsTerminal;
+    report_unreadable_with(args, std::io::stdin().is_terminal())
+}
+
+fn report_unreadable_with(args: &mut Args, stdin_is_terminal: bool) -> bool {
+    if stays_in_foreground(args, stdin_is_terminal) {
         return false;
     }
     let count = args.targets.len();
@@ -323,16 +352,21 @@ fn unreadable(path: &std::path::Path) -> Option<String> {
 
 /// 从终端启动时，用同样的参数在后台启动窗口进程；已启动时返回真，调用方应当退出。
 ///
-/// Unix 上仅在标准输入是终端时转移；新进程的标准输入不是终端，不会再次转移。Windows 上仅在由启动
-/// 脚本启动（[`Args::launcher`]）时转移；新进程的参数不带该标记，不会再次转移。`--wait` 和 `-`
-/// 必须留在前台，`--new-instance` 和开发构建留在前台以便查看输出。`tokens` 交给后台的窗口进程。
+/// Unix 上仅在标准输入是终端时转移，读取标准输入（`-`）时相反，仅在它不是终端时转移，由新进程继续
+/// 读取。新进程带有 [`Args::detached`] 的标记，不会再次转移。Windows 上仅在由启动脚本启动
+/// （[`Args::launcher`]）时转移，新进程的参数不带该标记。`--wait` 和从终端读取的 `-` 必须留在前台，
+/// 开发构建留在前台以便查看输出。`tokens` 交给后台的窗口进程。
 pub(crate) fn detach(args: &Args, tokens: &crate::instance::LaunchTokens) -> bool {
     #[cfg(unix)]
     {
         use std::io::IsTerminal;
         use std::os::unix::process::CommandExt;
         use std::process::{Command, Stdio};
-        if cfg!(debug_assertions) || stays_in_foreground(args) || !std::io::stdin().is_terminal() {
+        if cfg!(debug_assertions)
+            || args.wait
+            || args.detached
+            || args.stdin == std::io::stdin().is_terminal()
+        {
             return false;
         }
         // 没有图形环境（例如 SSH）时窗口无法打开：留在前台，错误才能回到终端。
@@ -343,8 +377,12 @@ pub(crate) fn detach(args: &Args, tokens: &crate::instance::LaunchTokens) -> boo
         ) {
             return false;
         }
+        // 由系统启动的应用不继承环境变量和标准输入。
         #[cfg(target_os = "macos")]
-        if let Some(launched) = launch_bundle(args) {
+        if !args.new_instance
+            && !args.stdin
+            && let Some(launched) = launch_bundle(args)
+        {
             return launched;
         }
         let Some(program) = background_program() else {
@@ -352,9 +390,14 @@ pub(crate) fn detach(args: &Args, tokens: &crate::instance::LaunchTokens) -> boo
         };
         // 独立的进程组：终端关闭时发给前台进程组的 SIGHUP 不会结束窗口进程。
         Command::new(program)
+            .arg(crate::cli::DETACHED_FLAG)
             .args(std::env::args_os().skip(1))
             .envs(tokens.env())
-            .stdin(Stdio::null())
+            .stdin(if args.stdin {
+                Stdio::inherit()
+            } else {
+                Stdio::null()
+            })
             .stdout(Stdio::null())
             .stderr(Stdio::null())
             .process_group(0)
@@ -363,13 +406,17 @@ pub(crate) fn detach(args: &Args, tokens: &crate::instance::LaunchTokens) -> boo
     }
     #[cfg(windows)]
     {
+        use std::io::IsTerminal;
         use std::os::windows::process::CommandExt;
         // Windows 上没有激活令牌。
         let _ = tokens;
         use std::process::{Command, Stdio};
         // 图形界面程序由启动脚本（批处理文件或 shell 脚本）调用时，脚本等待程序退出，命令不会
         // 返回；只有经过启动脚本时才转移。
-        if cfg!(debug_assertions) || !args.launcher || stays_in_foreground(args) {
+        if cfg!(debug_assertions)
+            || !args.launcher
+            || stays_in_foreground(args, std::io::stdin().is_terminal())
+        {
             return false;
         }
         let Ok(exe) = std::env::current_exe() else {
@@ -383,7 +430,11 @@ pub(crate) fn detach(args: &Args, tokens: &crate::instance::LaunchTokens) -> boo
             .args(crate::cli::without_launcher_flag(
                 std::env::args_os().skip(1),
             ))
-            .stdin(Stdio::null())
+            .stdin(if args.stdin {
+                Stdio::inherit()
+            } else {
+                Stdio::null()
+            })
             .stdout(Stdio::null())
             .stderr(Stdio::null())
             .creation_flags(DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP)
@@ -461,10 +512,9 @@ fn has_display(x11: Option<&std::ffi::OsStr>, wayland: Option<&std::ffi::OsStr>)
         .any(|value| value.is_some_and(|value| !value.is_empty()))
 }
 
-/// 这次启动是否必须留在前台。
-#[cfg(any(unix, windows))]
-fn stays_in_foreground(args: &Args) -> bool {
-    args.one_off() || args.new_instance
+/// 这次启动是否必须留在前台（`--wait`，或从终端交互读取 `-`）。
+fn stays_in_foreground(args: &Args, stdin_is_terminal: bool) -> bool {
+    args.wait || (args.stdin && stdin_is_terminal)
 }
 
 /// 返回后台启动的程序。

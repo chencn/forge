@@ -31,7 +31,7 @@ pub(super) fn draw_sticky(app: &mut App, frame: &mut Frame<'_>, index: usize) {
         right - layout.editor.x,
         text_rect.h,
     );
-    let row_tokens: Vec<Vec<_>> = rows
+    let mut row_tokens: Vec<Vec<_>> = rows
         .iter()
         .map(|row| {
             let mut tokens = Vec::new();
@@ -49,6 +49,7 @@ pub(super) fn draw_sticky(app: &mut App, frame: &mut Frame<'_>, index: usize) {
     let gutter = Rect::new(layout.gutter.x, area.y, layout.gutter.w, area.h);
     let clip = Rect::new(text_rect.x, area.y, text_rect.w, area.h);
     let mut chars: Vec<char> = Vec::with_capacity(256);
+    let mut merged_tokens = Vec::new();
     let mut bracket_colors: Vec<(usize, Color)> = Vec::new();
     let colorize_brackets =
         app.bracket_pair_colorization() && area::supports_bracket_colorization(doc);
@@ -76,7 +77,11 @@ pub(super) fn draw_sticky(app: &mut App, frame: &mut Frame<'_>, index: usize) {
                 .chars()
                 .take(MAX_LINE_CHARS),
         );
-        let tokens = &row_tokens[i];
+        let tokens = &mut row_tokens[i];
+        // 与正文相同，在词法颜色上叠加语言服务器的语义标记。
+        if doc.lsp_attached() {
+            app.lsp_highlight_line(doc, row.line, 0, chars.len(), tokens, &mut merged_tokens);
+        }
         bracket_colors.clear();
         if colorize_brackets {
             area::collect_bracket_colors(doc, p, row.line, 0, chars.len(), &mut bracket_colors);

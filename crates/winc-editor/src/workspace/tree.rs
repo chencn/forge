@@ -150,6 +150,8 @@ pub struct Workspace {
     alias: Option<String>,
     /// 这组目录所属的项目文件；见 [`Workspace::set_project`]。
     project: Option<PathBuf>,
+    /// 项目文件或会话列出而无法打开的文件夹，以及它们的序号，见 [`Workspace::listed_folders`]。
+    unavailable: Vec<(usize, PathBuf)>,
     /// 附加的文件夹（写法同 [`Self::root`]），按添加的顺序；见 [`Workspace::add_folder`]。
     extra: Vec<PathBuf>,
     /// 写法与真实路径不同的文件夹。
@@ -219,12 +221,6 @@ pub const EXPAND_DIRS: usize = 1000;
 /// 递归展开最多查看的目录项数（个，取自调参）：放着大量文件的目录不拖慢界面。
 const EXPAND_ENTRIES: usize = 50_000;
 
-/// 返回 WSL 发行版 `place` 中名为 `name` 的目录显示的名称：发行版的根目录显示为 `/`。
-fn in_distro(name: &str, place: &crate::wsl::Location) -> String {
-    let name = if place.path == "/" { "/" } else { name };
-    format!("{name} [WSL: {}]", place.distro)
-}
-
 impl Workspace {
     /// 打开目录作为工作区，只读取顶层，返回就绪的文件树。
     ///
@@ -259,15 +255,12 @@ impl Workspace {
             || root.display().to_string(),
             |n| n.to_string_lossy().into_owned(),
         );
-        // 远端主机上和 WSL 发行版中的目录在名称后标出所在的位置：标题栏和状态栏上可以看出
-        // 不是本机的目录。
+        // 远端主机（含 SSH、WSL、Docker）上的目录在名称后标出所在的位置：标题栏和状态栏上
+        // 可以看出不是本机的目录。
         let name = match winc_backend::locate(&root) {
-            None => match crate::wsl::locate_here(&root) {
-                Some(place) => in_distro(&name, &place),
-                None => name,
-            },
-            Some(at) if at.path == b"/" => format!("/ [SSH: {}]", at.target.as_str()),
-            Some(at) => format!("{name} [SSH: {}]", at.target.as_str()),
+            None => name,
+            Some(at) if at.path == b"/" => format!("/ [{}]", at.target.badge()),
+            Some(at) => format!("{name} [{}]", at.target.badge()),
         };
 
         let mut workspace = Workspace {
@@ -276,6 +269,7 @@ impl Workspace {
             name,
             alias: None,
             project: None,
+            unavailable: Vec::new(),
             extra: Vec::new(),
             links: FolderLinks(Vec::from_iter(real.map(|real| (real, root.clone())))),
             selected: None,
@@ -809,7 +803,7 @@ impl Workspace {
     /// 名称无效时返回 `InvalidInput`，目标已被其他项占用时返回 `AlreadyExists`。
     pub fn rename(&mut self, path: &Path, name: &str) -> io::Result<PathBuf> {
         self.refuse_folder(path)?;
-        let target = rename_at(self.folder_or_root(path), path, name)?;
+        let target = rename_at(self.folder_or_root(path), path, name)?.path;
         if target != path {
             self.relocated(path, &target);
         }
@@ -826,7 +820,7 @@ impl Workspace {
     /// `AlreadyExists`。
     pub fn move_into(&mut self, path: &Path, dir: &Path) -> io::Result<PathBuf> {
         self.refuse_folder(path)?;
-        let target = move_at(self.folder_or_root(dir), path, dir)?;
+        let target = move_at(self.folder_or_root(dir), path, dir)?.path;
         if target != path {
             self.relocated(path, &target);
         }
@@ -848,21 +842,30 @@ impl Workspace {
     /// 在 `from` 已于磁盘上移动到 `to` 之后更新文件树：展开状态随之迁移，重新读取树，
     /// 展开到新位置并选中它。
     pub fn relocated(&mut self, from: &Path, to: &Path) {
-        let moved: Vec<PathBuf> = self
-            .expanded
-            .iter()
-            .filter(|p| p.starts_with(from))
-            .cloned()
-            .collect();
-        for old in moved {
-            self.expanded.remove(&old);
-            if let Ok(rest) = old.strip_prefix(from) {
-                self.expanded.insert(to.join(rest));
+        self.relocated_all(&[(from.to_path_buf(), to.to_path_buf())]);
+    }
+
+    /// 同 [`Workspace::relocated`]，一次处理移到同一目录的多项 `(原路径, 新路径)`，只重新读取
+    /// 一次树，选中最后一项。
+    pub fn relocated_all(&mut self, pairs: &[(PathBuf, PathBuf)]) {
+        let Some((_, last)) = pairs.last() else {
+            return;
+        };
+        for (from, to) in pairs {
+            let moved: Vec<PathBuf> = (self.expanded.iter())
+                .filter(|p| p.starts_with(from))
+                .cloned()
+                .collect();
+            for old in moved {
+                self.expanded.remove(&old);
+                if let Ok(rest) = old.strip_prefix(from) {
+                    self.expanded.insert(to.join(rest));
+                }
             }
         }
 
         self.refresh();
-        self.reveal(to);
+        self.reveal(last);
     }
 
     /// 按展开状态重新拍平可见行。
@@ -1134,7 +1137,12 @@ pub fn create_at(
             if let Some(parent) = path.parent() {
                 winc_backend::fs::create_dir_all(parent)?;
             }
-            winc_backend::fs::create_new(&path, contents)?;
+            winc_backend::fs::create_new(&path, contents).map_err(|error| match error.kind() {
+                io::ErrorKind::InvalidInput => {
+                    io::Error::new(error.kind(), t!("workspace-tree-invalid-name"))
+                }
+                _ => error,
+            })?;
         }
     }
     Ok(path)
@@ -1146,6 +1154,13 @@ pub fn create_at(
 /// `\`、`..\` 和盘符在 `join` 之后会指到 `base` 之外，按 `/` 检查名字发现不了。
 fn below(base: &Path, path: &Path) -> Option<usize> {
     let rest = path.strip_prefix(base).ok()?;
+    if let Some(at) = winc_backend::locate(path)
+        && at.path.contains(&b'\\')
+        && winc_backend::remote::host(&at.target)
+            .is_some_and(winc_backend::remote::Host::is_windows)
+    {
+        return None;
+    }
     let mut depth = 0;
     for part in rest.components() {
         if !matches!(part, std::path::Component::Normal(_)) {
@@ -1165,7 +1180,12 @@ fn below(base: &Path, path: &Path) -> Option<usize> {
 /// # Errors
 ///
 /// 同 [`Workspace::rename`]。
-pub fn rename_at(root: &Path, path: &Path, name: &str) -> io::Result<PathBuf> {
+pub fn rename_at(
+    root: &Path,
+    path: &Path,
+    name: &str,
+) -> io::Result<winc_backend::fs::Destination> {
+    use winc_backend::fs::Destination;
     let name = name.trim();
     let invalid = name.is_empty() || name == "." || name == ".." || name.contains('/');
 
@@ -1192,7 +1212,7 @@ pub fn rename_at(root: &Path, path: &Path, name: &str) -> io::Result<PathBuf> {
         ));
     }
     if target == path {
-        return Ok(target);
+        return Ok(Destination::unchanged(target));
     }
 
     let case_only = occupied(&target) && same_entry(path, &target);
@@ -1203,12 +1223,12 @@ pub fn rename_at(root: &Path, path: &Path, name: &str) -> io::Result<PathBuf> {
         ));
     }
 
+    let resolve = crate::document::lsp::followed_under(path);
     if case_only {
-        rename_case(path, &target)?;
+        rename_case(path, target, resolve)
     } else {
-        winc_backend::fs::rename(path, &target)?;
+        Destination::rename(path, target, resolve)
     }
-    Ok(target)
 }
 
 /// 把 `path` 移动到工作区 `root` 里的目录 `dir` 中，名字不变，返回新路径；规则见
@@ -1220,7 +1240,7 @@ pub fn rename_at(root: &Path, path: &Path, name: &str) -> io::Result<PathBuf> {
 /// # Errors
 ///
 /// 同 [`Workspace::move_into`]。
-pub fn move_at(root: &Path, path: &Path, dir: &Path) -> io::Result<PathBuf> {
+pub fn move_at(root: &Path, path: &Path, dir: &Path) -> io::Result<winc_backend::fs::Destination> {
     let invalid = |reason| Err(io::Error::new(io::ErrorKind::InvalidInput, reason));
     if path == root || !dir.starts_with(root) {
         return invalid(t!("workspace-tree-cannot-move"));
@@ -1234,7 +1254,7 @@ pub fn move_at(root: &Path, path: &Path, dir: &Path) -> io::Result<PathBuf> {
 
     let target = dir.join(name);
     if target == path {
-        return Ok(target);
+        return Ok(winc_backend::fs::Destination::unchanged(target));
     }
     if occupied(&target) {
         let dir_name = dir.file_name().unwrap_or(dir.as_os_str()).to_string_lossy();
@@ -1242,26 +1262,43 @@ pub fn move_at(root: &Path, path: &Path, dir: &Path) -> io::Result<PathBuf> {
         return Err(io::Error::new(io::ErrorKind::AlreadyExists, message));
     }
 
-    winc_backend::fs::rename(path, &target)?;
-    Ok(target)
+    let resolve = crate::document::lsp::followed_under(path);
+    winc_backend::fs::Destination::rename(path, target, resolve).map_err(|error| {
+        if error.kind() == io::ErrorKind::CrossesDevices {
+            return io::Error::new(error.kind(), t!("workspace-tree-move-across-disks"));
+        }
+        error
+    })
 }
 
 /// 只改大小写的改名：先改成同一目录下的临时名字，再改成 `target`。
 ///
 /// 不区分大小写的文件系统上，有的环境（部分网络位置、Wine）把只改大小写的改名当作改成自己，
-/// 名字不变也不报错。临时名字换不成 `target` 时改回原来的名字。
-fn rename_case(path: &Path, target: &Path) -> io::Result<()> {
+/// 名字不变也不报错。临时名字换不成 `target` 时改回原来的名字。改成临时名字后 `target` 仍在，说明它
+/// 是另一项（区分大小写的目录中的另一个文件，或同一文件的另一个硬链接），按名字已被占用处理。
+fn rename_case(
+    path: &Path,
+    target: PathBuf,
+    resolve: bool,
+) -> io::Result<winc_backend::fs::Destination> {
     let name = path
         .file_name()
         .map(|n| n.to_string_lossy())
         .unwrap_or_default();
     let temp = path.with_file_name(format!(".{name}.{}.rename", std::process::id()));
     winc_backend::fs::rename(path, &temp)?;
-    if let Err(e) = winc_backend::fs::rename(&temp, target) {
+    let renamed = if occupied(&target) {
+        Err(io::Error::new(
+            io::ErrorKind::AlreadyExists,
+            t!("workspace-tree-name-taken"),
+        ))
+    } else {
+        winc_backend::fs::Destination::rename(&temp, target, resolve)
+    };
+    if renamed.is_err() {
         let _ = winc_backend::fs::rename(&temp, path);
-        return Err(e);
     }
-    Ok(())
+    renamed
 }
 
 /// 是否 `path` 上已有任何条目。
@@ -1308,7 +1345,7 @@ pub fn copy_entry(
 /// 名」……，直到找到未被占用的名字。
 ///
 /// 以 `.` 开头、没有扩展名的名字（`.env`）整个当作名字。
-fn free_name(dir: &Path, name: &Path) -> PathBuf {
+pub(super) fn free_name(dir: &Path, name: &Path) -> PathBuf {
     let first = dir.join(name);
     if !occupied(&first) {
         return first;
@@ -1328,20 +1365,16 @@ fn free_name(dir: &Path, name: &Path) -> PathBuf {
 
 /// 是否两个路径指向磁盘上的同一项：不区分大小写的文件系统上，`a` 和 `A` 就是同一项。
 ///
-/// 区分大小写的文件系统上它们是两个文件，把其中一个改成另一个的名字会覆盖对方。
-#[cfg(unix)]
+/// 区分大小写的文件系统上它们是两个文件，把其中一个改成另一个的名字会覆盖对方。没有
+/// 设备号和文件号可比时只比较名字，只有大小写不同就返回 `true`，由 [`rename_case`] 再确认。
 fn same_entry(a: &Path, b: &Path) -> bool {
-    let identity = |path: &Path| {
-        let unix = winc_backend::fs::symlink_metadata(path).ok()?.unix?;
-        Some((unix.dev, unix.ino))
+    let metadata = winc_backend::fs::symlink_metadata;
+    let (Ok(x), Ok(y)) = (metadata(a), metadata(b)) else {
+        return false;
     };
-    identity(a).is_some_and(|a| Some(a) == identity(b))
-}
-
-/// 是否两个路径指向同一项：非 Unix 平台（即 Windows）按文件系统不区分大小写处理，
-/// 名字只有大小写不同的两个路径视为同一项。
-#[cfg(not(unix))]
-fn same_entry(a: &Path, b: &Path) -> bool {
+    if let (Some(x), Some(y)) = (x.unix, y.unix) {
+        return (x.dev, x.ino) == (y.dev, y.ino);
+    }
     let lower = |p: &Path| p.file_name().map(|n| n.to_string_lossy().to_lowercase());
     a.parent() == b.parent() && lower(a) == lower(b)
 }
@@ -1351,6 +1384,8 @@ fn same_entry(a: &Path, b: &Path) -> bool {
 /// - [`TreeSortOrder::Name`]：同类按名称自然排序（[`natural_cmp`]）。
 /// - [`TreeSortOrder::Modified`]：同类按修改时间倒序（最近修改的在前），缺少修改时间的排在后面，
 ///   时间相同时按名称自然排序。
+/// - [`TreeSortOrder::Type`]：目录按名称自然排序，文件按扩展名（不区分大小写）分组，没有扩展名的
+///   一组排在最前，同组按名称自然排序。
 pub fn sort_entries(entries: &mut [DirEntry], order: TreeSortOrder) {
     entries.sort_by(|a, b| {
         (a.kind != EntryKind::Dir)
@@ -1361,8 +1396,32 @@ pub fn sort_entries(entries: &mut [DirEntry], order: TreeSortOrder) {
                     .modified
                     .cmp(&a.modified)
                     .then_with(|| natural_cmp(&a.name, &b.name)),
+                TreeSortOrder::Type if a.kind == EntryKind::Dir => natural_cmp(&a.name, &b.name),
+                TreeSortOrder::Type => extension_cmp(extension(&a.name), extension(&b.name))
+                    .then_with(|| natural_cmp(&a.name, &b.name)),
             })
     });
+}
+
+/// 返回文件名 `name` 的扩展名：最后一个 `.` 之后的部分。没有 `.`，或以 `.` 开头且没有其他
+/// `.` 的名字（如 `.gitignore`）没有扩展名，返回空串。
+fn extension(name: &str) -> &str {
+    match name.rsplit_once('.') {
+        Some((stem, ext)) if !stem.is_empty() => ext,
+        _ => "",
+    }
+}
+
+/// 比较两个扩展名：按自然顺序（空扩展名排在最前），只有大小写不同时视为相同，由文件名决定顺序。
+fn extension_cmp(a: &str, b: &str) -> std::cmp::Ordering {
+    if a.chars()
+        .flat_map(char::to_lowercase)
+        .eq(b.chars().flat_map(char::to_lowercase))
+    {
+        std::cmp::Ordering::Equal
+    } else {
+        natural_cmp(a, b)
+    }
 }
 
 /// 读取目录的直接子项：跳过排除的条目（[`winc_search::rules_for`]），目录在前，同类按名字
@@ -1378,8 +1437,9 @@ pub fn list_dir(dir: &Path) -> io::Result<Vec<DirEntry>> {
 
 /// 按 `listing` 读取目录的直接子项：跳过排除的条目，目录始终在前。
 ///
-/// 要用元数据时（[`Listing::metadata`]）批量查询各项的修改时间和文件的大小，远端的目录只需
-/// 一次往返；读不到元数据的项仍保留，按修改时间排序时排在有修改时间的同类项之后。
+/// 符号链接指向的是否为目录，以及要用元数据时（[`Listing::metadata`]）各项的修改时间和文件的
+/// 大小一次批量查询，远端的目录只需一次往返。读不到元数据的项仍保留，按修改时间排序时排在有
+/// 修改时间的同类项之后。
 ///
 /// # Errors
 ///
@@ -1396,21 +1456,15 @@ pub fn list_dir_with(dir: &Path, listing: Listing) -> io::Result<Vec<DirEntry>> 
                 || entry.name.to_string_lossy().into_owned(),
                 Cow::into_owned,
             );
-            // 只有符号链接需要再调用一次 `stat`，判断它指向的是否为目录。
-            let symlink = entry.kind.is_symlink();
-            let is_dir = if symlink {
-                winc_backend::fs::is_dir(&path)
-            } else {
-                entry.kind.is_dir()
+            let kind = match entry.kind.is_dir() {
+                true => EntryKind::Dir,
+                false => EntryKind::File,
             };
-            if rules.excludes_child(dir, &name, is_dir) {
+            // 符号链接指向的是否为目录在下面查询，之后再按规则排除。
+            let symlink = entry.kind.is_symlink();
+            if !symlink && rules.excludes_child(dir, &name, kind == EntryKind::Dir) {
                 return None;
             }
-            let kind = if is_dir {
-                EntryKind::Dir
-            } else {
-                EntryKind::File
-            };
             Some(DirEntry {
                 path,
                 name,
@@ -1422,17 +1476,33 @@ pub fn list_dir_with(dir: &Path, listing: Listing) -> io::Result<Vec<DirEntry>> 
         })
         .collect();
 
-    if listing.metadata() && !children.is_empty() {
-        let paths: Vec<&Path> = children.iter().map(|entry| entry.path.as_path()).collect();
-        let metadata = winc_backend::fs::metadata_many(&paths);
-        for (entry, meta) in children.iter_mut().zip(metadata) {
-            let Ok(meta) = meta else {
-                continue;
-            };
+    // 不要元数据时只查询符号链接。
+    let queried = |entry: &DirEntry| entry.symlink || listing.metadata();
+    let paths: Vec<&Path> = (children.iter())
+        .filter(|entry| queried(entry))
+        .map(|entry| entry.path.as_path())
+        .collect();
+    let mut metadata = winc_backend::fs::metadata_many(&paths).into_iter();
+    children.retain_mut(|entry| {
+        if !queried(entry) {
+            return true;
+        }
+        let meta = metadata.next().and_then(Result::ok);
+        if entry.symlink {
+            let is_dir = meta.as_ref().is_some_and(|meta| meta.is_dir());
+            if rules.excludes_child(dir, &entry.name, is_dir) {
+                return false;
+            }
+            if is_dir {
+                entry.kind = EntryKind::Dir;
+            }
+        }
+        if let Some(meta) = meta.filter(|_| listing.metadata()) {
             entry.modified = meta.modified;
             entry.size = (entry.kind == EntryKind::File).then_some(meta.len);
         }
-    }
+        true
+    });
 
     sort_entries(&mut children, listing.order);
     Ok(children)

@@ -22,7 +22,7 @@ fn reparse(doc: &str, old: Range<usize>, insert: &str, blanks: bool) -> (String,
     let slice = |r: Range<usize>| next[r].to_owned();
     let mut parsed = full(doc, blanks);
     let local = parsed.reparse_local((old, new), (next.len(), usize::MAX), line_of_byte, slice);
-    (next.clone(), local.then_some(parsed))
+    (next.clone(), local.map(|_| parsed))
 }
 
 /// 断言改动按局部重解析完成（`local` 为 `Some(true)`）或改为解析全文（`Some(false)`），

@@ -20,10 +20,30 @@ pub struct Diagnostic {
     pub message: String,
     /// 诊断来源。
     pub source: Option<String>,
-    /// 诊断编号的显示文本。
-    pub code: Option<String>,
+    /// 诊断编号，保留服务器给出的整数或字符串类型。
+    pub code: Option<DiagnosticCode>,
     /// 服务器附加的标记。
     pub tags: DiagnosticTags,
+    /// 服务器附带的数据，保留 JSON 原文，查询代码操作时原样回传。
+    pub data: Option<Arc<str>>,
+}
+
+/// 诊断编号，对应协议的 `integer | string`；回传 `codeAction` 时原样编码。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum DiagnosticCode {
+    /// 整数编号（如 TypeScript 的 `2304`）。
+    Number(i32),
+    /// 字符串编号（如 rustc 的 `"E0425"`）。
+    String(String),
+}
+
+impl std::fmt::Display for DiagnosticCode {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Number(number) => write!(f, "{number}"),
+            Self::String(text) => f.write_str(text),
+        }
+    }
 }
 
 /// 诊断的附加标记，对应协议的 `DiagnosticTag`。
@@ -280,6 +300,14 @@ pub struct CompletionItem {
 }
 
 impl CompletionItem {
+    /// 创建名称为 `label`、其余字段为空的候选，不带服务器的原文。
+    pub fn new(label: String) -> Self {
+        Self {
+            label,
+            ..Self::default()
+        }
+    }
+
     /// 是否保留了候选原文，可以向声明支持的服务器获取详情。
     pub fn resolvable(&self) -> bool {
         self.original.is_some()
@@ -423,25 +451,25 @@ fn list<'a, T>(value: Value<'a>, mut decode: impl FnMut(Value<'a>) -> Option<T>)
 }
 
 /// 解码服务器对一个文档发布的全部诊断及可选的协议文档版本。
-pub(crate) fn diagnostics(value: Value<'_>) -> Option<Diagnostics> {
+pub(crate) fn diagnostics(value: Value<'_>, windows: bool) -> Option<Diagnostics> {
     Some(Diagnostics {
-        uri: crate::server::canonical_uri(&value.field("uri")?.text()?),
+        uri: crate::server::canonical_uri(&value.field("uri")?.text()?, windows),
         version: value.field("version").and_then(Value::number),
         items: list(value.field("diagnostics")?, diagnostic)?,
     })
 }
 
 /// 解码文档标识和未启用的代码范围。
-pub(crate) fn inactive_regions(value: Value<'_>) -> Option<InactiveRegions> {
+pub(crate) fn inactive_regions(value: Value<'_>, windows: bool) -> Option<InactiveRegions> {
     let doc = value.field("textDocument")?;
     Some(InactiveRegions {
-        uri: crate::server::canonical_uri(&doc.field("uri")?.text()?),
+        uri: crate::server::canonical_uri(&doc.field("uri")?.text()?, windows),
         version: doc.field("version").and_then(Value::number),
         regions: list(value.field("regions")?, range)?,
     })
 }
 
-/// 解码一条诊断。将整数编号转为可显示的文字，未识别的级别视为未指定，未识别的标记忽略。
+/// 解码一条诊断。保留编号的整数或字符串类型，未识别的级别视为未指定，未识别的标记忽略。
 fn diagnostic(value: Value<'_>) -> Option<Diagnostic> {
     let mut tags = DiagnosticTags::default();
     for tag in value
@@ -470,9 +498,13 @@ fn diagnostic(value: Value<'_>) -> Option<Diagnostic> {
         source: value.field("source").and_then(Value::text),
         code: value.field("code").and_then(|code| {
             code.text()
-                .or_else(|| code.number::<i32>().map(|n| n.to_string()))
+                .map(DiagnosticCode::String)
+                .or_else(|| code.number::<i32>().map(DiagnosticCode::Number))
         }),
         tags,
+        data: (value.field("data"))
+            .filter(|data| !data.is_null())
+            .map(|data| data.0.into()),
     })
 }
 
@@ -513,14 +545,14 @@ pub(crate) fn log(value: Value<'_>, show: bool) -> Option<LogMessage> {
 }
 
 /// 解码显示文档请求的参数。缺少 URI 时返回 `None`，无法解码的选区按没有选区处理。
-pub(crate) fn show_document(value: Value<'_>) -> Option<ShowDocument> {
+pub(crate) fn show_document(value: Value<'_>, windows: bool) -> Option<ShowDocument> {
     let uri = value.field("uri")?.text()?;
     let external = value.field("external").is_some_and(Value::is_true);
     Some(ShowDocument {
         uri: if external {
             uri
         } else {
-            crate::server::canonical_uri(&uri)
+            crate::server::canonical_uri(&uri, windows)
         },
         external,
         take_focus: value.field("takeFocus").is_some_and(Value::is_true),

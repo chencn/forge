@@ -516,7 +516,6 @@ impl App {
             .root()
             .or_else(|| context.file_dir())
             .map(Path::to_path_buf);
-        let saved_settings = self.config.plugins_settings.get(&plugin_dialog.plugin_id);
         let settings_text = self.plugin_settings_text(&plugin_dialog.plugin_id);
         let saved_inputs = project.as_deref().and_then(|root| {
             self.state
@@ -535,7 +534,13 @@ impl App {
             match entry {
                 DialogField::Setting(key, _) => {
                     if let Some(setting) = plugin_dialog.settings.get(key) {
-                        global_rows.push((build_setting_field(setting, saved_settings), row));
+                        global_rows.push((
+                            build_setting_field(
+                                setting,
+                                self.saved_plugin_values(&plugin_dialog.plugin_id, &setting.key),
+                            ),
+                            row,
+                        ));
                         last_scope = Some(FieldScope::Global);
                     }
                 }
@@ -564,10 +569,21 @@ impl App {
         let mut groups = Vec::new();
         if !global_rows.is_empty() {
             let start = fields.len();
+            let own = self.own_plugin_values(&plugin_dialog.plugin_id).is_some();
+            let (title, subtitle) = match own {
+                true => (
+                    t!("settings-plugin-own-title"),
+                    t!("settings-plugin-own-scope"),
+                ),
+                false => (
+                    t!("settings-plugin-global"),
+                    t!("settings-plugin-global-scope"),
+                ),
+            };
             fields.extend(global_rows);
             groups.push(DialogGroup {
-                title: t!("settings-plugin-global").to_owned(),
-                subtitle: t!("settings-plugin-global-scope").to_owned(),
+                title: title.to_owned(),
+                subtitle: subtitle.to_owned(),
                 start,
                 end: fields.len(),
             });
@@ -603,17 +619,7 @@ impl App {
         let Some(manifest) = self.input_plugin_manifest(plugin_id) else {
             return BTreeMap::new();
         };
-        let saved = self.config.plugins_settings.get(plugin_id);
-        manifest
-            .settings
-            .iter()
-            .map(|setting| {
-                (
-                    setting.key.clone(),
-                    plugin::setting_text(setting.value(saved)),
-                )
-            })
-            .collect()
+        self.plugin_setting_texts(manifest)
     }
 
     /// 计算声明式对话框模式的布局，使用调用方提供的文字测量函数避免重复借用字体缓存。
@@ -986,6 +992,7 @@ impl App {
                 .unwrap_or(PluginInputPart::Cancel)
         };
         let mut rebuilt = Box::new(PluginInputDialog {
+            instance: dialog.instance,
             plugin_id: plugin_dialog.plugin_id.clone(),
             plugin_name: plugin_dialog.source.to_string(),
             title: plugin_dialog.dialog.title.clone(),
@@ -997,6 +1004,7 @@ impl App {
             remember: false,
             scroll: 0.0,
             focus,
+            keyboard: dialog.keyboard,
             row: dialog.row,
             hover: None,
             back: dialog.back,

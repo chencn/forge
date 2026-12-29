@@ -1,7 +1,7 @@
 //! 提交和改动文件的菜单（含复制补丁、与本地版本比较），以及执行前要确认的操作。
 
-use winc_editor::git::TagTarget;
 use winc_editor::git::recent::Side;
+use winc_editor::git::{Change, Entry, STATUS_LIMIT, TagTarget};
 use winc_i18n::t;
 
 use super::*;
@@ -17,11 +17,16 @@ pub(in crate::app) fn tag_name(reference: &Ref) -> Option<&str> {
 }
 
 impl App {
-    /// 返回当前日志详情中文件所对应的提交/版本（与工作区比较时为旧的一侧，比较两个版本时为新的一侧）。
-    pub(in crate::app) fn log_file_revision(&self) -> Option<String> {
+    /// 返回当前日志详情中文件 `path` 所对应的提交/版本：与工作区比较时为旧的一侧，比较两个版本时为
+    /// 新的一侧，合并查看不相连的几个提交时为最晚改动该文件的那一个。
+    pub(in crate::app) fn log_file_revision(&self, path: &Path) -> Option<String> {
         self.log_view().and_then(|v| match &v.compare {
             Some(c) if c.worktree => Some(c.from.clone()),
-            Some(c) => Some(c.to.clone()),
+            Some(c) if c.spans.is_empty() => Some(c.to.clone()),
+            Some(c) => {
+                let at = c.files.as_ref()?.iter().position(|f| f.path == path)?;
+                c.spans.get(at).map(|(_, new)| new.clone())
+            }
             None => v.selected_oid().map(str::to_owned),
         })
     }
@@ -32,7 +37,7 @@ impl App {
         let Some(root) = self.active_log_root().map(Path::to_path_buf) else {
             return;
         };
-        let Some(rev) = self.log_file_revision() else {
+        let Some(rev) = self.log_file_revision(&path) else {
             return;
         };
         let name = winc_editor::display_name(&path).into_owned();
@@ -52,14 +57,63 @@ impl App {
         });
     }
 
-    /// 把文件 `path` 恢复为当前日志详情所选版本的内容到工作区（见 [`Loaded::Restored`]）。
+    /// 把文件 `path` 恢复为当前日志详情所选版本的内容到工作区，会覆盖未提交的更改时先请用户确认。
     pub(super) fn restore_log_file(&mut self, path: PathBuf) {
         let Some(root) = self.active_log_root().map(Path::to_path_buf) else {
             return;
         };
-        let Some(rev) = self.log_file_revision() else {
+        let Some(rev) = self.log_file_revision(&path) else {
             return;
         };
+        if self.window.handle.is_some() && self.restore_overwrites(&root, &path) {
+            let name = winc_editor::display_name(&path).into_owned();
+            let message = t!(
+                "git-log-file-restore-confirm",
+                name = name.as_str(),
+                rev = short(&rev)
+            );
+            let detail = t!("git-log-file-restore-confirm-detail");
+            let button = t!("git-log-file-restore-confirm-button");
+            self.show_confirm(&message, detail, button, move |ok| {
+                ok.then(|| UserEvent::GitRestoreFile(root.clone(), rev.clone(), path.clone()))
+            });
+            return;
+        }
+        self.restore_file_from(root, rev, path);
+    }
+
+    /// 恢复仓库 `root` 中的文件 `path` 是否可能覆盖未提交的内容：文件有更改、未跟踪、被忽略或有
+    /// 未保存的修改，以及仓库的状态未读到或不完整时为真。工作区中已删除的文件没有可覆盖的内容。
+    fn restore_overwrites(&self, root: &Path, path: &Path) -> bool {
+        let overlaps = |other: &Path| path.starts_with(other) || other.starts_with(path);
+        let changed = self.status_in(root, |status| {
+            let entry = |e: &Entry| overlaps(&e.path) && e.unstaged != Some(Change::Deleted);
+            status.truncated
+                || status.ignored.len() >= STATUS_LIMIT
+                || status.entries.iter().any(entry)
+                || status.ignored.iter().any(|ignored| overlaps(ignored))
+        });
+        let document = self.editor.document_path(path);
+        changed.unwrap_or(true)
+            || (self.editor.documents.iter())
+                .any(|d| d.path.as_ref().is_some_and(|p| p.starts_with(&document)) && d.is_dirty())
+    }
+
+    /// 把仓库 `root` 中的文件 `path` 恢复为版本 `rev` 的内容到工作区（见 [`Loaded::Restored`]）。
+    pub(in crate::app) fn restore_file_from(&mut self, root: PathBuf, rev: String, path: PathBuf) {
+        // 正在进行的后台保存先完成，避免它在恢复之后又写回旧的内容。远端的保存在按顺序改动远端
+        // 文件的线程上，恢复经过这个线程之后才开始。
+        if winc_backend::is_remote(&root) {
+            let then = move |app: &mut App, ()| app.restore_in_git(root, rev, path);
+            self.file_work_in_background(Some(Vec::new()), || (), then);
+        } else {
+            self.wait_for_saves();
+            self.restore_in_git(root, rev, path);
+        }
+    }
+
+    /// 在后台用 `git` 完成 [`App::restore_file_from`] 的恢复。
+    fn restore_in_git(&mut self, root: PathBuf, rev: String, path: PathBuf) {
         let sender = self.git.log.results.0.clone();
         self.spawn_git(UserEvent::GitLog, move |tool| {
             let result = tool
@@ -213,20 +267,18 @@ impl App {
         Some(oids)
     }
 
-    /// 选中的提交 `oids` 能否压缩：它们在日志里连成一段（`⌘` 单击选中的不相连的几个提交不能），
-    /// 没有别的 Git 操作在进行，日志与提交视图是同一个仓库，而且都在当前分支上。是否在当前
-    /// 分支上连续，读出变基范围时再查（见 [`App::start_squash_commits`]）。
-    pub(in crate::app) fn log_commits_squashable(&self, oids: &[String]) -> bool {
+    /// 选中的提交 `oids` 能否改写（压缩或批量删除）：没有别的 Git 操作在进行，日志与提交视图是
+    /// 同一个仓库，而且都在当前分支上（支持 `Shift` 连续多选和 `⌘` 间隔多选）。
+    pub(in crate::app) fn log_commits_rewritable(&self, oids: &[String]) -> bool {
         let Some(view) = self.log_view() else {
             return false;
         };
         let actions = self.log_commit_actions(oids.first().map_or("", String::as_str), true);
         let same = self.active_log_root() == self.git.root.as_deref();
-        let contiguous = view.marked.is_empty();
         let on_head = oids
             .iter()
             .all(|oid| view.commit_row(oid).is_some() && view.on_head(oid) != Some(false));
-        actions.enabled && same && contiguous && on_head
+        actions.enabled && same && on_head
     }
 
     /// 选中的提交 `oids` 能否一起拣选到当前分支：没有别的 Git 操作在进行，日志与提交视图是同一个
@@ -280,7 +332,7 @@ impl App {
     }
 
     /// 当前分支名；分离的 `HEAD` 时是「HEAD」。
-    pub(in crate::app) fn current_branch_label(&self) -> String {
+    pub(crate) fn current_branch_label(&self) -> String {
         self.git
             .branches
             .iter()
@@ -540,7 +592,7 @@ impl App {
                 t!("git-remote-remove-confirm-detail").to_owned(),
                 t!("git-remote-remove-confirm-button"),
             ),
-            LogConfirmed::DropCommit(plan) => super::super::rewrite::drop_prompt(plan),
+            LogConfirmed::DropCommit(plan, oids) => super::super::rewrite::drop_prompt(plan, oids),
             // 删除储藏、分支的确认在分支菜单中进行，不经过这里。
             LogConfirmed::DropStash(_)
             | LogConfirmed::DropStashes(_)
@@ -626,7 +678,48 @@ impl App {
             }
             LogConfirmed::DeleteTag(name, target) => self.delete_tag(name, target),
             LogConfirmed::RemoveRemote(name) => self.remove_remote(name),
-            LogConfirmed::DropCommit(plan) => self.drop_commit(*plan),
+            LogConfirmed::DropCommit(plan, oids) => self.drop_commit(*plan, oids),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// 恢复会覆盖磁盘上未提交的内容时都要确认，状态未知时同样如此。
+    #[test]
+    fn restoring_asks_before_overwriting_uncommitted_content() {
+        let mut app = App::for_test(
+            winc_editor::Editor::default(),
+            winc_config::Config::default(),
+        );
+        let root = PathBuf::from("/ws");
+        let entry = |name: &str, unstaged| Entry {
+            path: root.join(name),
+            from: None,
+            staged: None,
+            unstaged: Some(unstaged),
+            is_dir: false,
+            is_submodule: false,
+        };
+        app.git.root = Some(root.clone());
+        assert!(app.restore_overwrites(&root, &root.join("clean")));
+        app.git.status = Some(winc_editor::git::Status {
+            entries: vec![
+                entry("modified", Change::Modified),
+                entry("folder/notes", Change::Modified),
+                entry("untracked", Change::Untracked),
+                entry("deleted", Change::Deleted),
+            ],
+            ignored: vec![root.join("ignored")],
+            ..Default::default()
+        });
+        for name in ["modified", "folder", "untracked/file", "ignored/file"] {
+            assert!(app.restore_overwrites(&root, &root.join(name)), "{name}");
+        }
+        for name in ["clean", "deleted"] {
+            assert!(!app.restore_overwrites(&root, &root.join(name)), "{name}");
         }
     }
 }

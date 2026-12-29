@@ -1,4 +1,4 @@
-//! 通过 Windows 外壳登记的浏览器打开本地网页。
+//! 通过 Windows 外壳打开文件和网址，以及用登记的浏览器打开本地网页。
 
 // 查询外壳关联与启动应用只能调用系统接口；每个 `unsafe` 块都有 `// SAFETY:` 说明。
 #![allow(unsafe_code)]
@@ -29,7 +29,7 @@ use windows_sys::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
 pub(crate) fn open_in_browser(path: &Path) -> io::Result<()> {
     if let Some(browser) = associated_string("https", ASSOCF_IS_PROTOCOL, ASSOCSTR_PROGID) {
         let path = std::path::absolute(path)?;
-        return open_with_class(&path, &browser);
+        return shell_open(&path, Some(&browser));
     }
 
     if let Some(extension) = path.extension().and_then(|extension| extension.to_str())
@@ -85,16 +85,27 @@ fn associated_string(association: &str, flags: ASSOCF, kind: ASSOCSTR) -> Option
         .filter(|text| !text.is_empty())
 }
 
-fn open_with_class(path: &Path, class: &str) -> io::Result<()> {
-    let file: Vec<u16> = path.as_os_str().encode_wide().chain([0]).collect();
-    let class: Vec<u16> = class.encode_utf16().chain([0]).collect();
+/// 用 `class` 登记的应用打开文件。`class` 为 `None` 时用默认应用打开文件或网址 `target`，失败时由
+/// 系统提示用户。
+///
+/// 可能阻塞，应在尚未初始化 COM 的后台线程调用。
+///
+/// # Errors
+///
+/// 无法初始化 COM 或启动应用时返回 `io::Error`。
+pub(crate) fn shell_open(target: &Path, class: Option<&str>) -> io::Result<()> {
+    let file: Vec<u16> = target.as_os_str().encode_wide().chain([0]).collect();
+    let class: Option<Vec<u16>> = class.map(|class| class.encode_utf16().chain([0]).collect());
     // SAFETY: 结构体只含整数、原始指针及由它们组成的联合体，均可置零。
     let mut execute: SHELLEXECUTEINFOW = unsafe { std::mem::zeroed() };
     execute.cbSize = size_of::<SHELLEXECUTEINFOW>() as u32;
-    execute.fMask = SEE_MASK_CLASSNAME | SEE_MASK_FLAG_NO_UI | SEE_MASK_NOASYNC;
-    execute.lpVerb = windows_sys::w!("open");
+    execute.fMask = SEE_MASK_NOASYNC;
     execute.lpFile = file.as_ptr();
-    execute.lpClass = class.as_ptr();
+    if let Some(class) = &class {
+        execute.fMask |= SEE_MASK_CLASSNAME | SEE_MASK_FLAG_NO_UI;
+        execute.lpVerb = windows_sys::w!("open");
+        execute.lpClass = class.as_ptr();
+    }
     execute.nShow = SW_SHOWNORMAL;
 
     // SAFETY: 保留参数为空，成功初始化后由本函数调用一次 `CoUninitialize`。

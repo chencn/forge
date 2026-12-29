@@ -189,6 +189,19 @@ impl Lines for Content {
         }
     }
 
+    fn visit_lines_filtered(
+        &self,
+        from: usize,
+        max_bytes: usize,
+        skip_chunk: impl FnMut(usize, usize, &str) -> ControlFlow<(), bool>,
+        f: impl FnMut(usize, usize, &str) -> ControlFlow<()>,
+    ) -> Option<usize> {
+        match self {
+            Content::Rope(rope) => rope.visit_lines_filtered(from, max_bytes, skip_chunk, f),
+            Content::Large(large) => large.visit_lines_filtered(from, max_bytes, skip_chunk, f),
+        }
+    }
+
     fn visit_short_lines(
         &self,
         from: usize,

@@ -22,6 +22,10 @@ pub const MAX_THREADS: usize = 8;
 /// 取值过大时，线程空闲退出的时刻相应推迟，空闲线程占用的内存保留更久。
 pub const KEEP_ALIVE: Duration = Duration::from_secs(10);
 
+/// 用 [`together`] 同时等待的远端操作数（个）：与读取仓库的分支、储藏等各项时同时发出的请求数
+/// 相当。请求在一条连接上传输，各线程只是分别等待应答。
+pub(crate) const REMOTE_TOGETHER: usize = 8;
+
 type Task = Box<dyn FnOnce() + Send>;
 
 /// 执行互不依赖的 `first` 和 `second`，返回两者的结果。
@@ -47,6 +51,45 @@ pub(crate) fn both<A: Send, B>(
     })
 }
 
+/// 对 `0..count` 的每个序号执行 `work`，最多 `limit` 个同时进行，返回按序号排列的结果。
+///
+/// 用于各自要等远端应答的操作，见 [`both`]：线程为本次调用创建，只是分别等待，返回时都已结束。
+/// `limit` 或 `count` 不大于 1 时不创建线程，在当前线程上依次执行。
+pub(crate) fn together<T: Send>(
+    count: usize,
+    limit: usize,
+    work: impl Fn(usize) -> T + Sync,
+) -> Vec<T> {
+    if limit <= 1 || count <= 1 {
+        return (0..count).map(work).collect();
+    }
+    let next = std::sync::atomic::AtomicUsize::new(0);
+    let take = || {
+        let mut done = Vec::new();
+        loop {
+            let index = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            if index >= count {
+                return done;
+            }
+            done.push((index, work(index)));
+        }
+    };
+    let mut done: Vec<(usize, T)> = std::thread::scope(|scope| {
+        let helpers: Vec<_> = (1..limit.min(count)).map(|_| scope.spawn(take)).collect();
+        let mut done = take();
+        for helper in helpers {
+            done.extend(
+                helper
+                    .join()
+                    .unwrap_or_else(|e| std::panic::resume_unwind(e)),
+            );
+        }
+        done
+    });
+    done.sort_by_key(|(index, _)| *index);
+    done.into_iter().map(|(_, result)| result).collect()
+}
+
 fn pool() -> &'static Pool {
     static POOL: OnceLock<Pool> = OnceLock::new();
     POOL.get_or_init(|| Pool::new(MAX_THREADS, KEEP_ALIVE))
@@ -63,12 +106,16 @@ pub fn spawn(task: impl FnOnce() + Send + 'static) {
 /// 等待网络、提交前的钩子运行测试、格式化工具长时间不返回），放进线程池会占住池中的线程，
 /// 读文件、保存、备份等任务只能排队。无法创建线程时（系统资源耗尽）改交线程池执行。
 pub fn spawn_blocking(task: impl FnOnce() + Send + 'static) {
+    spawn_blocking_task(Box::new(task));
+}
+
+fn spawn_blocking_task(task: Task) {
     fn take(slot: &Mutex<Option<Task>>) -> Option<Task> {
         slot.lock().unwrap_or_else(PoisonError::into_inner).take()
     }
 
     // `Builder::spawn` 失败时会丢弃传入的闭包：任务放在共享的槽里，失败后取回交给线程池。
-    let slot = Arc::new(Mutex::new(Some(Box::new(task) as Task)));
+    let slot = Arc::new(Mutex::new(Some(task)));
     let theirs = Arc::clone(&slot);
     let spawned = thread::Builder::new()
         .name("winc-blocking".into())

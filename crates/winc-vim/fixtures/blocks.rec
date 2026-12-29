@@ -2956,3 +2956,119 @@ keys <C-v>jlyp
 > cursor 2 2
 > reg " b7 "   if (" ""
 > reg 0 b7 "   if (" ""
+
+case b0215
+use b1
+cursor 1 1
+keys yl<C-v>jj2lp
+> text "abcdefgh"
+> text "j"
+> text "jmnopqrst"
+> text "j"
+> text "uvwxyz12"
+> text "  indented line"
+> text "last one here"
+> cursor 1 0
+> reg " b2 "ij" "kl" ""
+> reg 0 v "j"
+> reg 1 b2 "ij" "kl" ""
+
+case b0216
+use b1
+cursor 0 2
+keys yj<C-v>jlp
+> text "abdefgh"
+> text "ij"
+> text "abcdefgh"
+> text "ij"
+> text "klmnopqrst"
+> text ""
+> text "uvwxyz12"
+> text "  indented line"
+> text "last one here"
+> cursor 2 0
+> reg " b1 "c" ""
+> reg 0 V "abcdefgh" "ij"
+> reg 1 b1 "c" ""
+
+case b0217
+use b1
+cursor 4 3
+keys yj<C-v>jlp
+> text "abcdefgh"
+> text "ij"
+> text "klmnopqrst"
+> text ""
+> text "uvwz12"
+> text "  iented line"
+> text "uvwxyz12"
+> text "  indented line"
+> text "last one here"
+> cursor 6 0
+> reg " b2 "xy" "nd"
+> reg 0 V "uvwxyz12" "  indented line"
+> reg 1 b2 "xy" "nd"
+
+case b0218
+use b1
+cursor 1 1
+keys vjy<C-v>jlp
+> text "abcdefgh"
+> text "ij"
+> text "kl"
+> text "knopqrst"
+> text ""
+> text "uvwxyz12"
+> text "  indented line"
+> text "last one here"
+> cursor 1 1
+> reg " b2 "j" "lm"
+> reg 0 v "j" "kl"
+> reg 1 b2 "j" "lm"
+
+case b0219
+use b1
+cursor 0 2
+keys <C-v>jly<C-v>jj2lp
+> text "abcfgh"
+> text "ij"
+> text "klpqrst"
+> text ""
+> text "uvwxyz12"
+> text "  indented line"
+> text "last one here"
+> cursor 0 2
+> reg " b3 "cde" "" "mno"
+> reg 0 b1 "c" ""
+> reg 1 b3 "cde" "" "mno"
+
+case b0220
+use b1
+cursor 4 3
+keys <C-v>jly<C-v>jj2lp
+> text "abcdefgh"
+> text "ij"
+> text "klmnopqrst"
+> text ""
+> text "uvwxy12"
+> text "  indnted line"
+> text "lasne here"
+> cursor 4 3
+> reg " b3 "xyz" "nde" "t o"
+> reg 0 b2 "xy" "nd"
+> reg 1 b3 "xyz" "nde" "t o"
+
+case b0221
+use b1
+cursor 1 1
+keys yl<C-v>jlP
+> text "abcdefgh"
+> text "ij"
+> text "kjnopqrst"
+> text ""
+> text "uvwxyz12"
+> text "  indented line"
+> text "last one here"
+> cursor 1 1
+> reg " v "j"
+> reg 0 v "j"

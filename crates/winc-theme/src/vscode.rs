@@ -12,7 +12,7 @@ use winc_config::Json;
 use winc_i18n::t;
 
 use super::list::BuiltIn;
-use super::{Color, Palette, SYNTAX_COUNT, Tokens, custom, luminance, mix};
+use super::{Color, Palette, SYNTAX_COUNT, Tokens, custom, luminance, opaque};
 
 /// 导入自 VS Code 配色文件的结果。
 #[derive(Debug)]
@@ -30,7 +30,7 @@ pub struct Import {
 impl Import {
     /// 生成可独立保存的 Winc 主题文件内容。
     pub fn file(&self, name: &str) -> String {
-        custom::theme_file(name, self.base, &self.tokens)
+        custom::theme_file(name, self.base, &self.tokens, &self.palette)
     }
 }
 
@@ -195,16 +195,6 @@ fn rgba(value: &str) -> Option<Color> {
     Some(color)
 }
 
-// 用户主题保存为六位十六进制数，预览也使用取整后的同一颜色。
-fn over(color: Color, background: Color) -> Color {
-    if color.a == 1.0 {
-        return color;
-    }
-    let c = mix(color, background, color.a);
-    let byte = |v: f32| (v * 255.0).round() as u8;
-    Color::hex(u32::from_be_bytes([0, byte(c.r), byte(c.g), byte(c.b)]))
-}
-
 /// 按作用域规则得出的语法色，下标同 [`Tokens::resolved_syntax`]。
 ///
 /// 没有作用域的规则给出普通文字的颜色。没有前景色、不是任何语法色的生效规则或带字体样式的
@@ -308,13 +298,15 @@ fn convert_in(
         if matches!(value, Json::Null) {
             return Ok(None);
         }
-        value.as_str().and_then(rgba).map(Some).ok_or_else(|| {
+        let color = value.as_str().and_then(rgba).ok_or_else(|| {
             format!(
                 "{}: {key}: {}",
                 path.display(),
                 t!("theme-import-invalid-color")
             )
-        })
+        })?;
+        // 光标色还用作强调色的后备，不能把全透明光标合成为与底色相同的强调色。
+        Ok((key != "editorCursor.foreground" || color.a > 0.0).then_some(color))
     };
     let background = lookup(colors::BACKGROUND)?;
     let dark = source
@@ -329,19 +321,20 @@ fn convert_in(
     let base = BuiltIn::closest(dark, background);
     let mut tokens = base.tokens;
     if let Some(c) = background {
-        tokens.card = over(c, tokens.card);
+        tokens.card = opaque(c, tokens.card);
     }
     let card = tokens.card;
     for (i, color) in syntax.into_iter().enumerate() {
         if let Some(c) = color {
-            tokens.set_syntax(i, over(c, card));
+            tokens.set_syntax(i, opaque(c, card));
         }
     }
     for &(slot, keys) in colors::WORKBENCH {
         if let Some(c) = keys.iter().find_map(|key| lookup(key).transpose()) {
-            *slot.color(&mut tokens) = over(c?, card);
+            *slot.color(&mut tokens) = opaque(c?, card);
         }
     }
+    tokens.overrides.import(lookup)?;
     let name = source
         .map(|s| s.name.as_str())
         .or(layers.name.as_deref())

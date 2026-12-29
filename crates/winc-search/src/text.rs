@@ -186,23 +186,41 @@ pub fn utf16_bom(bytes: &[u8]) -> bool {
 /// 识别不带 BOM 的 UTF-16 时看的文件前缀长度（字节）。
 const UNMARKED_SNIFF: usize = 512;
 
-/// 不带 BOM 的 UTF-16 的字节序：开头 512 字节里有 NUL，并且每两个字节中恰好
-/// 高位那个是 NUL（小端在后、大端在前）。只认得出以 ASCII 字符为主的文字；不足该长度、字节数
-/// 又是奇数的不是 UTF-16。
+/// 不带 BOM 的 UTF-16 的字节序：开头 512 字节里至少四分之一是 ASCII 字符（高位字节为 NUL，
+/// 小端在后、大端在前），按该字节序解码后全部是文字。
+///
+/// 低位字节为 NUL 的字符（如「一」）不超过 ASCII 字符的四分之一。其余字符中两个字节都是可见
+/// ASCII 的不超过四分之三：以 NUL 分隔的 ASCII 文字不是 UTF-16。不足该长度、字节数又是奇数的
+/// 也不是。
 pub fn utf16_unmarked(bytes: &[u8]) -> Option<Encoding> {
     let head = &bytes[..bytes.len().min(UNMARKED_SNIFF)];
-    if !head.contains(&0) || head.len() % 2 == 1 {
+    let pairs = head.as_chunks::<2>().0;
+    let nuls = |at: usize| pairs.iter().filter(|pair| pair[at] == 0).count();
+    let (even, odd) = (nuls(0), nuls(1));
+    let (ascii, other) = (even.max(odd), even.min(odd));
+    if head.len() % 2 == 1 || ascii == 0 || ascii * 4 < pairs.len() || other * 4 > ascii {
         return None;
     }
-    let fits =
-        |odd: bool| (head.iter().enumerate()).all(|(i, &b)| (b == 0) == ((i % 2 == 1) == odd));
-    if fits(true) {
-        Some(Encoding::Utf16Le)
-    } else if fits(false) {
-        Some(Encoding::Utf16Be)
-    } else {
-        None
+    let wide = || pairs.iter().filter(|pair| !pair.contains(&0));
+    let visible = wide().filter(|pair| pair.iter().all(|b| matches!(b, b' '..=b'~')));
+    if visible.count() * 4 > wide().count() * 3 {
+        return None;
     }
+    let little = odd > even;
+    let unit = |&pair: &[u8; 2]| match little {
+        true => u16::from_le_bytes(pair),
+        false => u16::from_be_bytes(pair),
+    };
+    let mut units: Vec<u16> = pairs.iter().map(unit).collect();
+    // 开头这段可能在一对代理项的中间结束。
+    units.pop_if(|last| (0xD800..0xDC00).contains(last));
+    char::decode_utf16(units)
+        .all(|c| c.is_ok_and(crate::file::is_text_char))
+        .then_some(if little {
+            Encoding::Utf16Le
+        } else {
+            Encoding::Utf16Be
+        })
 }
 
 /// 由文件头识别 UTF-8 BOM、UTF-16 BOM 或可识别的无 BOM UTF-16。
@@ -494,10 +512,28 @@ pub fn encode(text: &str, encoding: Encoding) -> Result<Vec<u8>, char> {
 pub struct EscapeOrigin {
     /// 显示的一行（不含换行符）对应的文件中的写法；同样内容的行按出现的顺序排列。
     lines: std::collections::HashMap<String, Vec<String>>,
+    /// 键、各行原文和向量分配的容量，构建时累计，避免保存时再扫描全表。
+    storage: usize,
     /// 修改或新增的行是否直接写字符：直接写字符的行多于含转义的行时为真。
     raw: bool,
     /// 文件是否按 ISO-8859-1 存放；与保存的编码不同时原来的写法不能用。
     latin1: bool,
+}
+
+impl PartialEq for EscapeOrigin {
+    fn eq(&self, other: &Self) -> bool {
+        self.raw == other.raw && self.latin1 == other.latin1 && self.lines == other.lines
+    }
+}
+
+impl Eq for EscapeOrigin {}
+
+impl EscapeOrigin {
+    /// 长期保留原貌所需的堆空间估算，包括散列表的空槽和控制字节。
+    pub fn retained_bytes(&self) -> usize {
+        let slots = self.lines.capacity().next_power_of_two();
+        self.storage + slots * (size_of::<(String, Vec<String>)>() + 1)
+    }
 }
 
 /// 按 `encoding` 解码后的 `.properties` 文字 `text` 中有 `\uXXXX` 转义时，返回把转义换成字符后的
@@ -543,11 +579,13 @@ pub fn unicode_escapes_view(
         escaped += usize::from(raw != line);
         direct += usize::from(!raw.is_ascii());
         if raw != line || !line.is_ascii() {
-            origin
-                .lines
-                .entry(line.to_owned())
-                .or_default()
-                .push(raw.to_owned());
+            let lines = origin.lines.entry(line.to_owned()).or_insert_with(|| {
+                origin.storage += line.len() + size_of::<String>();
+                Vec::with_capacity(1)
+            });
+            let capacity = lines.capacity();
+            lines.push(raw.to_owned());
+            origin.storage += raw.len() + (lines.capacity() - capacity) * size_of::<String>();
         }
     }
     origin.raw = !latin1 && direct > escaped;
@@ -591,14 +629,19 @@ pub fn encode_with(
     if origin.latin1 != latin1 {
         return encode(text, encoding);
     }
+    // 只有同一行文字对应多种原始写法时才需要记录索引，避免按文件行数分配散列表。
     let mut used: std::collections::HashMap<&str, usize> = std::collections::HashMap::new();
     let mut out = String::with_capacity(text.len());
     for (content, end) in split_lines(text) {
         match origin.lines.get(content) {
             Some(raws) => {
-                let n = used.entry(content).or_default();
-                out.push_str(&raws[*n % raws.len()]);
-                *n += 1;
+                if raws.len() == 1 {
+                    out.push_str(&raws[0]);
+                } else {
+                    let n = used.entry(content).or_default();
+                    out.push_str(&raws[*n % raws.len()]);
+                    *n += 1;
+                }
             }
             None if origin.raw => out.push_str(content),
             None => {

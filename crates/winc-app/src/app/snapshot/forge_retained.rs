@@ -24,7 +24,11 @@ fn main_window_controls_keep_forge_metrics_and_toolbar_alignment() {
     }
     assert_eq!(rects[1].x, rects[0].right(), "按钮应彼此紧挨");
     assert_eq!(rects[2].x, rects[1].right(), "按钮应彼此紧挨");
-    assert_eq!(rects[2].right(), app.layout.window.right(), "关闭应贴右边缘");
+    assert_eq!(
+        rects[2].right(),
+        app.layout.window.right(),
+        "关闭应贴右边缘"
+    );
     let minimize = app
         .window_control_rects()
         .filter(|(_, c)| *c == WindowControl::Minimize)
@@ -103,8 +107,7 @@ fn run_configs_menu_keeps_custom_structure() {
     // 编辑/重新识别普通行）。
     let rows = &popup.levels[0].rows;
     assert!(
-        rows.iter()
-            .all(|row| !matches!(row, PopupRow::Item { .. })),
+        rows.iter().all(|row| !matches!(row, PopupRow::Item { .. })),
         "运行配置下拉不应走通用 popup_rows：{} 行",
         rows.len()
     );

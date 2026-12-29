@@ -16,8 +16,10 @@ pub enum Variable {
 
 /// 展开后的文本及制表位。
 pub struct Expansion {
-    /// 完整的插入文本。
+    /// 展开后的文本。
     pub text: String,
+    /// 展开或调整缩进时是否因达到上限而截断。
+    pub truncated: bool,
     /// 制表位的各次出现，按文本中的出现顺序排列。
     pub stops: Vec<Stop>,
 }
@@ -83,16 +85,21 @@ impl<'a> Markers<'a> {
     }
 }
 
+/// 所有停靠点累计保留的候选文字字节数上限（64 KiB）。
+const MAX_CHOICE_BYTES: usize = 64 * 1024;
+
 struct Mirror {
     text: String,
-    chars: usize,
     nested: Vec<Stop>,
 }
 
 struct Builder<'a, F> {
     text: String,
+    truncated: bool,
     stops: Vec<Stop>,
     chars: usize,
+    choice_bytes: usize,
+    seen_choices: std::collections::HashSet<u32>,
     markers: Markers<'a>,
     mirrors: HashMap<u32, Mirror>,
     expanding: Vec<u32>,
@@ -101,13 +108,25 @@ struct Builder<'a, F> {
 
 impl<'a, F: FnMut(&str) -> Variable> Builder<'a, F> {
     fn push(&mut self, text: &str) {
-        self.text.push_str(text);
-        self.chars += text.chars().count();
+        let budget = MAX_TEXT.saturating_sub(self.text.len());
+        let clipped = if text.len() <= budget {
+            text
+        } else {
+            self.truncated = true;
+            let mut end = budget;
+            while end > 0 && !text.is_char_boundary(end) {
+                end -= 1;
+            }
+            &text[..end]
+        };
+        self.text.push_str(clipped);
+        self.chars += clipped.chars().count();
     }
 
     fn render(&mut self, parts: &'a [Part]) {
         for part in parts {
             if self.text.len() >= MAX_TEXT || self.stops.len() >= MAX_STOPS {
+                self.truncated = true;
                 return;
             }
             let start = self.chars;
@@ -122,24 +141,35 @@ impl<'a, F: FnMut(&str) -> Variable> Builder<'a, F> {
                         .copied()
                         .unwrap_or_default();
                     let index = self.stops.len();
+                    let stop_choices = if !choices.is_empty() && self.seen_choices.insert(*number) {
+                        let added: usize = choices.iter().map(String::len).sum();
+                        if self.choice_bytes.saturating_add(added) <= MAX_CHOICE_BYTES {
+                            self.choice_bytes += added;
+                            choices.to_vec()
+                        } else {
+                            Vec::new()
+                        }
+                    } else {
+                        Vec::new()
+                    };
                     self.stops.push(Stop {
                         number: (*number).into(),
                         range: start..start,
-                        choices: choices.to_vec(),
+                        choices: stop_choices,
                         transform: transform.clone(),
                     });
                     if let Some(choice) = choices.first() {
                         self.push(choice);
                     } else if let Some(mirror) = self.mirrors.get(number) {
-                        self.text.push_str(&mirror.text);
-                        self.chars += mirror.chars;
-                        if transform.is_none() {
-                            self.stops
-                                .extend(mirror.nested.iter().cloned().map(|mut nested| {
-                                    nested.range =
-                                        start + nested.range.start..start + nested.range.end;
-                                    nested
-                                }));
+                        let mirror_text = mirror.text.clone();
+                        let nested = mirror.nested.clone();
+                        self.push(&mirror_text);
+                        let grown = self.chars - start;
+                        if transform.is_none() && grown == mirror_text.chars().count() {
+                            self.stops.extend(nested.into_iter().map(|mut nested| {
+                                nested.range = start + nested.range.start..start + nested.range.end;
+                                nested
+                            }));
                         }
                     } else if let Some(default) = default
                         && self.expanding.len() < 128
@@ -162,7 +192,6 @@ impl<'a, F: FnMut(&str) -> Variable> Builder<'a, F> {
                                 *number,
                                 Mirror {
                                     text: self.text[byte..].into(),
-                                    chars: self.chars - start,
                                     nested,
                                 },
                             );
@@ -200,7 +229,12 @@ impl<'a, F: FnMut(&str) -> Variable> Builder<'a, F> {
                         }
                     }
                     if let Some(transform) = transform {
-                        let replacement = transform.apply(&self.text[byte..]);
+                        let budget = MAX_TEXT.saturating_sub(byte);
+                        let Some(replacement) = transform.apply_checked(&self.text[byte..], budget)
+                        else {
+                            self.truncated = true;
+                            return;
+                        };
                         self.text.truncate(byte);
                         self.stops.truncate(index);
                         self.chars = start;
@@ -214,14 +248,16 @@ impl<'a, F: FnMut(&str) -> Variable> Builder<'a, F> {
 
 pub(super) fn expand(
     parts: &[Part],
-    indent: &str,
-    unit: &str,
+    layout: (&str, &str, &str),
     resolve: impl FnMut(&str) -> Variable,
 ) -> Expansion {
     let mut builder = Builder {
         text: String::new(),
+        truncated: false,
         stops: Vec::new(),
         chars: 0,
+        choice_bytes: 0,
+        seen_choices: std::collections::HashSet::new(),
         markers: Markers::default(),
         mirrors: HashMap::new(),
         expanding: Vec::new(),
@@ -229,42 +265,69 @@ pub(super) fn expand(
     };
     builder.markers.collect(parts);
     builder.render(parts);
-    let (text, offsets) = indent_text(&builder.text, indent, unit);
+    let (text, offsets, full) = indent_text(&builder.text, layout);
     let mut stops = builder.stops;
     for stop in &mut stops {
         stop.range = offsets[stop.range.start]..offsets[stop.range.end];
     }
-    Expansion { text, stops }
+    Expansion {
+        text,
+        stops,
+        truncated: builder.truncated || full,
+    }
 }
 
-fn indent_text(source: &str, indent: &str, unit: &str) -> (String, Vec<usize>) {
+/// 为各行加上缩进，把行首的制表符换成 `unit`，换行统一为 `line_ending`，并返回原文各字符的新位置，
+/// 以及结果是否因达到上限而截断。
+fn indent_text(
+    source: &str,
+    (indent, unit, line_ending): (&str, &str, &str),
+) -> (String, Vec<usize>, bool) {
     let mut result = String::new();
     let mut offsets = Vec::with_capacity(source.chars().count() + 1);
+    let indent_chars = indent.chars().count();
+    let unit_chars = unit.chars().count();
+    let line_ending_chars = line_ending.chars().count();
     let mut chars = source.chars().peekable();
     let mut at = 0;
     let mut leading = true;
     let mut new_line = false;
+    let mut full = false;
+    let mut push = |text: &str, count: usize| -> usize {
+        if full {
+            return 0;
+        }
+        if result.len().saturating_add(text.len()) <= MAX_TEXT {
+            result.push_str(text);
+            count
+        } else {
+            full = true;
+            0
+        }
+    };
     while let Some(ch) = chars.next() {
         if new_line {
-            result.push_str(indent);
-            at += indent.chars().count();
+            at += push(indent, indent_chars);
             leading = true;
         }
         offsets.push(at);
-        if leading && ch == '\t' {
-            result.push_str(unit);
-            at += unit.chars().count();
+        new_line = matches!(ch, '\n' | '\r');
+        if new_line {
+            if ch == '\r' && chars.next_if_eq(&'\n').is_some() {
+                offsets.push(at);
+            }
+            at += push(line_ending, line_ending_chars);
+        } else if leading && ch == '\t' {
+            at += push(unit, unit_chars);
         } else {
-            result.push(ch);
-            at += 1;
+            let mut buf = [0u8; 4];
+            at += push(ch.encode_utf8(&mut buf), 1);
             leading &= ch == ' ';
         }
-        new_line = ch == '\n' || ch == '\r' && chars.peek() != Some(&'\n');
     }
     if new_line {
-        result.push_str(indent);
-        at += indent.chars().count();
+        at += push(indent, indent_chars);
     }
     offsets.push(at);
-    (result, offsets)
+    (result, offsets, full)
 }

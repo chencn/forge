@@ -31,10 +31,10 @@ pub(crate) const OUTLINE_TOP: f32 = 1.0 + OUTLINE_GAP;
 /// 大纲标题行一栏的高度（逻辑像素）：分隔线和一行 `TREE_ROW`，标题上下各留 [`OUTLINE_GAP`]。
 pub(crate) const OUTLINE_HEADER: f32 = OUTLINE_TOP + TREE_ROW + OUTLINE_GAP;
 /// 第一次展开时符号列表的高度（逻辑像素）：十行。
-const OUTLINE_HEIGHT: f32 = 10.0 * TREE_ROW;
+pub(in crate::app) const OUTLINE_HEIGHT: f32 = 10.0 * TREE_ROW;
 /// 拖动调整高度时，符号列表和上面的文件树各自至少保留的高度（逻辑像素）：三行，仍能看出列表
 /// 里有几项。
-const OUTLINE_MIN: f32 = 3.0 * TREE_ROW;
+pub(in crate::app) const OUTLINE_MIN: f32 = 3.0 * TREE_ROW;
 
 /// 同一文档的内容变化后，到重新提取符号之间的等待时长。
 ///
@@ -181,13 +181,10 @@ impl Default for OutlineState {
 }
 
 impl OutlineState {
-    /// 恢复目录现场中记录的大纲展开状态与高度，不播过渡动画。
-    pub(in crate::app) fn restore(&mut self, open: bool, height: f32) {
+    /// 恢复目录现场中记录的大纲展开状态，不播过渡动画。
+    pub(in crate::app) fn restore(&mut self, open: bool) {
         self.open = open;
         self.motion = None;
-        if height > 0.0 {
-            self.height = height;
-        }
     }
 }
 
@@ -469,7 +466,7 @@ impl App {
         if cache.as_ref().is_none_or(|(k, _)| *k != key) {
             let mut found: HashMap<&str, f32> = HashMap::new();
             for (entry, top) in laid.blocks.iter().zip(&laid.tops) {
-                for (id, y) in &entry.block.anchors {
+                for (id, y, _) in &entry.block.anchors {
                     found.entry(id.as_str()).or_insert(top + y);
                 }
             }
@@ -550,8 +547,11 @@ impl App {
         o.pending = None;
         o.anchor_tops.replace(None);
         o.kind = OutlineKind::Symbols;
-        let pdf = doc.unsupported == Some(winc_editor::Unsupported::Pdf);
-        if pdf {
+        let paged = doc
+            .unsupported
+            .as_ref()
+            .is_some_and(winc_editor::Unsupported::reads_as_pages);
+        if paged {
             let path = doc.path.clone();
             let outline = self.preview.pdf.outline_of(path.as_deref());
             let empty = match outline.as_deref() {
@@ -954,9 +954,18 @@ impl App {
     /// 下级，回车跳转，`Esc` 把焦点还给编辑区。
     pub(in crate::app) fn outline_key(&mut self, key: &Key) {
         let rows = self.outline_rows();
+        // 光标在第一个符号之前时没有高亮的行，移动选中项的键从第一行或最后一行开始。
         let Some(at) = self.outline_highlight(&rows) else {
-            if matches!(key, Key::Named(NamedKey::Escape)) {
-                self.set_focus(Focus::Editor);
+            let row = match key {
+                Key::Named(NamedKey::Escape) => return self.set_focus(Focus::Editor),
+                Key::Named(NamedKey::ArrowUp | NamedKey::ArrowDown | NamedKey::Home) => 0,
+                Key::Named(NamedKey::End) => rows.len().saturating_sub(1),
+                _ => return,
+            };
+            if let Some(&target) = rows.get(row) {
+                self.panels.outline.selected = Some(target);
+                self.scroll_outline_to(row);
+                self.request_redraw();
             }
             return;
         };

@@ -107,7 +107,7 @@ pub fn convert(bytes: &[u8]) -> Result<Book, String> {
     book
 }
 
-/// 包文档（OPF）中读出的清单与书脊。
+/// 包文档（OPF）中读出的清单、书脊与书籍元信息。
 struct Package {
     /// 书脊中的各章在包中的路径，按阅读顺序排列。
     spine: Vec<String>,
@@ -115,10 +115,16 @@ struct Package {
     manifest: HashMap<String, (String, String, String)>,
     /// 书脊的 `toc` 属性指向的 NCX 文件在包中的路径（EPUB 2 的目录）。
     ncx: Option<String>,
+    /// 书名（`<dc:title>`）。
+    title: Option<String>,
+    /// 作者（`<dc:creator>`）。
+    author: Option<String>,
+    /// 封面图在包中的路径（`properties="cover-image"` 或 `<meta name="cover">`）。
+    cover: Option<String>,
 }
 
 impl Package {
-    /// 按 `META-INF/container.xml` 找到包文档并读出清单与书脊；找不到或损坏时返回 `None`。
+    /// 按 `META-INF/container.xml` 找到包文档并读出清单、书脊与封面元信息；找不到或损坏时返回 `None`。
     fn read(archive: &Archive<'_>) -> Option<Package> {
         let container = archive.read("META-INF/container.xml")?.ok()?;
         let container = parse(&container)?;
@@ -140,6 +146,28 @@ impl Package {
                 Some((n.attribute("id")?.to_owned(), (href, kind, properties)))
             })
             .collect();
+        let metadata = doc.descendants().find(|n| n.has_tag_name_local("metadata"));
+        let meta_text = |tag: &str| {
+            metadata
+                .and_then(|m| m.children().find(|n| n.has_tag_name_local(tag)))
+                .map(text_of)
+                .filter(|s| !s.is_empty())
+        };
+        let title = meta_text("title");
+        let author = meta_text("creator");
+        let cover_by_prop = manifest
+            .values()
+            .find(|(_, _, props)| props.split_whitespace().any(|p| p == "cover-image"))
+            .map(|(href, ..)| href.clone());
+        let cover_by_meta = metadata
+            .and_then(|m| {
+                m.children()
+                    .find(|n| n.has_tag_name_local("meta") && n.attribute("name") == Some("cover"))
+            })
+            .and_then(|n| n.attribute("content"))
+            .and_then(|id| manifest.get(id))
+            .map(|(href, ..)| href.clone());
+        let cover = cover_by_prop.or(cover_by_meta);
         let spine_node = doc.descendants().find(|n| n.has_tag_name_local("spine"))?;
         let spine = spine_node
             .children()
@@ -155,6 +183,9 @@ impl Package {
             spine,
             manifest,
             ncx,
+            title,
+            author,
+            cover,
         })
     }
 }

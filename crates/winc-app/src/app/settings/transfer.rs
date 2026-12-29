@@ -55,6 +55,8 @@ impl App {
         // 版本号加一：应用层把导入的配置发给其他窗口。
         self.store.saved_config = imported.config.clone();
         self.store.config_rev += 1;
+        // 导入的值取代 `:set` 改动过的选项。
+        self.vim_sync_kept(Default::default());
         self.adopt_config(imported.config);
         let (kind, message) = match (imported.problems.len(), imported.backup) {
             (0, Some(backup)) => {

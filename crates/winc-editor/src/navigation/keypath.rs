@@ -1,8 +1,11 @@
 //! 计算配置文件中光标所在的键路径（JSON、YAML、TOML），显示在状态栏上，也可以复制。
 //!
-//! 不解析整个文件，只读光标之前的文本，因此编辑到一半或格式有误的文件也能给出路径：JSON 从文件
+//! 不解析整个文件，路径取自光标之前的文本，因此编辑到一半或格式有误的文件也能给出路径：JSON 从文件
 //! 开头扫到光标处，取仍未闭合的对象和数组；YAML 从光标行向上按缩进找上级；TOML 找最近的表头。
 //! JSON 的扫描可以在上次停下的地方继续（[`KeyPathScan`]），每隔 [`CHECKPOINT`] 个字符记下状态。
+//! 光标在写完的 JSON 键内时，另从光标处读到这个键的末尾。
+
+use std::borrow::Cow;
 
 use ropey::Rope;
 use winc_core::Lines;
@@ -66,9 +69,9 @@ fn is_plain(key: &str) -> bool {
 ///
 /// `language` 不是 `json`、`yaml`、`toml` 时返回空路径；光标不在任何键内时同样为空。本函数
 /// 不检查文件大小，调用方应在文件超过 [`KEY_PATH_MAX`] 字节时跳过。
-pub fn key_path(text: &impl Lines, language: &str, pos: usize) -> Vec<Segment> {
+pub fn key_path(text: &Rope, language: &str, pos: usize) -> Vec<Segment> {
     match language {
-        "json" => json(prefix(text, pos)),
+        "json" => json(prefix(text, pos), text.chars_at(pos.min(text.len_chars()))),
         "yaml" => yaml(text, pos),
         "toml" => toml(text, pos),
         _ => Vec::new(),
@@ -104,12 +107,17 @@ fn line_chars(line: Line<'_>) -> impl Iterator<Item = char> + '_ {
         .chain(owned.into_iter().flatten())
 }
 
-/// 返回 `before` 中仍未闭合的对象和数组构成的键路径，兼容 JSONC 的注释和多余的逗号。
-fn json(before: impl Iterator<Item = char>) -> Vec<Segment> {
+/// 返回 `before` 中仍未闭合的对象和数组构成的键路径，兼容 JSONC 的注释和多余的逗号。`after` 是
+/// 光标之后的字符，用来补全光标所在的键。
+fn json(before: impl Iterator<Item = char>, after: impl Iterator<Item = char>) -> Vec<Segment> {
     let mut scan = Json::default();
     before.for_each(|c| scan.feed(c));
+    scan.finish_key(after);
     scan.path()
 }
+
+/// 补全光标所在的键时最多向后读的字符数（`char`），避免在很长的一行上读到行尾。
+const KEY_REST_MAX: usize = 1024;
 
 /// 两次扫描记录点之间相隔的字符数（`char`）。
 ///
@@ -153,6 +161,7 @@ impl KeyPathScan {
                 self.marks.push(scan.clone());
             }
         }
+        scan.finish_key(text.chars_at(pos));
         scan.path()
     }
 }
@@ -295,6 +304,28 @@ impl Json {
         }
     }
 
+    /// 光标位于写完的键内时，从光标之后的字符 `after` 读完这个键。
+    ///
+    /// 同一行内有右引号且其后是冒号才算写完，否则状态不变。最多读 [`KEY_REST_MAX`] 个字符。
+    fn finish_key(&mut self, after: impl Iterator<Item = char>) {
+        if !matches!(self.mode, Mode::Str(..))
+            || !matches!(self.stack.last(), Some(Open::Object(_, false)))
+        {
+            return;
+        }
+        let mut after = after.take(KEY_REST_MAX).take_while(|&c| c != '\n');
+        let mut whole = self.clone();
+        while matches!(whole.mode, Mode::Str(..)) {
+            let Some(c) = after.next() else {
+                return;
+            };
+            whole.feed(c);
+        }
+        if after.find(|c| !matches!(c, ' ' | '\t')) == Some(':') {
+            *self = whole;
+        }
+    }
+
     /// 读到这里时仍未闭合的对象和数组构成的路径。
     ///
     /// 光标位于尚未写完的键内时，该键同样计入路径。
@@ -316,17 +347,23 @@ impl Json {
     }
 }
 
+/// 从第 `line` 行起向上逐行返回文字（含换行符）。连续存放的行直接借用，不复制。
+fn lines_up(text: &Rope, line: usize) -> impl Iterator<Item = Cow<'_, str>> {
+    text.lines_at(line + 1).reversed().map(Cow::from)
+}
+
 /// 一行 YAML 的解析结果：缩进、列表项标记和键。
-struct YamlLine {
+struct YamlLine<'a> {
     /// 行首空格数（列）。
     indent: usize,
     /// `- ` 之后的内容从第几列开始（从 0 起，含缩进）；不是列表项时为 `None`。
     item: Option<usize>,
     /// 该行（或 `- ` 之后）为 `key:` 形式时的键，以及键的起始列（从 0 起）。
-    key: Option<(String, usize)>,
+    key: Option<(&'a str, usize)>,
 }
 
-fn yaml_line(line: &str) -> Option<YamlLine> {
+fn yaml_line(line: &str) -> Option<YamlLine<'_>> {
+    let line = line.trim_end_matches(['\r', '\n']);
     let indent = line.len() - line.trim_start_matches(' ').len();
     let rest = &line[indent..];
     if rest.is_empty() || rest.starts_with('#') {
@@ -351,13 +388,13 @@ fn yaml_line(line: &str) -> Option<YamlLine> {
 }
 
 /// 返回 `key: …`、`"key": …`、`'key': …` 形式中的键；不是这些形式时返回 `None`。
-fn yaml_key(body: &str) -> Option<String> {
+fn yaml_key(body: &str) -> Option<&str> {
     let (key, rest) = if let Some(quoted) = body.strip_prefix('"') {
         let end = quoted.find('"')?;
-        (quoted[..end].to_owned(), &quoted[end + 1..])
+        (&quoted[..end], &quoted[end + 1..])
     } else if let Some(quoted) = body.strip_prefix('\'') {
         let end = quoted.find('\'')?;
-        (quoted[..end].to_owned(), &quoted[end + 1..])
+        (&quoted[..end], &quoted[end + 1..])
     } else {
         let end = body
             .find(": ")
@@ -366,43 +403,52 @@ fn yaml_key(body: &str) -> Option<String> {
         if key.is_empty() || key.starts_with(['{', '[', '#', '&', '*', '!', '|', '>']) {
             return None;
         }
-        (key.to_owned(), &body[end..])
+        (key, &body[end..])
     };
     (rest.starts_with(':')).then_some(key)
 }
 
 /// 返回字符位置 `pos` 处的 YAML 键路径：从光标所在行向上，按缩进逐层查找上级的键和列表项。
-fn yaml(text: &impl Lines, pos: usize) -> Vec<Segment> {
-    let line_text = |line: usize| text.line_content(line).slice().to_string();
+fn yaml(text: &Rope, pos: usize) -> Vec<Segment> {
+    let mut lines = lines_up(text, text.line_of(pos));
     let mut path = Vec::new();
 
     // 光标所在行；该行为空行或注释时，向上取第一个有内容的行。
-    let mut line = text.line_of(pos);
-    let current = loop {
-        if let Some(parsed) = yaml_line(&line_text(line)) {
-            break parsed;
+    let current = lines.find_map(|line| {
+        let parsed = yaml_line(&line)?;
+        if let Some((key, _)) = parsed.key {
+            path.push(Segment::Key(key.to_owned()));
         }
-        if line == 0 {
-            return path;
-        }
-        line -= 1;
-    };
-    if let Some((key, _)) = current.key {
-        path.push(Segment::Key(key));
-    }
+        Some((parsed.indent, parsed.item.is_some()))
+    });
     // 上级的缩进必须小于 `limit`。`in_item` 为 `true` 时刚找到的是缩进为 `limit` 的列表项，
     // 此时缩进与之相同的键也是上级（如 `list:` 下紧挨着写 `- a`，`-` 与 `list` 同列）。
-    let mut limit = current.indent;
-    let mut in_item = current.item.is_some();
+    let Some((mut limit, mut in_item)) = current else {
+        return path;
+    };
+    // 为 `true` 时 `path` 末尾是刚找到的列表项的序号，向上每遇到同一列表中的一项加一。
+    let mut counting = in_item;
     if in_item {
-        path.push(Segment::Index(yaml_index(text, line, current.indent)));
+        path.push(Segment::Index(0));
     }
 
-    while line > 0 && (limit > 0 || in_item) {
-        line -= 1;
-        let Some(parsed) = yaml_line(&line_text(line)) else {
+    while limit > 0 || in_item {
+        let Some(line) = lines.next() else {
+            break;
+        };
+        // 缩进更深的行既不是上级，也不是同一列表中的项。
+        if line.len() - line.trim_start_matches(' ').len() > limit {
+            continue;
+        }
+        let Some(parsed) = yaml_line(&line) else {
             continue;
         };
+        if counting {
+            counting = parsed.item.is_some() && parsed.indent == limit;
+            if counting && let Some(Segment::Index(index)) = path.last_mut() {
+                *index += 1;
+            }
+        }
         match parsed.item {
             Some(content) if parsed.indent < limit => {
                 // 例如 `- name: x` 下方的 `run: y`：与 `name` 同列的键属于同一个列表项，是同级而非
@@ -410,17 +456,17 @@ fn yaml(text: &impl Lines, pos: usize) -> Vec<Segment> {
                 if let Some((key, _)) = parsed.key
                     && content < limit
                 {
-                    path.push(Segment::Key(key));
+                    path.push(Segment::Key(key.to_owned()));
                 }
-                path.push(Segment::Index(yaml_index(text, line, parsed.indent)));
+                path.push(Segment::Index(0));
                 limit = parsed.indent;
-                in_item = true;
+                (in_item, counting) = (true, true);
             }
             None => {
                 if let Some((key, at)) = parsed.key
                     && (at < limit || (in_item && at == limit))
                 {
-                    path.push(Segment::Key(key));
+                    path.push(Segment::Key(key.to_owned()));
                     limit = at;
                     in_item = false;
                 }
@@ -432,53 +478,24 @@ fn yaml(text: &impl Lines, pos: usize) -> Vec<Segment> {
     path
 }
 
-/// 返回第 `line` 行的列表项（`-` 位于第 `indent` 列）在同一列表中的序号（从 0 起）。
-fn yaml_index(text: &impl Lines, line: usize, indent: usize) -> usize {
-    let mut index = 0;
-    for above in (0..line).rev() {
-        let Some(parsed) = yaml_line(&text.line_content(above).slice().to_string()) else {
-            continue;
-        };
-        if parsed.indent < indent || (parsed.indent == indent && parsed.item.is_none()) {
-            break;
-        }
-        if parsed.indent == indent && parsed.item.is_some() {
-            index += 1;
-        }
-    }
-    index
-}
-
 /// 返回字符位置 `pos` 处的 TOML 键路径：光标之前最近的 `[表]` 或 `[[表数组]]`（后者附带
 /// 序号），加上光标所在行的键（键可以带点）。
-fn toml(text: &impl Lines, pos: usize) -> Vec<Segment> {
+fn toml(text: &Rope, pos: usize) -> Vec<Segment> {
     let caret_line = text.line_of(pos);
-    let line_text = |line: usize| text.line_content(line).slice().to_string();
     let mut path = Vec::new();
 
-    let mut header = None;
-    for line in (0..=caret_line).rev() {
-        let content = line_text(line);
-        let trimmed = content.trim();
-        if let Some(name) = trimmed
-            .strip_prefix("[[")
+    let mut header: Option<(String, Option<usize>)> = None;
+    for line in lines_up(text, caret_line) {
+        let line = line.trim();
+        let array = (line.strip_prefix("[["))
             .and_then(|r| r.split("]]").next())
-        {
+            .map(str::trim);
+        if let Some((name, Some(count))) = &mut header {
             // 序号等于它之前同名表数组的个数（从 0 起）。
-            let name = name.trim().to_owned();
-            let count = (0..line)
-                .filter(|&l| {
-                    let t = line_text(l);
-                    t.trim()
-                        .strip_prefix("[[")
-                        .and_then(|r| r.split("]]").next())
-                        .is_some_and(|n| n.trim() == name)
-                })
-                .count();
-            header = Some((name, Some(count)));
-            break;
-        }
-        if let Some(name) = trimmed.strip_prefix('[').and_then(|r| r.split(']').next()) {
+            *count += usize::from(array == Some(name));
+        } else if let Some(name) = array {
+            header = Some((name.to_owned(), Some(0)));
+        } else if let Some(name) = line.strip_prefix('[').and_then(|r| r.split(']').next()) {
             header = Some((name.trim().to_owned(), None));
             break;
         }
@@ -490,7 +507,7 @@ fn toml(text: &impl Lines, pos: usize) -> Vec<Segment> {
         }
     }
 
-    let content = line_text(caret_line);
+    let content = text.line_content(caret_line).slice().to_string();
     let trimmed = content.trim_start();
     if !trimmed.starts_with(['[', '#'])
         && let Some((key, _)) = trimmed.split_once('=')

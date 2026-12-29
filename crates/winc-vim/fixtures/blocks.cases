@@ -1096,3 +1096,38 @@ case b0214
 use b3
 cursor 2 7
 keys <C-v>jlyp
+
+case b0215
+use b1
+cursor 1 1
+keys yl<C-v>jj2lp
+
+case b0216
+use b1
+cursor 0 2
+keys yj<C-v>jlp
+
+case b0217
+use b1
+cursor 4 3
+keys yj<C-v>jlp
+
+case b0218
+use b1
+cursor 1 1
+keys vjy<C-v>jlp
+
+case b0219
+use b1
+cursor 0 2
+keys <C-v>jly<C-v>jj2lp
+
+case b0220
+use b1
+cursor 4 3
+keys <C-v>jly<C-v>jj2lp
+
+case b0221
+use b1
+cursor 1 1
+keys yl<C-v>jlP

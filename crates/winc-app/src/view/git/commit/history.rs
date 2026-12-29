@@ -44,10 +44,20 @@ pub(super) fn draw_history(
     };
     let p = &*app.palette;
     let clip = app.layout.sidebar.intersect(area);
+    let active_divider = app.commit_drawer_divider_active(crate::app::CommitDrawer::History);
     frame.rect_clipped(
-        Rect::new(area.x, area.y, area.w, 1.0),
+        Rect::new(
+            area.x,
+            area.y,
+            area.w,
+            if active_divider { 2.0 } else { 1.0 },
+        ),
         0.0,
-        p.separator,
+        if active_divider {
+            p.accent
+        } else {
+            p.separator
+        },
         clip,
     );
     let band = |y: f32| Rect::new(area.x + 8.0, y, area.w - 16.0, COMMIT_ROW);
@@ -113,7 +123,7 @@ pub(super) fn draw_history(
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| d.as_secs() as i64);
     for (n, line) in app.history_lines().into_iter().enumerate() {
-        let row = band(rows.y + n as f32 * COMMIT_ROW - app.git.commit.history.scroll);
+        let row = band(rows.y + n as f32 * COMMIT_ROW - app.git.commit.history.drawer.scroll);
         if row.bottom() <= rows_clip.y || row.y >= rows_clip.bottom() {
             continue;
         }
@@ -160,7 +170,7 @@ fn draw_history_fades(app: &App, frame: &mut Frame<'_>, rows: Rect) {
     if height <= 0.0 {
         return;
     }
-    let scroll = app.git.commit.history.scroll;
+    let scroll = app.git.commit.history.drawer.scroll;
     let below = app.history_max_scroll() - scroll;
     let color = app.palette.sidebar_bg;
     frame.within(rows, |frame| {
@@ -283,7 +293,7 @@ pub(in crate::view) fn draw_history_card(app: &App, frame: &mut Frame<'_>, i: us
     let p = &*app.palette;
     let size = app.fonts.ui_small;
     let window = app.layout.window;
-    let room = CARD_W.min(window.w - 8.0) - 2.0 * CARD_PAD;
+    let room = (CARD_W.min(window.w - 8.0) - 2.0 * CARD_PAD).max(0.0);
     let state = app.history_card(i);
     let card = match state {
         Some(crate::app::CardState::Ready(card)) => Some(card),
@@ -302,18 +312,29 @@ pub(in crate::view) fn draw_history_card(app: &App, frame: &mut Frame<'_>, i: us
             absolute = commit.local.as_str()
         ),
     };
-    let byline = t!("git-history-card-byline", time = time);
+    let byline = t!("git-history-card-byline", time = time.as_str());
     let message = card.map_or(commit.subject.as_str(), |c| c.message.trim_end());
     let lines = card_lines(frame, size, message, room);
     let stats = card_stats(app, state);
     let short = crate::app::git::log::short(&commit.oid);
     // 提交号是标识符，用等宽字体，与日志和对话框里的提交号一致。
     let short_w = frame.measure(Font::mono(size), short);
+    let header_gap = 2.0 * CARD_GAP;
     let mut measure = |text: &str| frame.measure(Font::ui(size), text);
-    let header = measure(&commit.author) + measure(&byline) + 2.0 * CARD_GAP + short_w;
+    let author_w = measure(&commit.author);
+    let single_header = author_w + measure(&byline) + header_gap + short_w;
+    let wrap_header = single_header > room;
+    let (header_w, header_h) = if wrap_header {
+        (
+            (author_w + header_gap + short_w).max(measure(&time)),
+            2.0 * CARD_LINE,
+        )
+    } else {
+        (single_header, CARD_LINE)
+    };
     let stats_w = stats.iter().map(|(text, _)| measure(text)).sum::<f32>()
         + STATS_GAP * stats.len().saturating_sub(1) as f32;
-    let mut content = header.max(stats_w);
+    let mut content = header_w.max(stats_w);
     for line in &lines {
         content = content.max(measure(line));
     }
@@ -327,7 +348,7 @@ pub(in crate::view) fn draw_history_card(app: &App, frame: &mut Frame<'_>, i: us
         }
     };
     let message_h: f32 = lines.iter().map(|line| line_h(line)).sum();
-    let height = 2.0 * CARD_PAD + 2.0 * CARD_LINE + message_h + 3.0 * CARD_GAP + 1.0;
+    let height = 2.0 * CARD_PAD + header_h + CARD_LINE + message_h + 3.0 * CARD_GAP + 1.0;
     let sidebar = app.layout.sidebar;
     let x = match sidebar.right() + CARD_OFFSET + width <= window.right() - 4.0 {
         true => sidebar.right() + CARD_OFFSET,
@@ -345,24 +366,6 @@ pub(in crate::view) fn draw_history_card(app: &App, frame: &mut Frame<'_>, i: us
         let inner = width - 2.0 * CARD_PAD;
         let mut y = rect.y + CARD_PAD;
         let line = |y: f32, h: f32| Rect::new(rect.x, y, rect.w, h);
-        let x = ui_text_small(
-            frame,
-            app,
-            left,
-            line(y, CARD_LINE),
-            &commit.author,
-            p.text,
-            rect,
-        );
-        ui_text_small(
-            frame,
-            app,
-            x,
-            line(y, CARD_LINE),
-            &byline,
-            p.text_muted,
-            rect,
-        );
         let at = rect.right() - CARD_PAD - short_w;
         mono_label(
             frame,
@@ -373,6 +376,41 @@ pub(in crate::view) fn draw_history_card(app: &App, frame: &mut Frame<'_>, i: us
             p.text_muted,
             rect,
         );
+        if wrap_header {
+            let author_room = (inner - header_gap - short_w).max(0.0);
+            let author = crate::view::ellipsize(frame, &commit.author, size, author_room);
+            ui_text_small(frame, app, left, line(y, CARD_LINE), &author, p.text, rect);
+            y += CARD_LINE;
+            let time = crate::view::ellipsize(frame, &time, size, inner);
+            ui_text_small(
+                frame,
+                app,
+                left,
+                line(y, CARD_LINE),
+                &time,
+                p.text_muted,
+                rect,
+            );
+        } else {
+            let x = ui_text_small(
+                frame,
+                app,
+                left,
+                line(y, CARD_LINE),
+                &commit.author,
+                p.text,
+                rect,
+            );
+            ui_text_small(
+                frame,
+                app,
+                x,
+                line(y, CARD_LINE),
+                &byline,
+                p.text_muted,
+                rect,
+            );
+        }
         y += CARD_LINE + CARD_GAP;
         // 首段（说明的标题）用正文色，空行之后的段落用次要色。
         let mut color = p.text;

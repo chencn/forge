@@ -32,16 +32,7 @@ impl Snapshot {
         let text = self.rope.to_string();
         let path = self.path;
         let (user, problems) = match self.kind {
-            Kind::User => {
-                let (config, mut problems) = Config::parse_at(&path, &text, false);
-                if let Some(config) = &config
-                    && !config.shortcuts.is_empty()
-                {
-                    let (_, errors) = winc_keymap::Custom::from_config(&config.shortcuts);
-                    winc_keymap::locate_shortcuts(&path, &text, &mut problems, errors);
-                }
-                (config, problems)
-            }
+            Kind::User => parse_user(&path, &text),
             Kind::Project => (None, Config::parse_at(&path, &text, true).1),
             Kind::Run => (None, winc_config::parse_run_configs(&path, &text).2),
         };
@@ -52,6 +43,33 @@ impl Snapshot {
             problems,
         })
     }
+}
+
+/// 解析用户配置 `path` 的内容 `text`，返回配置和包括快捷键在内的问题。
+fn parse_user(path: &Path, text: &str) -> (Option<Config>, Vec<ConfigProblem>) {
+    let (config, mut problems) = Config::parse_at(path, text, false);
+    if let Some(config) = &config
+        && !config.shortcuts.is_empty()
+    {
+        let (_, errors) = winc_keymap::Custom::from_config(&config.shortcuts);
+        winc_keymap::locate_shortcuts(path, text, &mut problems, errors);
+    }
+    (config, problems)
+}
+
+/// 后台重新读取用户配置文件的结果。
+#[derive(Debug)]
+pub struct Reread {
+    /// 提交读取时配置文件的内容。
+    base: Config,
+    /// 读到的配置，无法解析时为 `None`。
+    user: Option<Config>,
+    problems: Vec<ConfigProblem>,
+}
+
+pub(in crate::app) fn user_config_encoding_error(encoding: Encoding) -> Option<&'static str> {
+    (!matches!(encoding, Encoding::Utf8 | Encoding::Utf8Bom))
+        .then(|| t!("workspace-save-config-utf8"))
 }
 
 impl App {
@@ -65,12 +83,11 @@ impl App {
 
     /// 用户配置的编码必须和启动时的读取方式一致。
     pub(in crate::app) fn check_user_config_encoding(&mut self, encoding: Encoding) -> bool {
-        if matches!(encoding, Encoding::Utf8 | Encoding::Utf8Bom) {
-            true
-        } else {
-            self.notify(NoticeKind::Error, t!("workspace-save-config-utf8"));
-            false
-        }
+        let Some(message) = user_config_encoding_error(encoding) else {
+            return true;
+        };
+        self.notify(NoticeKind::Error, message);
+        false
     }
 
     /// 仅为支持检查的配置文件保留快照。
@@ -144,7 +161,10 @@ impl App {
         let current = doc.revision == revision;
         let loaded = current && !doc.is_dirty();
         if current {
-            let items: Vec<_> = problems.iter().map(diagnostic).collect();
+            let languages = self.store.languages.as_deref();
+            let items: Vec<_> = (problems.iter().filter(|p| stands(p, languages)))
+                .map(diagnostic)
+                .collect();
             doc.set_plugin_diagnostics(SOURCE, &items);
             self.set_config_fixes(id, revision, &problems);
             self.plugin_diagnostics_changed();
@@ -155,6 +175,45 @@ impl App {
         }
         if saved_user && let Some(config) = user {
             self.apply_saved_config(config)
+        }
+    }
+
+    /// 在后台重新读取用户配置文件，采用其他程序所作的修改。文件不存在或无法读取时保留当前设置。
+    pub(in crate::app) fn check_user_config(&mut self) {
+        let Some(path) = self.store.config_path.clone() else {
+            return;
+        };
+        let base = self.store.saved_config.clone();
+        let read = move || {
+            let text = winc_backend::fs::read_to_string(&path).ok()?;
+            let (user, problems) = parse_user(&path, &text);
+            Some(Box::new(Reread {
+                base,
+                user,
+                problems,
+            }))
+        };
+        if let Some(proxy) = self.link.proxy.clone() {
+            winc_editor::background::spawn(move || {
+                if let Some(reread) = read() {
+                    let _ = proxy.send_event(UserEvent::ConfigReread(reread));
+                }
+            });
+        } else if let Some(reread) = read() {
+            self.config_reread(*reread);
+        }
+    }
+
+    /// 应用重新读取的用户配置。读取期间写入过配置文件时忽略结果。
+    pub(in crate::app) fn config_reread(&mut self, reread: Reread) {
+        if reread.base != self.store.saved_config {
+            return;
+        }
+        let path = self.store.config_path.clone();
+        self.update_config_notice(&reread.problems, |p| Some(&p.path) == path.as_ref());
+        // 与上次读入或写出的内容相同时不应用，以免丢弃尚未写入文件的修改。
+        if let Some(config) = reread.user.filter(|config| *config != reread.base) {
+            self.apply_saved_config(config);
         }
     }
 
@@ -214,9 +273,42 @@ impl App {
             return;
         }
         current.retain(|p| !replaced(p));
+        self.add_config_problems(problems);
+    }
+
+    fn add_config_problems(&mut self, problems: &[ConfigProblem]) {
+        let current = &mut self.store.problems;
         current.extend_from_slice(problems);
         current.sort_by(|a, b| (&a.path, a.line, a.column).cmp(&(&b.path, b.line, b.column)));
-        self.refresh_config_notice(!problems.is_empty());
+        let languages = self.store.languages.as_deref();
+        let announce = problems.iter().any(|p| stands(p, languages));
+        self.refresh_config_notice(announce);
+    }
+
+    /// 当前成立的配置问题。
+    fn standing_problems(&self) -> impl Iterator<Item = &ConfigProblem> {
+        let languages = self.store.languages.as_deref();
+        (self.store.problems.iter()).filter(move |p| stands(p, languages))
+    }
+
+    /// 可用的语言变为 `languages` 后，重新判断配置中的语言能否识别。
+    pub(in crate::app) fn config_languages_changed(&mut self, languages: Vec<&'static str>) {
+        if self.store.languages.as_ref() == Some(&languages) {
+            return;
+        }
+        let before = self.standing_problems().count();
+        self.store.languages = Some(languages);
+        let after = self.standing_problems().count();
+        if before != after {
+            self.refresh_config_notice(after > before);
+        }
+        let ids: Vec<_> = (self.editor.documents.iter())
+            .filter(|doc| !doc.is_pending())
+            .map(|doc| doc.id)
+            .collect();
+        for id in ids {
+            self.config_opened(id);
+        }
     }
 
     pub(in crate::app) fn refresh_config_notice(&mut self, announce: bool) {
@@ -226,7 +318,8 @@ impl App {
             .iter()
             .find(|card| card.live() && matches!(card.action, Some(NoticeAction::OpenConfig(..))))
             .map(|card| card.id);
-        let Some(first) = self.store.problems.first() else {
+        let count = self.standing_problems().count();
+        let Some(first) = self.standing_problems().next().cloned() else {
             if let Some(id) = live {
                 self.close_notice(id);
             }
@@ -236,7 +329,7 @@ impl App {
             let path = winc_editor::display_path(&first.path, None);
             self.notify_detailed(
                 NoticeKind::Warning,
-                t!("config-problems", count = self.store.problems.len()),
+                t!("config-problems", count = count),
                 format!(
                     "{path}:{}:{}  {}  {}",
                     first.line, first.column, first.field, first.message
@@ -254,9 +347,7 @@ impl App {
     /// 从当前问题列表生成只读标签的内容。
     pub(in crate::app) fn show_config_problems(&mut self) {
         let text = self
-            .store
-            .problems
-            .iter()
+            .standing_problems()
             .map(|p| {
                 let path = winc_editor::display_path(&p.path, None);
                 format!("{path}:{}:{}  {}  {}", p.line, p.column, p.field, p.message)
@@ -268,6 +359,13 @@ impl App {
         self.relayout();
         self.ensure_caret_visible();
     }
+}
+
+/// 问题 `problem` 在可用的语言为 `languages` 时是否成立。插件加载之前，可能由插件提供的语言不算
+/// 问题。
+fn stands(problem: &ConfigProblem, languages: Option<&[&str]>) -> bool {
+    (problem.language.as_deref())
+        .is_none_or(|id| languages.is_some_and(|known| !known.contains(&id)))
 }
 
 fn diagnostic(problem: &ConfigProblem) -> Diagnostic {
@@ -285,5 +383,6 @@ fn diagnostic(problem: &ConfigProblem) -> Diagnostic {
         source: Some("Winc".into()),
         code: None,
         tags: Default::default(),
+        data: None,
     }
 }

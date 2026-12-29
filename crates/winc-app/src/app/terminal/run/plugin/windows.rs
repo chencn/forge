@@ -62,7 +62,8 @@ fn invoke(program: &str, tail: &str, kind: ShellKind) -> String {
     }
 }
 
-// 使用完整路径调用程序，以免同名的函数、别名或脚本改变实际运行的文件。
+// 使用完整路径调用程序，以免同名的函数、别名或脚本改变实际运行的文件。找不到时直接写标准错误：
+// 标准错误被接走时 PowerShell 自己的错误会写成 CLIXML。
 const LOOKUP: &str = concat!(
     "& { param($n, $missing) ",
     "if ($n -match '[/\\\\:]') { ",
@@ -73,7 +74,7 @@ const LOOKUP: &str = concat!(
     "if ($d -notmatch '^(?:[A-Za-z]:[/\\\\]|[/\\\\]{2})') { continue } ",
     "$p = [IO.Path]::Combine($d, $n); ",
     "if ([IO.File]::Exists($p)) { return $p } ",
-    "} }; throw $missing }"
+    "} }; [Console]::Error.WriteLine($missing); exit 1 }"
 );
 
 #[cfg(test)]

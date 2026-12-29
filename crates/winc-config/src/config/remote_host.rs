@@ -23,6 +23,8 @@ pub struct RemoteHost {
     /// 服务程序和 shell 集成脚本（其下的 `shell`）的安装目录，开头的 `~/` 指那台主机上用户的
     /// 主目录，没写时为 `~/.forge-server`。
     pub server_dir: Option<String>,
+    /// 是否递归监视工作区目录并为快速打开建立文件索引，未设置时启用。
+    pub watch: Option<bool>,
     /// 连上这台主机后转发到本机的端口，按写的先后排列。
     pub forward_ports: Vec<ForwardPort>,
 }

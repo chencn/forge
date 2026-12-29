@@ -14,6 +14,7 @@ winc-core.workspace = true
 winc-lsp.workspace = true
 winc-search.workspace = true
 winc-syntax.workspace = true
+winc-watch.workspace = true
 winc-config.workspace = true
 winc-preview.workspace = true
 winc-i18n.workspace = true
@@ -22,13 +23,18 @@ memchr.workspace = true
 regex.workspace = true
 fancy-regex.workspace = true
 ignore.workspace = true
-notify.workspace = true
 encoding_rs.workspace = true
-chardetng.workspace = true
 png.workspace = true
 
 [target.'cfg(unix)'.dependencies]
 libc.workspace = true
+
+[target.'cfg(not(windows))'.dependencies]
+notify.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+# 目录监视，版本与其他系统不同，原因见根目录的 `Cargo.toml`。
+notify = { version = "9.0.1", default-features = false }
 
 [dev-dependencies]
 winc-backend = { workspace = true, features = ["test-support"] }

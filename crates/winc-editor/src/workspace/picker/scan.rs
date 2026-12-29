@@ -30,10 +30,11 @@ fn with_parts(
     let mut paths: Packed = main.paths.iter().collect();
     let mut dirs: Vec<String> = main.dirs.iter().map(str::to_owned).collect();
     let mut scratch = String::new();
-    let mut failed = main.failed;
+    let (mut failed, mut truncated) = (main.failed, main.truncated);
     for (label, folder) in parts {
         let part = collect(folder, limit.saturating_sub(paths.len()), cancel);
         failed |= part.failed;
+        truncated |= part.truncated;
         dirs.push(label.clone());
         dirs.extend(part.dirs.iter().map(|dir| format!("{label}/{dir}")));
         for path in part.paths.iter() {
@@ -46,6 +47,7 @@ fn with_parts(
     }
     let mut table = Files::sorted(&paths, limit);
     table.layers = main.layers;
+    table.truncated |= truncated;
     table.failed = failed;
     table.dirs = DirSet::new(dirs.iter().map(String::as_str));
     table
@@ -116,6 +118,7 @@ pub(super) fn collect(root: &Path, limit: usize, cancel: &AtomicBool) -> Files {
 
     let mut table = Files::sorted(&files, limit);
     table.layers = layers;
+    table.truncated |= layers.is_some();
     table.dirs = DirSet::new(dirs.iter());
     let parts: Vec<(String, PathBuf)> = (nested.into_iter())
         .map(|rel| {
@@ -129,7 +132,7 @@ pub(super) fn collect(root: &Path, limit: usize, cancel: &AtomicBool) -> Files {
 /// 列出 `dir`（相对路径）中不被忽略的文件和目录，相对路径分别放进 `files`、`dirs`；
 /// 被忽略的嵌套版本库放进 `nested`。
 ///
-/// 不跟随符号链接，与 `ignore` 的遍历相同。`scratch` 是拼路径用的缓冲，内容不保留。
+/// 跟随不成环的符号链接，与 `ignore` 的遍历相同。`scratch` 是拼路径用的缓冲，内容不保留。
 fn list(
     root: &Path,
     dir: &str,
@@ -148,12 +151,21 @@ fn list(
             continue;
         };
         let kind = entry.kind;
-        if rules.excludes_child(&parent, name, kind.is_dir()) {
-            continue;
-        }
         // `entry.path()` 需要分配，只为符号链接计算。
-        let file = kind.is_file() || kind.is_symlink() && is_listed_file(kind, &entry.path());
-        if !file && !kind.is_dir() {
+        let (file, dir_entry) = if kind.is_file() {
+            (true, false)
+        } else if kind.is_dir() {
+            (false, true)
+        } else if kind.is_symlink() {
+            let path = entry.path();
+            match is_listed_file(kind, &path) {
+                true => (true, false),
+                false => (false, winc_search::is_listed_dir(kind, root, &path)),
+            }
+        } else {
+            (false, false)
+        };
+        if (!file && !dir_entry) || rules.excludes_child(&parent, name, dir_entry) {
             continue;
         }
         scratch.clear();
@@ -163,9 +175,9 @@ fn list(
         }
         scratch.push_str(name);
         if let Some(matcher) = matcher.as_deref_mut()
-            && matcher.matched(scratch.as_str(), kind.is_dir()).is_ignore()
+            && matcher.matched(scratch.as_str(), dir_entry).is_ignore()
         {
-            if kind.is_dir() && winc_search::is_repository(&root.join(scratch.as_str())) {
+            if dir_entry && winc_search::is_repository(&root.join(scratch.as_str())) {
                 nested.push(scratch.clone());
             }
             continue;
@@ -195,23 +207,33 @@ pub(super) struct Patched {
 /// 数超过 [`MAX_FILES`] 时也整个重新遍历。
 pub(super) fn patch(
     root: &Path,
+    extra: &[(String, PathBuf)],
     base: &Files,
     paths: &[PathBuf],
     cancel: &AtomicBool,
 ) -> Option<Patched> {
     let whole = |cancel| {
         Some(Patched {
-            files: Some(collect(root, MAX_FILES, cancel)),
+            files: Some(collect_all(root, extra, MAX_FILES, cancel)),
             missing: Vec::new(),
         })
     };
-    let mut wanted: Vec<String> = Vec::new();
+    let mut batches: Vec<(&str, &Path, Vec<String>)> = extra
+        .iter()
+        .map(|(label, folder)| (label.as_str(), folder.as_path(), Vec::new()))
+        .collect();
+    batches.push(("", root, Vec::new()));
+
     for path in paths {
-        let Some(rel) = relative_in(root, path) else {
+        let Some((prefix, rel, wanted)) = batches
+            .iter_mut()
+            .find_map(|entry| relative_in(entry.1, path).map(|rel| (entry.0, rel, &mut entry.2)))
+        else {
             continue;
         };
         let (parent, name) = rel.rsplit_once('/').unwrap_or(("", rel.as_str()));
-        if !base.walked(parent) {
+        let walked_parent = prefix_path(prefix, parent);
+        if !base.walked(&walked_parent) {
             continue;
         }
         if name == ".gitignore" || name == ".ignore" {
@@ -223,64 +245,66 @@ pub(super) fn patch(
             wanted.push(rel);
         }
     }
-    // 按路径的层级排序：目录之下的路径紧随其后，重新收录过的目录下的变化不必再看。
-    wanted.sort_by(|a, b| Path::new(a).cmp(Path::new(b)));
-    wanted.dedup();
-    if wanted.is_empty() {
-        return Some(Patched {
-            files: None,
-            missing: Vec::new(),
-        });
-    }
-    let probes = match winc_backend::is_remote(root) {
-        true => probe_remote(root, &wanted, base.layers, cancel)?,
-        false => winc_search::probe(root, &wanted, base.layers, cancel),
-    };
-    if cancel.load(Ordering::Relaxed) || probes.len() != wanted.len() {
-        return None;
-    }
 
     let mut removed: HashSet<String> = HashSet::new();
     let (mut added, mut dirs, mut missing) = (Vec::new(), Vec::new(), Vec::new());
-    for (rel, probe) in wanted.into_iter().zip(probes) {
-        let was_file = base.position(&rel).is_some();
-        let was_dir = base.dirs.contains(rel.as_str());
-        match probe {
-            Probe::File if was_file && !was_dir => {}
-            Probe::File => {
-                if was_dir {
-                    removed.insert(rel.clone());
+    for (prefix, folder, mut wanted) in batches {
+        if wanted.is_empty() {
+            continue;
+        }
+        // 按路径的层级排序：目录之下的路径紧随其后，重新收录过的目录下的变化不必再看。
+        wanted.sort_by(|a, b| Path::new(a).cmp(Path::new(b)));
+        wanted.dedup();
+        let probes = match winc_backend::is_remote(folder) {
+            true => probe_remote(folder, &wanted, base.layers, None, cancel)?.0,
+            false => winc_search::probe(folder, &wanted, base.layers, cancel),
+        };
+        if cancel.load(Ordering::Relaxed) || probes.len() != wanted.len() {
+            return None;
+        }
+
+        for (rel, probe) in wanted.into_iter().zip(probes) {
+            let key = prefix_path(prefix, &rel);
+            let was_file = base.position(&key).is_some();
+            let was_dir = base.dirs.contains(key.as_str());
+            match probe {
+                Probe::File if was_file && !was_dir => {}
+                Probe::File => {
+                    if was_dir {
+                        removed.insert(key.clone());
+                    }
+                    added.push(key);
                 }
-                added.push(rel);
-            }
-            // 目录可能被整个换掉（删除后把另一个目录改名移入），此时只有这一条通知，里面的
-            // 文件没有各自的通知，因此与磁盘对照；没有变化时不更新文件表。
-            Probe::Dir {
-                mut files,
-                dirs: mut found,
-            } => {
-                // 文件没变、也没有新的目录时不更新：其下的变化已在这次查看之内（见
-                // `Probe::Covered`），新建的空目录也要记为遍历过。
-                let known = found.iter().all(|dir| base.dirs.contains(dir.as_str()));
-                if was_dir && !was_file && known && same_files(base, &rel, &mut files) {
-                    continue;
+                // 目录可能被整个换掉（删除后把另一个目录改名移入），此时只有这一条通知，里面的
+                // 文件没有各自的通知，因此与磁盘对照；没有变化时不更新文件表。
+                Probe::Dir { files, dirs: found } => {
+                    let mut files: Vec<String> =
+                        files.into_iter().map(|f| prefix_path(prefix, &f)).collect();
+                    let mut found: Vec<String> =
+                        found.into_iter().map(|d| prefix_path(prefix, &d)).collect();
+                    // 文件没变、也没有新的目录时不更新：其下的变化已在这次查看之内（见
+                    // `Probe::Covered`），新建的空目录也要记为遍历过。
+                    let known = found.iter().all(|dir| base.dirs.contains(dir.as_str()));
+                    if was_dir && !was_file && known && same_files(base, &key, &mut files) {
+                        continue;
+                    }
+                    if was_file || was_dir {
+                        removed.insert(key);
+                    }
+                    added.append(&mut files);
+                    dirs.append(&mut found);
                 }
-                if was_file || was_dir {
-                    removed.insert(rel);
+                Probe::Missing => {
+                    if was_file || was_dir {
+                        removed.insert(key.clone());
+                    }
+                    missing.push(key);
                 }
-                added.append(&mut files);
-                dirs.append(&mut found);
-            }
-            Probe::Missing => {
-                if was_file || was_dir {
-                    removed.insert(rel.clone());
+                Probe::Unlisted if was_file || was_dir => {
+                    removed.insert(key);
                 }
-                missing.push(rel);
+                Probe::Unlisted | Probe::Covered => {}
             }
-            Probe::Unlisted if was_file || was_dir => {
-                removed.insert(rel);
-            }
-            Probe::Unlisted | Probe::Covered => {}
         }
     }
 
@@ -298,6 +322,17 @@ pub(super) fn patch(
         files: Some(files),
         missing,
     })
+}
+
+/// 加上附加目录的前缀；`prefix` 为空时直接返回 `rel`，`rel` 为空时返回 `prefix`。
+fn prefix_path(prefix: &str, rel: &str) -> String {
+    if prefix.is_empty() {
+        rel.to_owned()
+    } else if rel.is_empty() {
+        prefix.to_owned()
+    } else {
+        format!("{prefix}/{rel}")
+    }
 }
 
 /// `base` 中目录 `dir` 下的文件是否正好是 `files`；`files` 会被排序。
@@ -335,6 +370,7 @@ fn merge(
     // 按上限预留，建好后去掉多余的容量：新表会一直留着，不能带着去掉的路径和扩容的余量。
     let mut files = Files {
         layers: base.layers,
+        truncated: base.truncated,
         failed: base.failed,
         dirs: DirSet::new(
             base.dirs
@@ -393,10 +429,12 @@ pub(super) fn path_order(a: &str, b: &str) -> std::cmp::Ordering {
 }
 
 /// 收录远端主机上目录 `root` 中的文件：由远端的服务进程遍历（规则与本机的遍历相同），一次
-/// 往返。超过 `limit` 个时按路径的顺序收录前 `limit` 个。没能列出时文件表为空，并记下失败。
+/// 往返。超过 `limit` 个时与本机的遍历一样只收录浅层，由远端截断。没能列出时文件表为空，并
+/// 记下失败。
 fn collect_remote(root: &Path, limit: usize, cancel: &AtomicBool) -> Files {
-    let listed = probe_remote(root, &[String::new()], None, cancel);
-    let Some(Probe::Dir { files, dirs }) = listed.and_then(|mut found| found.pop()) else {
+    let listed = probe_remote(root, &[String::new()], None, Some(limit), cancel);
+    let listed = listed.and_then(|(mut found, layers)| Some((found.pop()?, layers)));
+    let Some((Probe::Dir { files, dirs }, layers)) = listed else {
         return Files {
             failed: !cancel.load(Ordering::Relaxed),
             ..Files::default()
@@ -404,6 +442,8 @@ fn collect_remote(root: &Path, limit: usize, cancel: &AtomicBool) -> Files {
     };
     let files: Packed = files.iter().map(String::as_str).collect();
     let mut table = Files::sorted(&files, limit);
+    table.layers = layers;
+    table.truncated |= layers.is_some();
     table.dirs = DirSet::new(dirs.iter().map(String::as_str));
     table
 }

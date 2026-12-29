@@ -119,8 +119,8 @@ impl App {
 
     /// 返回面板结果列表中的元素 `hit`（合并列表的序号）对应的行。
     pub(crate) fn workspace_symbol_row(&self, hit: usize) -> Option<Row<'_>> {
-        let (_, symbol) = self.lsp.workspace_symbols.item(hit)?;
-        let path = match self.lsp_uri_path(&symbol.uri) {
+        let (source, symbol) = self.lsp.workspace_symbols.item(hit)?;
+        let path = match winc_editor::shell::lsp_path(&source.key.root, &symbol.uri) {
             Some(path) => winc_editor::display_path(&path, self.editor.root()),
             None => symbol.uri.clone(),
         };
@@ -146,8 +146,14 @@ impl App {
     }
 
     /// 按输入筛选各服务器已给出的符号，保持服务器的排序，并限制列出的行数。
+    ///
+    /// 服务器给出的名称不含限定部分（`ns::name` 的 `ns`）和查询标记（`#`、`*` 等），只按最后一段
+    /// 名称筛选。
     fn workspace_symbols_filter(&mut self) {
-        let needle = crate::app::input::palette::needle(self.workspace_symbol_query());
+        let query = self.workspace_symbol_query();
+        let name = (query.rsplit(['.', ':']).next().unwrap_or(query))
+            .trim_matches(|c: char| !c.is_alphanumeric() && c != '_');
+        let needle = crate::app::input::palette::needle(name);
         let hits: Vec<usize> = (self.lsp.workspace_symbols.sources.iter())
             .flat_map(|source| source.symbols.iter())
             .enumerate()
@@ -350,7 +356,7 @@ impl App {
         self.close_picker();
         let source = self.lsp_source(wake);
         let Some(range) = symbol.range else {
-            if let Some(path) = self.lsp_uri_path(&symbol.uri) {
+            if let Some(path) = self.lsp_source_path(source.as_ref(), &symbol.uri) {
                 self.open_lsp_path_then(&path, source, |app| app.jump_to(0, 0, 0));
             }
             return;

@@ -14,7 +14,7 @@ use super::{Resume, Search};
 
 /// 尚未比较完的候选匹配。
 #[derive(Debug, Clone, Copy)]
-struct Candidate {
+pub(super) struct Candidate {
     /// 起点所在的行号（从 0 起）。
     line: usize,
     /// 起点在该行内的字节偏移。
@@ -28,7 +28,8 @@ struct Candidate {
 impl Search {
     /// 从断点 `from` 起逐行查找含换行符的纯文本查询，最多耗时 `slice`。
     ///
-    /// 暂停时断点退回最早的未完成候选的起点，下次从那里重新比较，候选因此不必保存。
+    /// 暂停时断点是最早的未完成候选的起点，各候选留在 `candidates` 中，下次从还没有比较的一行
+    /// 继续，不重新比较。
     pub(super) fn scan_pieces(&mut self, text: &impl Lines, from: Resume, slice: Duration) {
         // 记录匹配需要可变地借用 `self`，查找期间先取出匹配器。
         let Some(matcher) = self.matcher.take() else {
@@ -49,14 +50,15 @@ impl Search {
     ) {
         let span = pieces.span();
         let started = Instant::now();
+        // 上次检查时钟以来比较的行数（每个候选各计一次）和字节数。
         let (mut count, mut bytes) = (0, 0);
         let mut paused = None;
         let refilling = self.refilling;
-        let mut pending: Vec<Candidate> = Vec::with_capacity(span);
-        text.visit_lines(from.line, usize::MAX, |index, start, line| {
-            count += 1;
-            if count % CLOCK_INTERVAL == 0 || bytes >= CLOCK_BYTES {
-                bytes = 0;
+        let mut pending = std::mem::take(&mut self.candidates);
+        let first = pending.first().map_or(from.line, |c| c.line + c.next);
+        text.visit_lines(first, usize::MAX, |index, start, line| {
+            if count >= CLOCK_INTERVAL || bytes >= CLOCK_BYTES {
+                (count, bytes) = (0, 0);
                 if started.elapsed() >= slice {
                     paused = Some(match pending.first() {
                         Some(c) => Resume {
@@ -74,6 +76,7 @@ impl Search {
                     return ControlFlow::Break(());
                 }
             }
+            count += 1 + pending.len();
             bytes += line.len();
             // 本行之内新的匹配不能早于的位置（字节偏移）：断点所在的行从断点起，上一处匹配在
             // 本行结束时从它的终点起。
@@ -116,6 +119,9 @@ impl Search {
             }
             ControlFlow::Continue(())
         });
+        if paused.is_some() {
+            self.candidates = pending;
+        }
         self.resume = paused;
     }
 

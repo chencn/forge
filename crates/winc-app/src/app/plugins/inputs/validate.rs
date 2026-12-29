@@ -287,7 +287,7 @@ pub(in crate::app::plugins) fn flags_json(spec: &Input, picked: &[String]) -> Js
 }
 
 /// 校验路径输入。`exists` 为假时不访问文件系统，只检查形式与扩展名。
-fn path_value(
+pub(super) fn path_value(
     spec: &Input,
     text: &str,
     base_dir: Option<&Path>,

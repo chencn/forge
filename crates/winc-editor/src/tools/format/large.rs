@@ -19,7 +19,7 @@ impl Formatter {
         job: LargeJob,
         cancel: &Cancel,
     ) -> Result<Option<LargeFormatted>, FormatError> {
-        use std::io::{Read, Write};
+        use std::io::Write;
 
         let plan = &self.resolve(&job.plan)?;
         let tool = plan.tool().into_owned();
@@ -37,33 +37,26 @@ impl Formatter {
 
         let program = self.locate_program(plan, &tool)?;
 
-        let place = crate::wsl::locate_here(&plan.file);
-        let file = match &place {
-            Some(place) => PathBuf::from(&place.path),
-            None => plan.file.clone(),
-        };
+        let file = plan.file.clone();
         let temp = if uses_temp_file(&plan.args) {
-            if place.is_some() {
-                let message = t!("format-temp-file-local-only", tool = tool.as_str());
-                return Err(FormatError::Failed(message));
-            }
-            let created = temp::TempFile::create_with(&plan.file, |f| {
-                let mut writer = std::io::BufWriter::with_capacity(128 << 10, f);
-                job.text.write_to(&mut writer)?;
-                writer.flush()
-            });
-            Some(created.map_err(|e| temp_file_failed(&e))?)
+            Some(copy_of(plan, &job.text)?)
         } else {
             None
         };
 
+        // 读磁盘文件的命令处理副本，见 `passed.rs`。
+        let snapshot = if temp.is_none() && passes_file(&plan.args) {
+            Some(copy_of(plan, &job.text)?)
+        } else {
+            None
+        };
         let (mut command, args) = self.build_command(
             plan,
             &program,
             &file,
             temp.as_ref().map(temp::TempFile::path),
+            snapshot.as_ref().map(temp::TempFile::path),
             &[],
-            place.as_ref(),
         );
 
         let stdin_writer: Option<process::StdinWriter> = if temp.is_some() {
@@ -113,11 +106,7 @@ impl Formatter {
                     other => map_run_error(other, &tool, job.timeout),
                 })?;
 
-        let stderr = if place.is_none() {
-            winc_backend::local::decode_console_output(&stderr_bytes)
-        } else {
-            String::from_utf8_lossy(&stderr_bytes)
-        };
+        let stderr = winc_backend::local::decode_console_output(&stderr_bytes);
         let name = display_name(&plan.file);
         let transcript = || build_transcript(&tool, &args, &name, status, &stderr);
 
@@ -131,32 +120,30 @@ impl Formatter {
             .take()
             .ok_or_else(|| FormatError::Failed(t!("format-no-output", tool = tool.as_str())))?;
 
-        if let Some(temp) = &temp {
-            let mut reader = temp.open().map_err(|e| temp_file_failed(&e))?;
-            let mut buf = vec![0u8; 128 << 10];
-            loop {
-                let n = reader.read(&mut buf).map_err(|e| temp_file_failed(&e))?;
-                if n == 0 {
-                    break;
-                }
-                writer.push(&buf[..n]).map_err(|e| {
-                    if e.kind() == std::io::ErrorKind::FileTooLarge {
-                        FormatError::Failed(t!(
-                            "format-output-too-large",
-                            tool = tool.as_str(),
-                            size = max_output >> 20
-                        ))
-                    } else {
-                        FormatError::Failed(e.to_string())
-                    }
-                })?;
+        let mut rewritten = None;
+        if let Some(snapshot) = &snapshot {
+            let mut after = snapshot.open().map_err(|e| temp_file_failed(&e))?;
+            let same = job.text.equals_file(&mut after);
+            if !same.map_err(|e| temp_file_failed(&e))? {
+                rewritten = Some(snapshot);
+                // 标准输出里是处理情况，结果从副本读。
+                let scratch = LargeText::open_formatted_scratch()
+                    .map_err(|e| FormatError::Failed(e.to_string()))?;
+                writer = NormalizeWriter::new(scratch, job.line_ending, max_output);
             }
+        }
+        if let Some(result) = temp.as_ref().or(rewritten) {
+            push_file(&mut writer, result, &tool, max_output)?;
         }
 
         let (out, bytes, lines, not_utf8) = writer
             .finish()
             .map_err(|e| FormatError::Failed(e.to_string()))?;
 
+        // 副本没有被改写、输出又不到原文的一半：打印的是处理情况，内容没有变化。
+        if snapshot.is_some() && rewritten.is_none() && bytes < job.text.total_bytes() / 2 {
+            return Ok(None);
+        }
         if not_utf8 {
             return Err(FormatError::Failed(t!(
                 "format-output-not-utf8",
@@ -206,6 +193,45 @@ impl Formatter {
             lines,
             tool,
         }))
+    }
+}
+
+/// 在 `plan` 的文件旁创建内容为 `text` 的临时文件。
+fn copy_of(plan: &Plan, text: &LargeText) -> Result<temp::TempFile, FormatError> {
+    use std::io::Write;
+
+    let created = temp::TempFile::create_with(&plan.file, |f| {
+        let mut writer = std::io::BufWriter::with_capacity(128 << 10, f);
+        text.write_to(&mut writer)?;
+        writer.flush()
+    });
+    created.map_err(|e| temp_file_failed(&e))
+}
+
+/// 把工具写在 `file` 中的结果送进 `writer`。
+fn push_file<W: std::io::Write>(
+    writer: &mut NormalizeWriter<W>,
+    file: &temp::TempFile,
+    tool: &str,
+    max_output: u64,
+) -> Result<(), FormatError> {
+    use std::io::Read;
+
+    let mut reader = file.open().map_err(|e| temp_file_failed(&e))?;
+    let mut buf = vec![0u8; 128 << 10];
+    loop {
+        let n = reader.read(&mut buf).map_err(|e| temp_file_failed(&e))?;
+        if n == 0 {
+            return Ok(());
+        }
+        writer.push(&buf[..n]).map_err(|e| {
+            if e.kind() == std::io::ErrorKind::FileTooLarge {
+                let size = max_output >> 20;
+                FormatError::Failed(t!("format-output-too-large", tool = tool, size = size))
+            } else {
+                FormatError::Failed(e.to_string())
+            }
+        })?;
     }
 }
 

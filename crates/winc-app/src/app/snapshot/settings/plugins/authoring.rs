@@ -144,6 +144,100 @@ fn plugin_pack_is_reproducible_and_installs_through_the_installer() {
     delete_for_test(&dir).unwrap();
 }
 
+#[test]
+fn code_plugin_pack_requires_and_includes_its_entry_point() {
+    let dir = search_folder("plugin-cli-pack-code");
+    let folder = dir.join("sample");
+    let output = dir.join("sample.zip");
+    let new = Command::New {
+        id: "acme.sample".into(),
+        output: Some(folder.clone()),
+        code: true,
+    };
+    assert_eq!(run(&new).0, 0);
+    let manifest = folder.join("plugin.json");
+    let contents = fs::read_to_string(&manifest).unwrap();
+    let pack = Command::Pack {
+        folder: Some(folder.clone()),
+        output: Some(output.clone()),
+    };
+    // 合并选项、带值选项和目录入口。普通参数和目录内未引用的文件不能随包发布。
+    fs::write(folder.join("unused.py"), b"").unwrap();
+    fs::create_dir_all(folder.join("scripts")).unwrap();
+    fs::write(folder.join("scripts/__main__.py"), b"").unwrap();
+    fs::write(folder.join("__main__.py"), b"").unwrap();
+    fs::write(folder.join("scripts/unused.py"), b"").unwrap();
+    for (entry, expected) in [
+        ("${plugin:dir}/main.py", "main.py"),
+        ("-Bu -X utf8 main.py", "main.py"),
+        ("scripts", "scripts/__main__.py"),
+        (".", "__main__.py"),
+        ("main.py --version 1.2.3 unused.py", "main.py"),
+    ] {
+        fs::write(&manifest, contents.replace("${plugin:dir}/main.py", entry)).unwrap();
+        let (code, out, err) = run(&pack);
+        assert_eq!(code, 0, "{out}{err}");
+        let data = fs::read(&output).unwrap();
+        let archive = Archive::open(&data).unwrap();
+        assert_eq!(
+            archive
+                .names()
+                .filter(|name| name.ends_with(".py"))
+                .collect::<Vec<_>>(),
+            [expected]
+        );
+        fs::remove_file(&output).unwrap();
+    }
+    // 入口之后的普通参数不作为依赖。显式列出的文件缺失时不能生成残缺的压缩包。
+    let node = contents
+        .replace(
+            "python3 ${plugin:dir}/main.py",
+            "node --no-warnings --trace-uncaught --no-addons main.js unused.py",
+        )
+        .replace(r#""command": "python3""#, r#""command": "node""#)
+        .replace(r#""main": {"#, r#""main": {"files":["helper.js"],"#);
+    fs::write(&manifest, &node).unwrap();
+    fs::write(folder.join("main.js"), b"").unwrap();
+    let (code, out, _) = run(&pack);
+    assert_eq!(code, 1);
+    assert!(out.contains("helper.js") && !fs::exists(&output));
+    fs::write(folder.join("helper.js"), b"").unwrap();
+    assert_eq!(run(&pack).0, 0);
+    let data = fs::read(&output).unwrap();
+    let archive = Archive::open(&data).unwrap();
+    assert_eq!(
+        archive
+            .names()
+            .filter(|s| s.ends_with(".js") || s.ends_with(".py"))
+            .collect::<Vec<_>>(),
+        ["helper.js", "main.js"]
+    );
+    fs::remove_file(&output).unwrap();
+    // 未识别的解释器选项可能带值。报告未打包的候选脚本，不能据此发布它。
+    fs::write(&manifest, node.replace("--no-addons", "--unknown")).unwrap();
+    let (code, out, _) = run(&pack);
+    assert_eq!(code, 0);
+    assert!(
+        out.contains("main.files") && out.contains("main.js"),
+        "{out}"
+    );
+    let data = fs::read(&output).unwrap();
+    assert!(
+        !Archive::open(&data)
+            .unwrap()
+            .names()
+            .any(|s| s == "main.js")
+    );
+    fs::remove_file(&output).unwrap();
+    fs::write(&manifest, contents).unwrap();
+    fs::remove_file(folder.join("main.py")).unwrap();
+    let (code, out, _) = run(&pack);
+    assert_eq!(code, 1);
+    assert!(out.contains("main.py"), "{out}");
+    assert!(!fs::exists(&output));
+    delete_for_test(&dir).unwrap();
+}
+
 #[cfg(unix)]
 #[test]
 fn plugin_pack_includes_files_that_commands_refer_to() {

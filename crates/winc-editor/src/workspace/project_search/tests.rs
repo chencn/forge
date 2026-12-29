@@ -58,6 +58,14 @@ fn include_and_exclude_globs() {
         ),
         ("./src", "", vec!["src/a.rs", "src/a.ts", "src/deep/b.rs"]),
         ("src/deep, docs", "", vec!["docs/d.md", "src/deep/b.rs"]),
+        // 花括号内的逗号属于模式，不分隔两个模式。
+        (
+            "src/*.{rs,ts}, docs",
+            "",
+            vec!["docs/d.md", "src/a.rs", "src/a.ts"],
+        ),
+        // `[!!]` 中第二个 `!` 是字面量，后面的 `docs` 是独立的排除规则。
+        ("", "[!!]*.ts, docs", vec!["src/a.rs", "src/deep/b.rs"]),
         ("", "*.ts, docs", vec!["src/a.rs", "src/deep/b.rs"]),
         ("src", "deep", vec!["src/a.rs", "src/a.ts", "web/src/c.ts"]),
     ];
@@ -236,21 +244,91 @@ fn regexes_with_newlines_match_across_lines_in_every_file() {
     let _ = fs::remove_dir_all(&dir);
 }
 
+/// 文件和指向它的符号链接都在结果中时，每处匹配只替换一次，已打开的文件不写盘。写入之后，另一个
+/// 路径的旧结果不再替换。
 #[cfg(unix)]
 #[test]
-fn searches_links_to_files_but_does_not_enter_links_to_directories() {
+fn replaces_a_file_and_its_link_once() {
+    let dir = scratch("replace-link");
+    write(&dir, "a.md", b"foo and foo\n");
+    std::os::unix::fs::symlink("a.md", dir.join("b.md")).unwrap();
+    let query = query("foo");
+    let files = || {
+        let found = search(&dir, &query).results.into_iter();
+        found.map(|file| (file.path, file.matches)).collect()
+    };
+
+    let old = files();
+    let opened = replace_targets(files(), &[dir.join("a.md")], &[]);
+    assert!(opened.0.is_empty());
+    for target in replace_targets(files(), &[], &[]).0 {
+        let path = &target.paths[0];
+        assert_eq!(
+            replace_in_file(path, &query, "foobar", &target.matches),
+            Ok(2)
+        );
+    }
+    let text = fs::read_to_string(dir.join("a.md")).unwrap();
+    assert_eq!(text, "foobar and foobar\n");
+    let replaced = ReplacedFiles::new(vec![dir.join("a.md")]);
+    replaced.finish(&[&dir.join("a.md")]);
+    let (targets, stale) = replace_targets(old, &[], &[Arc::new(replaced)]);
+    assert_eq!((targets.len(), stale), (1, 2));
+    assert_eq!(targets[0].paths, [dir.join("a.md")]);
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[cfg(unix)]
+#[test]
+fn searches_symlinked_files_and_directories_and_skips_cycles() {
     use std::os::unix::fs::symlink;
 
     let dir = scratch("links");
+    let ext_a = scratch("links-ext-a");
+    let ext_b = scratch("links-ext-b");
     write(&dir, "lib/a.rs", b"needle\n");
+    write(&ext_a, "src/one.rs", b"needle\n");
+    write(&ext_b, "src/two.rs", b"needle\n");
     symlink(dir.join("lib/a.rs"), dir.join("link.rs")).unwrap();
-    symlink(dir.join("lib"), dir.join("lib-link")).unwrap();
+    symlink(&ext_a, dir.join("project-a")).unwrap();
+    symlink(&ext_b, dir.join("project-b")).unwrap();
+    // 成环符号链接（指向根目录、父级祖先目录与跨软链回指）和悬空链接都不应死循环或越界上跳。
+    symlink(&dir, dir.join("loop")).unwrap();
+    symlink(&dir, dir.join("lib/up")).unwrap();
+    symlink(&dir, ext_a.join("back")).unwrap();
     symlink(dir.join("missing.rs"), dir.join("broken.rs")).unwrap();
 
     let found = search(&dir, &query("needle"));
-    assert_eq!(files(&found), ["lib/a.rs", "link.rs"]);
+    assert_eq!(
+        files(&found),
+        [
+            "lib/a.rs",
+            "link.rs",
+            "project-a/src/one.rs",
+            "project-b/src/two.rs",
+        ]
+    );
+
+    // 以子目录 `lib` 为起点搜索时，指向父目录 `dir` 的上跳链接 `up` 同样按成环跳过。
+    let in_lib = search(&dir.join("lib"), &query("needle"));
+    assert_eq!(files(&in_lib), ["a.rs"]);
+
+    // 已打开文档的路径规范化为真实路径时，经软链目录遍历仍能搜到未保存的内存内容。
+    let mut dirty_search = ProjectSearch::default();
+    let real_one = crate::canonical_path(&ext_a.join("src/one.rs"));
+    dirty_search.start(
+        &dir,
+        &query("unsaved_in_symlink"),
+        vec![(real_one, Rope::from_str("unsaved_in_symlink\n"))],
+        || {},
+    );
+    dirty_search.wait();
+    assert_eq!(files(&dirty_search), ["project-a/src/one.rs"]);
 
     let _ = fs::remove_dir_all(&dir);
+    let _ = fs::remove_dir_all(&ext_a);
+    let _ = fs::remove_dir_all(&ext_b);
 }
 
 /// 回归：正则回溯超过上限的行按没有匹配处理，结果不完整且没有提示。

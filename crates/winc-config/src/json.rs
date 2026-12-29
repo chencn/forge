@@ -146,7 +146,9 @@ impl Json {
 
     /// 把键值对转成对象；键重复时后出现的值覆盖先出现的。
     pub fn object<K: Into<String>>(items: impl IntoIterator<Item = (K, Json)>) -> Json {
-        Json::Object(items.into_iter().map(|(k, v)| (k.into(), v)).collect())
+        // 先统一键值对的类型，让各类迭代器共用排序和建树的代码。
+        let pairs: Vec<_> = items.into_iter().map(|(k, v)| (k.into(), v)).collect();
+        Json::Object(pairs.into_iter().collect())
     }
 
     /// 是对象且有键 `key` 时返回该键的值，否则返回 `None`。

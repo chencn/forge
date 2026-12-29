@@ -82,30 +82,37 @@ impl App {
                 .filter(|(caret_side, _)| *caret_side == side))
             .map(|(_, pos)| view.side(side).text.pos_to_line_col(pos)),
         };
+        let (top, pos, visible) = self.diff_screen(index, side)?;
+        let height_at = |row: usize| -> f32 {
+            let offset = if view.shares_scroll() {
+                view.pos_of(side, row as f64) - pos
+            } else {
+                row as f64 - view.side_scroll(side, pos, visible)
+            };
+            (offset / visible).clamp(0.0, 0.9) as f32
+        };
         if let Some((line, col)) = caret {
             let row = view.rows[side].iter().position(|r| line_of(r) >= line);
-            let (top, visible) = self.diff_screen(index, side)?;
-            return Some((line, col, screen_height(row.unwrap_or(top), top, visible)));
+            return Some((line, col, height_at(row.unwrap_or(top))));
         }
-        let (top, visible) = self.diff_screen(index, side)?;
         let rows = &view.rows[side];
         let shown = (rows.iter().enumerate().skip(top)).find_map(|(row, r)| match r {
             SideRow::Line { line, .. } => Some((row, *line)),
             SideRow::Fold { .. } => None,
         });
         let (row, line) = shown.or_else(|| Some((top, line_of(rows.last()?))))?;
-        Some((line, 0, screen_height(row, top, visible)))
+        Some((line, 0, height_at(row)))
     }
 
-    /// 指定侧在屏幕上的首个显示行和可见行数。
-    fn diff_screen(&self, index: usize, side: usize) -> Option<(usize, f64)> {
+    /// 指定侧在屏幕上的首个显示行、滚动位置和可见行数。
+    fn diff_screen(&self, index: usize, side: usize) -> Option<(usize, f64, f64)> {
         let doc = self.editor.documents.get(index)?;
         let view = doc.diff.as_deref()?;
-        let parts = self.diff_parts(view);
-        let visible = f64::from(parts.body.h / self.fonts.line_height).max(1.0);
+        let visible =
+            f64::from(diff_body_height(self.layout.editor, view) / self.fonts.line_height).max(1.0);
         let pos = doc.scroll_line.max(0.0);
         let top = view.side_scroll(side, pos, visible).floor().max(0.0) as usize;
-        Some((top, visible))
+        Some((top, pos, visible))
     }
 }
 
@@ -115,10 +122,4 @@ fn line_of(row: &SideRow) -> usize {
         SideRow::Line { line, .. } => *line,
         SideRow::Fold { lines, .. } => lines.start,
     }
-}
-
-/// 屏幕顶部为显示行 `top`、屏高 `visible` 行时，显示行 `row` 的高度占屏高的比例，限制在
-/// 屏幕之内且不贴底边。
-fn screen_height(row: usize, top: usize, visible: f64) -> f32 {
-    ((row as f64 - top as f64) / visible).clamp(0.0, 0.9) as f32
 }

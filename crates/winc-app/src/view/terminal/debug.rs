@@ -317,7 +317,7 @@ fn draw_toolbar(app: &App, frame: &mut Frame<'_>, bar: Rect, hits: &mut DebugHit
                 DebugHit::Restart,
                 active && !building && !matches!(state, Some(State::Ending)),
             ),
-            (DebugHit::Stop, active || building),
+            (DebugHit::Stop, active || building || app.debug_waiting()),
         ],
     ];
     let mut x = bar.x + 8.0;

@@ -1,4 +1,4 @@
-//! 声明式插件的进程权限。
+//! 插件的进程和文件权限。
 
 use std::borrow::Cow;
 use std::path::Path;
@@ -8,7 +8,7 @@ use winc_i18n::t;
 use crate::{Json, split_tool_command};
 
 use super::issue::{Issue, Reason};
-use super::keys::{PERMISSION_FIELDS, PERMISSION_KINDS};
+use super::keys::{FILE_SCOPES, PERMISSION_FIELDS, PERMISSION_KINDS};
 use super::{ContextVariable, Reference, references, relative_path};
 
 /// 权限中表示插件目录的变量，后接 `/` 与插件内的相对路径。
@@ -54,18 +54,79 @@ const LOOKUP_ENV: &[&str] = &[
 /// 环境中导入的函数。
 const LOOKUP_ENV_PREFIXES: &[&str] = &["LD_", "DYLD_", "BASH_FUNC_"];
 
+/// 改变用户目录、默认程序或语言工具链配置的环境变量。清单中的命令可以设置，代码插件在运行时
+/// 为终端设置须有 `process` 权限。
+const TOOL_ENV: &[&str] = &[
+    "USERPROFILE",
+    "APPDATA",
+    "LOCALAPPDATA",
+    "SHELL",
+    "EDITOR",
+    "VISUAL",
+    "PAGER",
+    "BROWSER",
+    "SSH_ASKPASS",
+    "MAKEFLAGS",
+    "GNUMAKEFLAGS",
+    "GOENV",
+    "CC",
+    "CXX",
+    "RUSTC",
+    "RUSTC_WRAPPER",
+    "PYTHONUSERBASE",
+    "PERL5DB",
+];
+
+/// 与 [`TOOL_ENV`] 作用相同的环境变量的前缀。
+const TOOL_ENV_PREFIXES: &[&str] = &[
+    "GIT_",
+    "CARGO_",
+    "RUSTC_",
+    "LUA_",
+    "NPM_CONFIG_",
+    "CORECLR_",
+    "COR_",
+    "DOTNET_",
+    "PHP",
+];
+
 /// 环境变量 `name` 是否会改变启动的程序或程序加载的代码，设置它须有 `process` 权限。
 pub fn changes_program_lookup(name: &str) -> bool {
-    LOOKUP_ENV.iter().any(|key| key.eq_ignore_ascii_case(name))
-        || LOOKUP_ENV_PREFIXES.iter().any(|prefix| {
+    listed_env(name, LOOKUP_ENV, LOOKUP_ENV_PREFIXES)
+}
+
+/// 环境变量 `name` 是否会改变启动的程序、加载的代码或工具的配置，代码插件在运行时设置它须有
+/// `process` 权限。
+pub fn changes_tool_setup(name: &str) -> bool {
+    changes_program_lookup(name) || listed_env(name, TOOL_ENV, TOOL_ENV_PREFIXES)
+}
+
+/// 环境变量 `name` 是否在 `names` 中或以 `prefixes` 之一开头，不区分大小写。
+fn listed_env(name: &str, names: &[&str], prefixes: &[&str]) -> bool {
+    names.iter().any(|key| key.eq_ignore_ascii_case(name))
+        || prefixes.iter().any(|prefix| {
             name.get(..prefix.len())
                 .is_some_and(|head| head.eq_ignore_ascii_case(prefix))
         })
 }
 
-/// 可以启动的程序范围。
+/// 插件可启动的程序和可读写的文件。
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Permission {
+    /// 读写工作区内的文件。
+    WorkspaceFiles,
+    /// 读写本机和工作区主机上可访问的文件。
+    AllFiles,
+    /// 经编辑器缓冲区修改工作区内的文本文件。
+    Edit,
+    /// 读取在编辑区中键入的按键。
+    Keys,
+    /// 执行编辑器命令，向编辑区输入按键。
+    Commands,
+    /// 读取最近的项目和各窗口开着的项目，并打开它们。
+    Projects,
+    /// 读取各终端标签的标题和正在运行的程序，并向其中粘贴文字。
+    Terminals,
     /// 可以启动任意程序。
     Process,
     /// 只允许启动指定名称、按 `PATH` 查找的程序。
@@ -77,11 +138,19 @@ pub enum Permission {
         /// 参数开头须逐项相同的几项，可以引用 `${plugin:dir}`。
         args: Vec<String>,
     },
+    /// 启动此入口及其文档触发器的同意，仅由清单中的主进程派生。
+    CodeActivation(String),
 }
 
 impl Permission {
     /// 读取清单或状态文件中的权限条目。
     pub fn from_json(value: &Json) -> Option<Self> {
+        if value.get("kind").and_then(Json::as_str) == Some("codeActivation") {
+            return value
+                .get("signature")?
+                .as_str()
+                .map(|signature| Self::CodeActivation(signature.to_owned()));
+        }
         Self::parse(value).ok()
     }
 
@@ -91,19 +160,40 @@ impl Permission {
             .as_str()
             .is_some_and(|kind| PERMISSION_KINDS.contains(&kind))
         {
-            return Ok(Self::Process);
+            return Ok(match value.as_str() {
+                Some("file") => Self::WorkspaceFiles,
+                Some("edit") => Self::Edit,
+                Some("keys") => Self::Keys,
+                Some("commands") => Self::Commands,
+                Some("projects") => Self::Projects,
+                Some("terminals") => Self::Terminals,
+                _ => Self::Process,
+            });
         }
         let invalid = || Issue::from(Reason::BadPermission(value.compact()));
         let Some(object) = value.as_object() else {
             return Err(invalid());
         };
         let kind = value.get("kind").and_then(Json::as_str);
+        if kind == Some("file") && object.len() == 2 {
+            let scope = value
+                .get("scope")
+                .and_then(Json::as_str)
+                .filter(|s| FILE_SCOPES.contains(s))
+                .ok_or_else(invalid)?;
+            return Ok(if scope == "all" {
+                Self::AllFiles
+            } else {
+                Self::WorkspaceFiles
+            });
+        }
         let args = value.get("args");
         if object.len() != 2 + usize::from(args.is_some())
             || object
                 .keys()
                 .any(|field| !PERMISSION_FIELDS.contains(&field.as_str()))
-            || !kind.is_some_and(|kind| PERMISSION_KINDS.contains(&kind))
+            || kind != Some("process")
+            || value.get("scope").is_some()
         {
             return Err(invalid());
         }
@@ -156,6 +246,20 @@ impl Permission {
     /// 返回可写回状态文件的权限条目。
     pub fn to_json(&self) -> Json {
         match self {
+            Self::CodeActivation(signature) => Json::object([
+                ("kind", Json::String("codeActivation".into())),
+                ("signature", Json::String(signature.clone())),
+            ]),
+            Self::WorkspaceFiles => Json::String("file".into()),
+            Self::AllFiles => Json::object([
+                ("kind", Json::String("file".into())),
+                ("scope", Json::String("all".into())),
+            ]),
+            Self::Edit => Json::String("edit".into()),
+            Self::Keys => Json::String("keys".into()),
+            Self::Commands => Json::String("commands".into()),
+            Self::Projects => Json::String("projects".into()),
+            Self::Terminals => Json::String("terminals".into()),
             Self::Process => Json::String("process".into()),
             Self::Program(command) => Json::object([
                 ("kind", Json::String("process".into())),
@@ -175,6 +279,14 @@ impl Permission {
     /// 返回确认框中权限的名称。
     pub fn label(&self) -> String {
         match self {
+            Self::CodeActivation(_) => t!("settings-plugin-permission-code-activation").to_owned(),
+            Self::WorkspaceFiles => t!("settings-plugin-permission-workspace").to_owned(),
+            Self::AllFiles => t!("settings-plugin-permission-all-files").to_owned(),
+            Self::Edit => t!("settings-plugin-permission-edit").to_owned(),
+            Self::Keys => t!("settings-plugin-permission-keys").to_owned(),
+            Self::Commands => t!("settings-plugin-permission-commands").to_owned(),
+            Self::Projects => t!("settings-plugin-permission-projects").to_owned(),
+            Self::Terminals => t!("settings-plugin-permission-terminals").to_owned(),
             Self::Process => t!("settings-plugin-permission-process").to_owned(),
             Self::Program(name) => t!("settings-plugin-permission-program", name = name.as_str()),
             Self::Invocation { .. } => {
@@ -188,6 +300,14 @@ impl Permission {
     /// 权限写出整个命令行。
     pub fn program(&self) -> String {
         match self {
+            Self::WorkspaceFiles
+            | Self::AllFiles
+            | Self::Edit
+            | Self::Keys
+            | Self::Commands
+            | Self::Projects
+            | Self::Terminals
+            | Self::CodeActivation(_) => self.label(),
             Self::Process => t!("settings-plugin-permission-any-program").to_owned(),
             Self::Program(name) => name.clone(),
             Self::Invocation { command, args } => {
@@ -226,14 +346,13 @@ pub(super) fn valid_name(name: &str) -> bool {
 
 /// 检查权限中的文字只引用 `${plugin:dir}`。
 fn plugin_dir_only(text: &str) -> Result<(), Issue> {
-    for (before, reference) in references(text) {
+    for (_, reference) in references(text) {
         match reference {
             None | Some(Reference::Context(ContextVariable::PluginDir)) => {}
-            Some(_) => {
-                let rest = &text[before.len()..];
-                let written = &rest[..rest.find('}').map_or(rest.len(), |end| end + 1)];
-                let reason = Reason::PermissionVariable(written.to_owned());
-                return Err(Issue::from(reason).marking(written));
+            Some(reference) => {
+                let written = super::variables::written(reference);
+                let reason = Reason::PermissionVariable(written.clone());
+                return Err(Issue::from(reason).marking(&written));
             }
         }
     }
@@ -419,4 +538,11 @@ fn covered(
             program == *name
         }
     })
+}
+
+#[cfg(test)]
+#[test]
+fn plugin_dir_only_reports_disallowed_variable_after_multibyte_prefix() {
+    let err = plugin_dir_only("中${plugin:dir}/${file:path}").unwrap_err();
+    assert!(matches!(err.reason, Reason::PermissionVariable(ref v) if v == "${file:path}"));
 }

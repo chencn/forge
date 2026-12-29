@@ -9,6 +9,7 @@ fn config() -> RunConfig {
         args: vec!["--release".into(), "a b".into(), "it's".into()],
         cwd: Some("crates/api".into()),
         env: vec![("RUST_LOG".into(), "debug info".into())],
+        ..RunConfig::default()
     }
 }
 
@@ -86,11 +87,14 @@ fn entry(name: &str, command: &str, args: &[&str]) -> RunEntry {
             args: args.iter().map(|arg| (*arg).into()).collect(),
             cwd: None,
             env: Vec::new(),
+            depends_on: Vec::new(),
+            depends_order: Default::default(),
         },
         detected: false,
         install: None,
         plugin: None,
         debug: false,
+        code: false,
     }
 }
 

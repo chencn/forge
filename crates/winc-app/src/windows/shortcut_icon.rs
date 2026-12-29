@@ -1,10 +1,5 @@
-//! 快捷方式上的应用图标与 `System.AppUserModel.ID`：把设置中选的款式和显式 `AppUserModelID` 写进
-//! 指向本程序的快捷方式。
-//!
-//! 窗口自绘标题栏，窗口上设置的图标看不到。固定在任务栏上的图标，以及从开始菜单、桌面启动时
-//! 显示的图标取自快捷方式，因此选了非默认的款式后，把该款式生成多尺寸的 `.ico` 放进数据目录，
-//! 再把用户目录中指向本程序的快捷方式的图标指向它。换回默认款式时，快捷方式的图标恢复为
-//! 可执行文件自带的图标，并删除生成的 `.ico`。
+//! 快捷方式上的 `System.AppUserModel.ID`：把显式 `AppUserModelID` 写进指向本程序的快捷方式，
+//! 并把旧版自定义图标留下的快捷方式图标恢复为可执行文件自带的图标。
 //!
 //! 所有用户的开始菜单和桌面需要管理员权限才能写，不处理。
 
@@ -14,16 +9,15 @@
 use std::ffi::OsString;
 use std::os::windows::ffi::OsStringExt;
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use winc_backend::fs;
-use winc_config::AppIcon;
 use windows::Win32::Foundation::PROPERTYKEY;
 use windows::Win32::Storage::FileSystem::WIN32_FIND_DATAW;
 use windows::Win32::System::Com::StructuredStorage::PROPVARIANT;
 use windows::Win32::System::Com::{
     CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED, CoCreateInstance, CoInitializeEx,
-    CoTaskMemFree, CoUninitialize, IPersistFile, STGM_READ,
+    CoTaskMemFree, CoUninitialize, IPersistFile, STGM_READ, STGM_READWRITE,
 };
 use windows::Win32::UI::Shell::PropertiesSystem::IPropertyStore;
 use windows::Win32::UI::Shell::{
@@ -48,91 +42,53 @@ const APP_USER_MODEL_ID: PROPERTYKEY = PROPERTYKEY {
 /// 读取快捷方式路径的缓冲区长度（UTF-16 码元）：Windows 的路径上限 32767 加上结尾的 NUL。
 const PATH: usize = 32_768;
 
-/// 最近一次交给后台线程处理的款式：与要设置的相同时不再处理，每次变化只处理一次。
-static APPLIED: Mutex<Option<AppIcon>> = Mutex::new(None);
+/// 是否已经启动过后台同步线程：每次进程生命周期只处理一次。
+static SYNCED: AtomicBool = AtomicBool::new(false);
 
-/// 同一时刻只有一个后台线程改写快捷方式和 `.ico`。
-static WORK: Mutex<()> = Mutex::new(());
-
-/// 把款式 `icon` 设为用户目录中指向本程序的快捷方式的图标，在后台线程中完成。
+/// 同步用户目录中指向本程序的快捷方式的 `System.AppUserModel.ID`，并恢复旧版 `app-icon.ico`
+/// 留下的图标设置，在后台线程中完成。
 ///
-/// `.ico` 生成在数据目录 `dir` 中，内容由 `ico` 给出，默认的款式不调用它。与上一次处理的款式
-/// 相同时不做任何事。没有权限、目录不存在或系统接口出错时不提示。
-pub fn sync_shortcut_icon(
-    icon: AppIcon,
-    dir: &Path,
-    ico: impl FnOnce() -> Option<Vec<u8>> + Send + 'static,
-) {
-    let Ok(mut applied) = APPLIED.lock() else {
-        return;
-    };
-    if *applied == Some(icon) {
+/// 没有权限、目录不存在或系统接口出错时不提示。
+pub fn sync_shortcut_icon(dir: &Path) {
+    if SYNCED.swap(true, Ordering::AcqRel) {
         return;
     }
-    *applied = Some(icon);
-    drop(applied);
 
     let file = dir.join(ICON_FILE);
     let spawned = std::thread::Builder::new()
-        .name("winc-shortcut-icon".to_owned())
+        .name("winc-shortcut-sync".to_owned())
         .spawn(move || {
-            let Ok(_work) = WORK.lock() else {
-                return;
-            };
-            // 排队期间款式又变了：交给后面的线程。
-            if APPLIED.lock().is_ok_and(|applied| *applied != Some(icon)) {
-                return;
-            }
             // SAFETY: 本线程尚未初始化 COM，成功后在线程结束前调用一次 `CoUninitialize` 配对。
             if unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) }.is_err() {
                 return;
             }
-            apply(icon, &file, ico);
+            apply(&file);
             // SAFETY: 与上面成功的 `CoInitializeEx` 配对，`apply` 中的 COM 对象此时均已释放。
             unsafe { CoUninitialize() };
         });
-    // 线程没有建成时清除记录，下一次变化时重试。
-    if spawned.is_err()
-        && let Ok(mut applied) = APPLIED.lock()
-    {
-        *applied = None;
+    if spawned.is_err() {
+        SYNCED.store(false, Ordering::Release);
     }
 }
 
 /// 一个快捷方式的处理结果。
 enum Outcome {
-    /// 不指向本程序，或图标不是由本模块设置的（换回默认款式时）。
+    /// 不指向本程序。
     Skipped,
-    /// 图标已经是要设置的。
+    /// 属性与图标已经符合要求。
     Current,
-    /// 图标已改写并保存。
+    /// 已改写并保存。
     Saved,
     /// 需要改写但保存失败。
     Failed,
 }
 
-/// 写入或删除 `file` 并改写各快捷方式（同步图标款式与 `System.AppUserModel.ID`），再通知外壳刷新。
+/// 改写各快捷方式（同步 `System.AppUserModel.ID` 并恢复旧版 `file` 图标），再通知外壳刷新。
 ///
 /// 必须在已初始化 COM 的线程上调用。
-fn apply(icon: AppIcon, file: &Path, ico: impl FnOnce() -> Option<Vec<u8>>) {
-    let default = icon == AppIcon::default();
+fn apply(file: &Path) {
     let has_icon_file = fs::is_file(file);
     let mut refreshed = false;
-    if !default {
-        let Some(bytes) = ico() else {
-            return;
-        };
-        if fs::read(file).ok().as_deref() != Some(bytes.as_slice()) {
-            let options = fs::SaveOptions {
-                in_memory: true,
-                ..Default::default()
-            };
-            if fs::save(file, &options, |out| out.write_all(&bytes)).is_err() {
-                return;
-            }
-            refreshed = true;
-        }
-    }
     let Ok(exe) = std::env::current_exe() else {
         return;
     };
@@ -145,7 +101,7 @@ fn apply(icon: AppIcon, file: &Path, ico: impl FnOnce() -> Option<Vec<u8>>) {
     }
     for path in links {
         // SAFETY: 调用方保证线程已初始化 COM。
-        match unsafe { retarget(&path, &exe, file, default) } {
+        match unsafe { retarget(&path, &exe, file) } {
             Outcome::Saved => {
                 refreshed = true;
                 matched.push(path);
@@ -155,7 +111,7 @@ fn apply(icon: AppIcon, file: &Path, ico: impl FnOnce() -> Option<Vec<u8>>) {
             Outcome::Skipped => {}
         }
     }
-    if default && has_icon_file && !failed {
+    if has_icon_file && !failed {
         let _ = fs::remove_file(file);
     }
     if refreshed {
@@ -244,19 +200,19 @@ fn path_of(buffer: &[u16]) -> PathBuf {
     PathBuf::from(OsString::from_wide(&buffer[..end]))
 }
 
-/// 在快捷方式 `link` 指向 `exe` 时同步它的图标与 `System.AppUserModel.ID` 并保存。
+/// 在快捷方式 `link` 指向 `exe` 时同步它的 `System.AppUserModel.ID` 并保存；若图标仍指向旧版
+/// `file`，一并改回 `exe`（序号 0）。
 ///
-/// 款式不是默认时图标指向 `file`（序号 0）。默认时只处理图标指向 `file` 的快捷方式，改回 `exe`
-/// （序号 0），不动安装包或用户自己设的其他图标。同时确保 `System.AppUserModel.ID` 与进程显式声明的
-/// [`super::APP_USER_MODEL_ID`] 一致，使任务栏在 Scoop 联接目录或文件关联启动时正确归并图标。
-/// 读不出的快捷方式不处理。
+/// 确保 `System.AppUserModel.ID` 与进程显式声明的 [`super::app_user_model_id`] 一致，使任务栏在
+/// Scoop 联接目录或文件关联启动时正确归并图标。读不出的快捷方式不处理。
 ///
 /// # Safety
 ///
 /// 必须在已初始化 COM 的线程上调用。
-unsafe fn retarget(link: &Path, exe: &Path, file: &Path, default: bool) -> Outcome {
+unsafe fn retarget(link: &Path, exe: &Path, file: &Path) -> Outcome {
     // SAFETY: 调用方保证线程已初始化 COM。缓冲区在调用期间有效，长度与传入的切片一致。
-    // 快捷方式只用 `STGM_READ` 读入，保存时按路径写出。
+    // 只读读入时属性存储拒绝写入 `System.AppUserModel.ID`（`STG_E_ACCESSDENIED`），因此优先按
+    // 读写方式读入。失败时退回只读，以便继续检查和处理快捷方式的图标。保存时按路径写出。
     unsafe {
         let Ok(shell) = CoCreateInstance::<_, IShellLinkW>(&ShellLink, None, CLSCTX_INPROC_SERVER)
         else {
@@ -268,7 +224,9 @@ unsafe fn retarget(link: &Path, exe: &Path, file: &Path, default: bool) -> Outco
         let name = HSTRING::from(link.as_os_str());
         let mut buffer = vec![0u16; PATH];
         let mut find = WIN32_FIND_DATAW::default();
-        if persist.Load(&name, STGM_READ).is_err()
+        let loaded =
+            persist.Load(&name, STGM_READWRITE).is_ok() || persist.Load(&name, STGM_READ).is_ok();
+        if !loaded
             || shell.GetPath(&mut buffer, &mut find, 0).is_err()
             || !same(&path_of(&buffer), exe)
         {
@@ -280,16 +238,9 @@ unsafe fn retarget(link: &Path, exe: &Path, file: &Path, default: bool) -> Outco
         if shell.GetIconLocation(&mut buffer, &mut index).is_err() {
             return Outcome::Failed;
         }
-        let on_file = same(&path_of(&buffer), file);
-        let update_icon = if default {
-            on_file
-        } else {
-            !on_file || index != 0
-        };
-        if update_icon {
-            let to = if default { exe } else { file };
+        if same(&path_of(&buffer), file) {
             if shell
-                .SetIconLocation(&HSTRING::from(to.as_os_str()), 0)
+                .SetIconLocation(&HSTRING::from(exe.as_os_str()), 0)
                 .is_err()
             {
                 return Outcome::Failed;
@@ -297,10 +248,14 @@ unsafe fn retarget(link: &Path, exe: &Path, file: &Path, default: bool) -> Outco
             changed = true;
         }
 
-        let wanted = PROPVARIANT::from(super::APP_USER_MODEL_ID);
+        // 按文本比较：已有的值可能是 `VT_LPWSTR`，与写入用的 `VT_BSTR` 类型不同。
+        let aumid = super::app_user_model_id();
         if let Ok(store) = shell.cast::<IPropertyStore>()
-            && store.GetValue(&APP_USER_MODEL_ID).ok().as_ref() != Some(&wanted)
-            && store.SetValue(&APP_USER_MODEL_ID, &wanted).is_ok()
+            && (store.GetValue(&APP_USER_MODEL_ID).ok())
+                .is_none_or(|value| value.to_string() != *aumid)
+            && store
+                .SetValue(&APP_USER_MODEL_ID, &PROPVARIANT::from(aumid.as_ref()))
+                .is_ok()
             && store.Commit().is_ok()
         {
             changed = true;

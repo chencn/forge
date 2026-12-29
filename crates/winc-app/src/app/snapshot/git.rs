@@ -33,6 +33,7 @@ mod rebase;
 mod repo_list;
 mod repository;
 mod rewrite;
+mod submodule;
 mod trust;
 
 /// 机器上没有可用的 git 时跳过该测试并返回 `true`。

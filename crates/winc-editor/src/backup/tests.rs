@@ -90,6 +90,13 @@ fn unsaved_files_come_back_as_they_were() {
     assert_eq!(read.len(), 2);
     assert_eq!(read[0].path.as_deref(), Some(file.as_path()));
     assert_eq!(read[1].path, None);
+    #[cfg(unix)]
+    for backup in &read {
+        // 其他用户不能读备份。
+        use std::os::unix::fs::PermissionsExt;
+        let mode = fs::metadata(&backup.file).unwrap().permissions().mode();
+        assert_eq!(mode & 0o077, 0);
+    }
     let mut next = Editor::default();
     for backup in &read {
         assert!(!next.restore_backup(backup).unwrap().1);

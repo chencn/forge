@@ -36,7 +36,7 @@ pub fn unpacked() -> Result<PathBuf, String> {
         let url = format!(
             "https://github.com/sparkle-project/Sparkle/releases/download/{VERSION}/Sparkle-{VERSION}.tar.xz"
         );
-        println!("下载 {url}");
+        eprintln!("下载 {url}");
         let partial = dir.join("download.part");
         run(Command::new("curl")
             .args(["--fail", "--location", "--silent", "--show-error", "-o"])
@@ -65,18 +65,23 @@ pub fn unpacked() -> Result<PathBuf, String> {
     Ok(unpacked)
 }
 
-/// 把 `Sparkle.framework` 原样复制进应用包的 `Contents/Frameworks/`。
+/// 把 `Sparkle.framework` 复制进应用包的 `Contents/Frameworks/`。
 ///
-/// 通过 `ditto` 复制，保留框架中的符号链接和原有签名；分发前由发布者用 Developer ID 重新签名。
+/// 主程序仅含 `arm64` 或仅含 `x86_64` 时，框架及其辅助程序只保留对应架构。
+/// `ditto` 保留符号链接和原有签名。分发前由发布者用 Developer ID 重新签名。
 ///
 /// # Errors
 ///
 /// 取不到框架或复制失败时返回原因。
-pub fn embed(contents: &Path) -> Result<(), String> {
+pub fn embed(contents: &Path, arch: &str) -> Result<(), String> {
     let framework = unpacked()?.join("Sparkle.framework");
     let frameworks = contents.join("Frameworks");
     std::fs::create_dir_all(&frameworks).map_err(|e| e.to_string())?;
-    run(Command::new("ditto")
+    let mut ditto = Command::new("ditto");
+    if matches!(arch, "arm64" | "x86_64") {
+        ditto.args(["--arch", arch]);
+    }
+    run(ditto
         .arg(&framework)
         .arg(frameworks.join("Sparkle.framework")))
 }

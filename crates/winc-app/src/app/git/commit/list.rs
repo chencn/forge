@@ -105,17 +105,20 @@ impl App {
         }
     }
 
-    /// 只选中 `path`（清掉多选），在预览标签里打开它的差异；列表滚到让它露出来。
+    /// 只选中 `path`（清掉多选），在预览标签里打开它的差异，列表滚到让它露出来。未跟踪的文件
+    /// 打开文件本身。
     pub(in crate::app::git) fn select_commit_file(&mut self, path: PathBuf) {
-        self.select_commit_file_in(path, None);
+        self.select_commit_file_in(path, None, false);
     }
 
     /// 同 [`Self::select_commit_file`]，选中 `group` 里的那一行；只暂存了一部分的文件有两行，
-    /// 打开的是这一行对应的差异。`group` 为 `None` 时沿用选区里记下的组。
+    /// 打开的是这一行对应的差异。`group` 为 `None` 时沿用选区里记下的组。`compare` 为 `true` 时
+    /// 未跟踪的文件也打开差异。
     pub(in crate::app::git) fn select_commit_file_in(
         &mut self,
         path: PathBuf,
         group: Option<CommitGroup>,
+        compare: bool,
     ) {
         // 换了文件，之前用按钮切换到的记录不再适用。
         self.git.stepped = None;
@@ -126,7 +129,11 @@ impl App {
         self.git.commit.anchor = Some(path.clone());
         self.git.commit.selected = Some(path.clone());
         self.reveal_commit_selection();
-        self.git_preview_changes(&path);
+        // 合并差异视图列出全部文件，未跟踪的文件同样滚到它那一段。
+        let compare = compare || self.config.git_combined_diff == Some(true);
+        if compare || !self.preview_untracked(&path) {
+            self.git_preview_changes(&path);
+        }
     }
 
     /// 返回窗口纵坐标 `y` 处与状态下标 `index` 对应的文件行。
@@ -704,7 +711,7 @@ impl App {
                 if shown {
                     self.set_focus(Focus::Editor);
                 } else {
-                    self.preview_commit_selection(current);
+                    self.preview_commit_selection(current, true);
                 }
             }
             Action::ChangesOpenSource => {
@@ -744,7 +751,7 @@ impl App {
             let rows = self.commit_rows();
             if let Some((row, index)) = rows.visible_files().next() {
                 let path = status.entries[index].path.clone();
-                self.select_commit_file_in(path, rows.group_of(row));
+                self.select_commit_file_in(path, rows.group_of(row), false);
             }
         }
     }

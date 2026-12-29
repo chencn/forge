@@ -64,3 +64,31 @@ fn osc8_links_span_their_text_and_take_the_nearby_position() {
     assert_eq!(at(&tab, 0), Some((0, 4, url)));
     assert_eq!(at(&tab, 5), None);
 }
+
+/// 跨软换行的长文件路径（含行列号）从上一行或下一行悬停都能解析出完整路径与位置。
+#[test]
+fn wrapped_file_paths_parse_full_location_from_either_row() {
+    let mut term = winc_pty::Terminal::new(24, 3, 0);
+    term.feed(b"/home/user/project/src/deep/module/main.rs:12:3");
+    let frame = term.take_frame().unwrap();
+    let mut tab = TermTab::new(
+        1,
+        winc_pty::protocol::Size {
+            cols: frame.cols,
+            rows: frame.rows,
+            ..Default::default()
+        },
+    );
+    tab.apply(frame);
+    let target = winc_backend::Target::new("dev@host").unwrap();
+    let root = winc_backend::virtual_path(&target, b"/home/user/project");
+    let expected = Target::File {
+        path: winc_backend::virtual_path(&target, b"/home/user/project/src/deep/module/main.rs"),
+        line: Some(12),
+        col: Some(3),
+    };
+    let row0 = link_at(&tab, 0, 5, Some(&root), false, &|_, _| true);
+    let row1 = link_at(&tab, 1, 5, Some(&root), false, &|_, _| true);
+    assert_eq!(row0, Some((0, 24, expected.clone())));
+    assert_eq!(row1, Some((0, 23, expected)));
+}

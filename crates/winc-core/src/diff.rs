@@ -540,7 +540,13 @@ fn rebuild(
                 for line in kept.chain(added) {
                     // 文件末尾没有换行符的旧行后面接上新行时，两行不能连在一起。
                     if !out.is_empty() && !out.ends_with(['\n', '\r']) {
-                        out.push_str(if line.ends_with("\r\n") { "\r\n" } else { "\n" });
+                        // 新行自身没有换行符时沿用全文的换行符。
+                        let sample = if line.ends_with(['\n', '\r']) {
+                            line
+                        } else {
+                            new
+                        };
+                        out.push_str(crate::LineEnding::detect_str(sample).as_str());
                     }
                     out.push_str(line);
                 }

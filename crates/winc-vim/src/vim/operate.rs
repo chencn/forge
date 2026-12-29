@@ -49,6 +49,8 @@ impl Vim {
             return;
         };
         self.failed = failed;
+        let by_line = matches!(range.region, Region::Lines { .. }) || whole_lines(operator);
+        shared.by_line = by_line.then_some((range.first, range.last));
 
         let (from, to) = bounds(host, range.region);
         if !host.fits(from, to) {

@@ -45,9 +45,9 @@ pub(super) fn emit_line(
     }
 }
 
-/// 返回合法 UTF-8 的字符数：统计不是后续字节（二进制 `10xxxxxx`）的字节。
+/// 返回合法 UTF-8 的字符数。
 pub(super) fn count_valid(bytes: &[u8]) -> u64 {
-    bytes.iter().filter(|&&b| (b as i8) >= -0x40).count() as u64
+    winc_search::count_chars(bytes) as u64
 }
 
 /// 返回按有损解码计算的字符数，每段连续的非法字节算一个字符。

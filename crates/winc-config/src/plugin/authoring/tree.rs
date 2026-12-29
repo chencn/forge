@@ -146,12 +146,12 @@ impl Reader<'_> {
         self.text.as_bytes().get(self.pos).copied()
     }
 
-    /// 跳过一个字符。
+    /// 跳过一个字符，已在末尾时不动。
     fn bump(&mut self) {
         self.pos += self.text[self.pos..]
             .chars()
             .next()
-            .map_or(1, char::len_utf8);
+            .map_or(0, char::len_utf8);
     }
 
     fn skip_trivia(&mut self) {

@@ -10,8 +10,12 @@ use winc_pty::input::{self, Button, MouseAction};
 use winc_pty::protocol::Modes;
 
 use super::tab::{Point, Selection, Unit, ViewRow};
+#[cfg(target_os = "macos")]
+use super::tab::{cell_chars, cells_text};
 use super::{App, Focus};
 use crate::app::Drag;
+#[cfg(target_os = "macos")]
+use cpui_render::Rect;
 
 /// 命令块上可以点的地方。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -98,6 +102,45 @@ impl App {
         Some(Point { line, col })
     }
 
+    /// 窗口坐标处的文字和它起点所在的格子：在单行选区上时为选中的文字，否则为所在的词。
+    #[cfg(target_os = "macos")]
+    pub(in crate::app) fn terminal_text_under(&self, x: f32, y: f32) -> Option<(String, Rect)> {
+        let point = self
+            .terminal_point(x, y, false)
+            .filter(|_| self.terminal_shows_line(y))?;
+        let tab = self.terminal.tab()?;
+        let picked = tab
+            .selection_range()
+            .filter(|(from, to)| from.line == to.line && (*from..*to).contains(&point));
+        let (mut from, mut to) = picked.or_else(|| tab.word_at(point))?;
+        if picked.is_none() && from.line == to.line {
+            let mut cells = cell_chars(&tab.line(from.line)?.text);
+            cells.retain(|&(col, ..)| (from.col..to.col).contains(&col));
+            let word: String = cells.iter().map(|&(.., c)| c).collect();
+            let at = cells.iter().position(|&(col, w, _)| point.col < col + w)?;
+            if let Some(word) = crate::macos::system_word_at(&word, at)
+                && let Some(cells) = cells.get(word)
+                && let (Some(first), Some(last)) = (cells.first(), cells.last())
+            {
+                (from.col, to.col) = (first.0, last.0 + last.1);
+            }
+        }
+        let text: String = (from.line..=to.line)
+            .filter_map(|l| {
+                let start = if l == from.line { from.col } else { 0 };
+                let end = if l == to.line { to.col } else { usize::MAX };
+                Some(cells_text(tab.line(l)?, start, end).trim_end().to_owned())
+            })
+            .collect();
+        // 终端的词包含 `.`、`:` 等，句末的标点不参与查询。
+        let text = text.trim_end_matches(|c: char| !c.is_alphanumeric());
+        let (cell, height) = (self.metrics.terminal_cell, self.fonts.terminal_line_height);
+        let (first, origin) = self.terminal_origin();
+        let left = self.terminal_grid().x + from.col as f32 * cell;
+        let top = origin + (tab.display_of(from.line) as f32 - first as f32) * height;
+        Some((text.to_owned(), Rect::new(left, top, cell, height)))
+    }
+
     /// 窗口坐标落在命令块的哪个可以点的地方：吸顶的命令行、色带（网格左边）、折起的那一行。
     pub(in crate::app) fn terminal_block_hit(&self, x: f32, y: f32) -> Option<BlockHit> {
         let tab = self.terminal.tab()?;
@@ -165,13 +208,28 @@ impl App {
         }
     }
 
+    /// 活动终端中的程序是否开启了鼠标上报。
+    fn terminal_wants_mouse(&self) -> bool {
+        self.terminal
+            .tab()
+            .is_some_and(|t| t.ended.is_none() && input::wants_mouse(t.modes))
+    }
+
     /// 程序当前是否需要鼠标：开了鼠标上报、没按住 ⇧。
     fn terminal_reports_mouse(&self) -> bool {
-        !self.pointer.modifiers.shift_key()
-            && self
+        !self.pointer.modifiers.shift_key() && self.terminal_wants_mouse()
+    }
+
+    /// 返回坐标 `(x, y)` 所在终端分组当前的活动标签。
+    fn terminal_tab_at(&self, x: f32, y: f32) -> Option<&super::TermTab> {
+        match self.terminal_group_at(x, y) {
+            Some(at) if at != self.terminal.group_at => self
                 .terminal
-                .tab()
-                .is_some_and(|t| t.ended.is_none() && input::wants_mouse(t.modes))
+                .groups
+                .get(at)
+                .and_then(|group| group.tabs.get(group.active)),
+            _ => self.terminal.tab(),
+        }
     }
 
     /// 坐标 `(x, y)` 所在终端当前是否需要鼠标：开了鼠标上报、没按住 ⇧。
@@ -179,15 +237,14 @@ impl App {
         if self.pointer.modifiers.shift_key() {
             return false;
         }
-        let tab = match self.terminal_group_at(x, y) {
-            Some(at) if at != self.terminal.group_at => self
-                .terminal
-                .groups
-                .get(at)
-                .and_then(|group| group.tabs.get(group.active)),
-            _ => self.terminal.tab(),
-        };
-        tab.is_some_and(|t| t.ended.is_none() && input::wants_mouse(t.modes))
+        self.terminal_tab_at(x, y)
+            .is_some_and(|t| t.ended.is_none() && input::wants_mouse(t.modes))
+    }
+
+    /// 坐标 `(x, y)` 所在终端是否处于备用屏且仍在运行：备用屏没有回滚缓冲，滚轮由程序处理。
+    pub(in crate::app) fn terminal_alternate_screen_at(&self, x: f32, y: f32) -> bool {
+        self.terminal_tab_at(x, y)
+            .is_some_and(|t| t.ended.is_none() && t.modes.has(Modes::ALT_SCREEN))
     }
 
     /// 把一次鼠标事件上报给程序。
@@ -235,7 +292,9 @@ impl App {
             return;
         }
         // ⇧ 单击：保留选区起点，把终点移到点击处，之后可以继续拖动。
+        // 程序开启了鼠标上报时，按住 ⇧ 是绕过上报来新建选区，不沿用上一次的起点。
         if self.pointer.modifiers.shift_key()
+            && !self.terminal_wants_mouse()
             && let Some(head) = self.terminal_point(x, y, true)
             && let Some(selection) = self.terminal.tab_mut().and_then(|t| t.selection.as_mut())
         {

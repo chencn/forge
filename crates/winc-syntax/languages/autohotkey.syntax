@@ -1,0 +1,10 @@
+language autohotkey
+name AutoHotkey
+extensions ahk ahk2 ah2
+comment line ";"
+comment block "/*" "*/"
+ignore-case
+indent-after "{(["
+editor single-quotes
+
+limn ahk

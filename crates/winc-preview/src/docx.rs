@@ -14,8 +14,10 @@ use std::sync::Arc;
 use roxmltree::{Document, Node};
 use winc_i18n::t;
 
-use crate::convert::{escape, html_attr, link_target, previewable_image};
-use crate::ooxml::{package_target, parse, part, relations};
+use crate::convert::{Format, aligned_block, escape, flush_runs, format_table, link_target};
+use crate::ooxml::{
+    attr, child, image_markdown, package_target, parse, parse_hex_rgb, part, rel_attr, relations,
+};
 use crate::zip::{self, Archive};
 
 /// 包关系中没有主文档时的默认位置。
@@ -24,11 +26,6 @@ const DEFAULT_DOCUMENT: &str = "word/document.xml";
 /// 能读的 docx 文件的大小上限（字节）：与 xlsx 预览使用同一上限，两种 Office 文档包的读取
 /// 方式相同。
 const MAX_FILE: u64 = crate::table::MAX_FILE;
-
-/// 转换为表格的图表最多的分类数：超过时表格过长，改为只列出标题和数据组。
-///
-/// 取自调参：50 行的表格约占预览的两屏，再长时逐行阅读数据已不如查看原图表。
-const MAX_CHART_ROWS: usize = 50;
 
 /// 沿样式继承链查找的最大层数：样式表中出现循环继承时在此处停止。
 ///
@@ -133,6 +130,7 @@ fn convert_archive(archive: &Archive<'_>) -> Result<Converted, String> {
         counters: HashMap::new(),
         blocks: Vec::new(),
         notes: Vec::new(),
+        note_depth: 0,
         media: Vec::new(),
         pending: Vec::new(),
         list_depth: None,
@@ -164,27 +162,17 @@ fn by_id<'a, 'i>(doc: Option<&'a Document<'i>>, tag: &str) -> HashMap<String, No
     .unwrap_or_default()
 }
 
-/// 返回 `node` 本地名称为 `name` 的属性，不区分命名空间。
-fn attr<'a>(node: Node<'a, '_>, name: &str) -> Option<&'a str> {
-    node.attributes()
-        .find(|a| a.name() == name)
-        .map(|a| a.value())
-}
-
-/// 返回 `node` 中引用关系编号的属性（`r:id`、`r:embed`）：命名空间为关系命名空间。
-fn rel_attr<'a>(node: Node<'a, '_>, name: &str) -> Option<&'a str> {
-    node.attributes()
-        .find(|a| {
-            a.name() == name
-                && a.namespace()
-                    .is_some_and(|ns| ns.ends_with("/relationships"))
-        })
-        .map(|a| a.value())
-}
-
-/// 返回 `node` 中本地名称为 `name` 的第一个子元素。
-fn child<'a, 'i>(node: Node<'a, 'i>, name: &str) -> Option<Node<'a, 'i>> {
-    node.children().find(|n| n.tag_name().name() == name)
+/// 返回 `parent` 中本地名称为 `name` 的子元素，包括外面套着内容控件或自定义标记的。
+fn wrapped<'a, 'i>(parent: Node<'a, 'i>, name: &str) -> Vec<Node<'a, 'i>> {
+    let mut found = Vec::new();
+    for node in parent.children() {
+        match node.tag_name().name() {
+            tag if tag == name => found.push(node),
+            "sdt" | "sdtContent" | "customXml" => found.extend(wrapped(node, name)),
+            _ => {}
+        }
+    }
+    found
 }
 
 /// 开关属性（`<w:b/>`、`<w:i w:val="0"/>`）是否打开：没有 `val` 或值不为假时打开。
@@ -192,69 +180,78 @@ fn on(node: Node<'_, '_>) -> bool {
     !matches!(attr(node, "val"), Some("0" | "false" | "off" | "none"))
 }
 
-/// 行内文字的样式：转换时写成 HTML 标签，不受 Markdown 强调标记左右两侧字符的限制。
-///
-/// `CommonMark` 的 `**` 前后紧挨中文标点和文字时可能不构成强调，而 `<b>` 等标签没有这一限制。
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-struct Format {
-    /// 加粗。
-    bold: bool,
-    /// 倾斜。
-    italic: bool,
-    /// 删除线（单线、双线）。
-    strike: bool,
-    /// 上标。
-    sup: bool,
-    /// 下标。
-    sub: bool,
+/// 读取格式属性 `rpr`（`<w:rPr>`），在 `format` 的基础上覆盖其中写明的项。
+fn apply_format(mut format: Format, rpr: Node<'_, '_>) -> Format {
+    for n in rpr.children().filter(Node::is_element) {
+        match n.tag_name().name() {
+            "b" => format.bold = on(n),
+            "i" => format.italic = on(n),
+            "u" => format.underline = on(n),
+            "strike" | "dstrike" => format.strike = on(n),
+            "highlight" => format.highlight = on(n),
+            "rFonts" => {
+                let font = attr(n, "ascii")
+                    .or_else(|| attr(n, "hAnsi"))
+                    .or_else(|| attr(n, "cs"));
+                if font.is_some_and(is_monospace_font) {
+                    format.code = true;
+                }
+            }
+            "color" => {
+                format.color = attr(n, "val").and_then(parse_accent_color);
+            }
+            "vertAlign" => {
+                let value = attr(n, "val");
+                format.sup = value == Some("superscript");
+                format.sub = value == Some("subscript");
+            }
+            _ => {}
+        }
+    }
+    format
 }
 
-impl Format {
-    /// 读取格式属性 `rpr`（`<w:rPr>`），在 `self` 的基础上覆盖其中写明的项。
-    fn apply(mut self, rpr: Node<'_, '_>) -> Format {
-        for n in rpr.children().filter(Node::is_element) {
-            match n.tag_name().name() {
-                "b" => self.bold = on(n),
-                "i" => self.italic = on(n),
-                "strike" | "dstrike" => self.strike = on(n),
-                "vertAlign" => {
-                    let value = attr(n, "val");
-                    self.sup = value == Some("superscript");
-                    self.sub = value == Some("subscript");
-                }
-                _ => {}
-            }
-        }
-        self
-    }
+/// 常见等宽代码字体名（小写子串匹配）。
+fn is_monospace_font(name: &str) -> bool {
+    let lower = name.to_ascii_lowercase();
+    [
+        "consolas",
+        "courier",
+        "menlo",
+        "monaco",
+        "mono",
+        "fira code",
+        "source code",
+        "cascadia",
+        "hack",
+        "inconsolata",
+        "lucida console",
+    ]
+    .iter()
+    .any(|k| lower.contains(k))
+}
 
-    /// 写出开始标签，顺序与 [`Format::close`] 相反。
-    fn open(self, out: &mut String) {
-        for (set, tag) in self.tags() {
-            if set {
-                out.push_str(&format!("<{tag}>"));
-            }
-        }
+/// 解析 `<w:color w:val="RRGGBB"/>`；过滤 `"auto"`、纯黑/近黑与纯白/近白，仅保留有语义的彩色强调，
+/// 避免写死黑字导致深色主题不可读。
+fn parse_accent_color(val: &str) -> Option<[u8; 3]> {
+    let [r, g, b] = parse_hex_rgb(val)?;
+    // 跳过极深灰/黑与极浅灰/白（近似无彩色的默认正文字色）。
+    let max = r.max(g).max(b);
+    let min = r.min(g).min(b);
+    let sat = max - min;
+    if sat < 28 && (max < 64 || min > 210) {
+        return None;
     }
+    Some([r, g, b])
+}
 
-    /// 写出结束标签。
-    fn close(self, out: &mut String) {
-        for (set, tag) in self.tags().into_iter().rev() {
-            if set {
-                out.push_str(&format!("</{tag}>"));
-            }
-        }
-    }
-
-    /// 各样式是否打开及对应的 HTML 标签。
-    fn tags(self) -> [(bool, &'static str); 5] {
-        [
-            (self.bold, "b"),
-            (self.italic, "i"),
-            (self.strike, "s"),
-            (self.sup, "sup"),
-            (self.sub, "sub"),
-        ]
+/// 解析 `<w:jc w:val="center|right|left"/>`。
+fn parse_jc(ppr: Node<'_, '_>) -> Option<&'static str> {
+    match child(ppr, "jc").and_then(|n| attr(n, "val")) {
+        Some("center") => Some("center"),
+        Some("right" | "end") => Some("right"),
+        Some("left" | "start" | "both") => Some("left"),
+        _ => None,
     }
 }
 
@@ -267,6 +264,8 @@ struct Style {
     based: Option<String>,
     /// 大纲级别（0 起）；正文级别（9）记为 `None`。
     outline: Option<u8>,
+    /// 段落对齐（`center` / `right` / `left`）。
+    align: Option<&'static str>,
     /// 段落样式带的编号：编号实例和层级（未写层级时为 `None`）。
     num: Option<(String, Option<usize>)>,
     /// 字符格式。
@@ -307,6 +306,7 @@ impl Styles {
                 .and_then(|p| child(p, "outlineLvl"))
                 .and_then(|n| attr(n, "val")?.parse::<u8>().ok())
                 .filter(|&l| l < 9);
+            let align = ppr.and_then(parse_jc);
             let num = ppr.and_then(|p| child(p, "numPr")).and_then(|n| {
                 let id = child(n, "numId").and_then(|i| attr(i, "val"))?.to_owned();
                 let level = child(n, "ilvl").and_then(|i| attr(i, "val")?.parse::<usize>().ok());
@@ -322,6 +322,7 @@ impl Styles {
                     name: val("name").unwrap_or_default().to_lowercase(),
                     based: val("basedOn").map(str::to_owned),
                     outline,
+                    align,
                     num,
                     format,
                 },
@@ -363,6 +364,11 @@ impl Styles {
     fn quote(&self, id: &str) -> bool {
         self.find(id, |_, s| s.name.ends_with("quote").then_some(()))
             .is_some()
+    }
+
+    /// 段落样式 `id` 继承的对齐方式。
+    fn align(&self, id: &str) -> Option<&'static str> {
+        self.find(id, |_, s| s.align)
     }
 
     /// 段落样式 `id` 带的编号：编号实例、层级（未写时为 `None`）和写明编号的样式编号。
@@ -561,6 +567,11 @@ struct Block {
     list: Option<String>,
 }
 
+/// 脚注、尾注和批注互相引用的层数上限（层），更深的引用不转换。
+///
+/// 两层是脚注上的批注。损坏的文件里脚注可以引用自己，不限制时转换不会结束。
+const MAX_NOTE_DEPTH: usize = 2;
+
 /// 转换过程中的状态。
 struct Converter<'a, 'i> {
     /// docx 压缩包。
@@ -583,6 +594,8 @@ struct Converter<'a, 'i> {
     blocks: Vec<Block>,
     /// 脚注定义：引用标签和内容（Markdown），按首次引用的顺序。
     notes: Vec<(String, String)>,
+    /// 正在转换的脚注、尾注和批注的层数，见 [`MAX_NOTE_DEPTH`]。
+    note_depth: usize,
     /// 引用到的图片：地址和内容。
     media: Vec<(String, Arc<[u8]>)>,
     /// 段落中的文本框转换成的块：段落写完后接在它后面。
@@ -620,13 +633,24 @@ impl<'a, 'i> Converter<'a, 'i> {
         self.blocks.push(Block { text, list });
     }
 
-    /// 转换一个段落：标题、列表项、引用或普通段落；没有文字的段落不输出。
+    /// 转换一个段落：标题、列表项、引用、分隔线或普通段落；没有文字的段落不输出。
     fn paragraph(&mut self, p: Node<'a, 'i>) {
         let ppr = child(p, "pPr");
         let style = ppr
             .and_then(|n| child(n, "pStyle"))
             .and_then(|n| attr(n, "val"))
             .unwrap_or_default();
+        let align = ppr
+            .and_then(parse_jc)
+            .or_else(|| self.styles.align(style))
+            .filter(|&a| a != "left");
+        let has_bottom_rule = ppr
+            .and_then(|n| child(n, "pBdr"))
+            .and_then(|bdr| child(bdr, "bottom"))
+            .is_some_and(|b| !matches!(attr(b, "val"), Some("none" | "nil")));
+        let has_page_break = p
+            .descendants()
+            .any(|n| n.tag_name().name() == "br" && attr(n, "type") == Some("page"));
         let content = self.inline(p, Format::default());
         let pending = std::mem::take(&mut self.pending);
         let label = self.number_label(ppr, style);
@@ -638,18 +662,24 @@ impl<'a, 'i> Converter<'a, 'i> {
         let heading = outline.or_else(|| self.styles.heading(style));
         let text = content.trim();
         if text.is_empty() && label.is_none() {
+            if (has_bottom_rule || has_page_break)
+                && self.blocks.last().is_some_and(|b| b.text != "---")
+            {
+                self.push("---".to_owned(), None);
+            }
             self.blocks.extend(pending);
             return;
         }
         if let Some(level) = heading {
-            let mut out = "#".repeat(level.min(6));
-            out.push(' ');
+            let lvl = level.min(6);
+            let mut inner = String::new();
             if let Some((label, ..)) = &label {
-                escape(label, &mut out);
-                out.push(' ');
+                escape(label, &mut inner);
+                inner.push(' ');
             }
-            out.push_str(text);
-            self.push(out, None);
+            inner.push_str(&text.replace("<br>", " "));
+            let md = format!("{} {inner}", "#".repeat(lvl));
+            self.push(aligned_block(align, md), None);
         } else if let Some((label, level, bullet, num)) = label {
             let depth = match self.list_depth {
                 Some(prev) => level.min(prev + 1),
@@ -683,7 +713,13 @@ impl<'a, 'i> Converter<'a, 'i> {
         } else if self.styles.quote(style) {
             self.push(format!("> {text}"), None);
         } else {
-            self.push(text.to_owned(), None);
+            self.push(aligned_block(align, text.to_owned()), None);
+        }
+        if has_bottom_rule
+            && heading.is_none()
+            && self.blocks.last().is_some_and(|b| b.text != "---")
+        {
+            self.push("---".to_owned(), None);
         }
         for block in pending {
             self.push(block.text, None);
@@ -759,22 +795,6 @@ impl<'a, 'i> Converter<'a, 'i> {
     fn inline(&mut self, parent: Node<'a, 'i>, format: Format) -> String {
         let mut runs: Vec<(String, Format)> = Vec::new();
         let mut out = String::new();
-        // 相邻且样式相同的文字合并后再写标签，避免逐段开闭标签。
-        let flush = |runs: &mut Vec<(String, Format)>, out: &mut String| {
-            let mut i = 0;
-            while i < runs.len() {
-                let style = runs[i].1;
-                let mut text = String::new();
-                while i < runs.len() && runs[i].1 == style {
-                    text.push_str(&runs[i].0);
-                    i += 1;
-                }
-                style.open(out);
-                out.push_str(&text);
-                style.close(out);
-            }
-            runs.clear();
-        };
         for node in parent.children().filter(Node::is_element) {
             match node.tag_name().name() {
                 "r" => {
@@ -783,7 +803,7 @@ impl<'a, 'i> Converter<'a, 'i> {
                         if let Some(id) = child(rpr, "rStyle").and_then(|n| attr(n, "val")) {
                             style = self.styles.format(id, style);
                         }
-                        style = style.apply(rpr);
+                        style = apply_format(style, rpr);
                     }
                     for item in node.children().filter(Node::is_element) {
                         match item.tag_name().name() {
@@ -800,14 +820,14 @@ impl<'a, 'i> Converter<'a, 'i> {
                             }
                             "noBreakHyphen" => runs.push(("\\-".to_owned(), style)),
                             other => {
-                                flush(&mut runs, &mut out);
+                                flush_runs(&mut runs, &mut out);
                                 self.run_object(other, item, &mut out);
                             }
                         }
                     }
                 }
                 "hyperlink" => {
-                    flush(&mut runs, &mut out);
+                    flush_runs(&mut runs, &mut out);
                     let inner = self.inline(node, format);
                     let target = rel_attr(node, "id")
                         .and_then(|id| self.target(id))
@@ -820,30 +840,38 @@ impl<'a, 'i> Converter<'a, 'i> {
                     }
                 }
                 "ins" | "smartTag" | "customXml" | "fldSimple" | "bdo" | "dir" | "moveTo" => {
-                    flush(&mut runs, &mut out);
+                    flush_runs(&mut runs, &mut out);
                     out.push_str(&self.inline(node, format));
                 }
                 "sdt" => {
-                    flush(&mut runs, &mut out);
+                    flush_runs(&mut runs, &mut out);
                     if let Some(content) = child(node, "sdtContent") {
                         out.push_str(&self.inline(content, format));
                     }
                 }
-                "oMath" | "oMathPara" => {
-                    flush(&mut runs, &mut out);
-                    let math: String = node
-                        .descendants()
-                        .filter(|n| n.tag_name().name() == "t")
-                        .filter_map(|n| n.text())
-                        .collect();
-                    let mut text = String::new();
-                    escape(&math, &mut text);
-                    out.push_str(&format!("<i>{text}</i>"));
+                "oMath" => {
+                    flush_runs(&mut runs, &mut out);
+                    let latex = omml_to_latex(node, 0);
+                    let trimmed = latex.trim();
+                    if !trimmed.is_empty() {
+                        out.push_str(&format!("${trimmed}$"));
+                    }
+                }
+                "oMathPara" => {
+                    flush_runs(&mut runs, &mut out);
+                    let latex = omml_to_latex(node, 0);
+                    let trimmed = latex.trim();
+                    if !trimmed.is_empty() {
+                        self.pending.push(Block {
+                            text: format!("$$\n{trimmed}\n$$"),
+                            list: None,
+                        });
+                    }
                 }
                 _ => {}
             }
         }
-        flush(&mut runs, &mut out);
+        flush_runs(&mut runs, &mut out);
         out
     }
 
@@ -885,23 +913,28 @@ impl<'a, 'i> Converter<'a, 'i> {
         prefix: Option<String>,
         out: &mut String,
     ) {
-        let Some(note) = note else {
+        let Some(note) = note.filter(|_| self.note_depth < MAX_NOTE_DEPTH) else {
             return;
         };
-        let label = (self.notes.len() + 1).to_string();
+        // 先占住编号：内容里的引用（脚注上的批注）接着往后编。
+        let index = self.notes.len();
+        let label = (index + 1).to_string();
+        self.notes.push((label.clone(), String::new()));
         let mut text = String::new();
         if let Some(prefix) = prefix {
             escape(&prefix, &mut text);
         }
+        self.note_depth += 1;
         let paragraphs: Vec<String> = note
             .children()
             .filter(|n| n.tag_name().name() == "p")
             .map(|p| self.inline(p, Format::default()).trim().to_owned())
             .filter(|t| !t.is_empty())
             .collect();
+        self.note_depth -= 1;
         text.push_str(&paragraphs.join("<br>"));
         out.push_str(&format!("[^{label}]"));
-        self.notes.push((label, text));
+        self.notes[index].1 = text;
     }
 
     /// 转换 `<w:drawing>`、`<w:pict>` 中的图片、图表和文本框。
@@ -938,7 +971,10 @@ impl<'a, 'i> Converter<'a, 'i> {
                     .descendants()
                     .find(|n| n.tag_name().name() == "docPr")
                     .and_then(|n| attr(n, "title").or_else(|| attr(n, "descr")));
-                let block = self.chart(&path, title);
+                let block = Block {
+                    text: crate::ooxml::chart(self.archive, &path, title),
+                    list: None,
+                };
                 self.pending.insert(0, block);
             }
             return;
@@ -962,32 +998,12 @@ impl<'a, 'i> Converter<'a, 'i> {
             .and_then(|n| attr(n, "cx")?.parse::<u64>().ok())
             .map(|cx| cx / 9525)
             .filter(|&w| w > 0);
-        let name = path.rsplit('/').next().unwrap_or(&path).to_owned();
-        let ext = name
-            .rsplit_once('.')
-            .map(|(_, e)| e.to_ascii_lowercase())
-            .unwrap_or_default();
-        if !previewable_image(&ext) {
-            let message = t!(
-                "preview-docx-image-unsupported",
-                name = name.clone(),
-                format = ext.to_uppercase()
-            );
-            let mut text = String::new();
-            escape(&message, &mut text);
-            out.push_str(&format!("<i>{text}</i>"));
-            return;
-        }
-        if !self.media.iter().any(|(url, _)| *url == path)
-            && let Some(Ok(bytes)) = self.archive.read(&path)
-        {
-            self.media.push((path.clone(), bytes.into()));
-        }
-        let width = width.map_or(String::new(), |w| format!(" width=\"{w}\""));
-        out.push_str(&format!(
-            "<img src=\"{}\" alt=\"{}\"{width}>",
-            html_attr(&link_target(&path)),
-            html_attr(alt)
+        out.push_str(&image_markdown(
+            self.archive,
+            &mut self.media,
+            &path,
+            alt,
+            width,
         ));
     }
 
@@ -996,128 +1012,13 @@ impl<'a, 'i> Converter<'a, 'i> {
         self.rels.get(id).map(|(_, target)| target.clone())
     }
 
-    /// 转换包中 `path` 处的图表：饼图转换为 mermaid 饼图，分类不多的图表转换为表格，其余
-    /// 只列出标题和各组数据的名称。`fallback` 是图表对象上写的标题。
-    fn chart(&mut self, path: &str, fallback: Option<&str>) -> Block {
-        let block = |text: String| Block { text, list: None };
-        let Some(Ok(bytes)) = self.archive.read(path) else {
-            return block(String::new());
-        };
-        let Ok(doc) = parse(&bytes, path) else {
-            return block(String::new());
-        };
-        let root = doc.root_element();
-        // 图表本身的标题是 `<c:chart>` 的直接子元素；坐标轴的标题在各坐标轴之下，不取。
-        let title: String = child(root, "chart")
-            .and_then(|c| child(c, "title"))
-            .map(|t| {
-                t.descendants()
-                    .filter(|n| n.tag_name().name() == "t")
-                    .filter_map(|n| n.text())
-                    .collect()
-            })
-            .filter(|t: &String| !t.trim().is_empty())
-            .or_else(|| fallback.map(str::to_owned))
-            .unwrap_or_default();
-        let plot = root
-            .descendants()
-            .find(|n| n.tag_name().name().ends_with("Chart") && n.tag_name().name() != "chart");
-        let kind = plot.map(|p| p.tag_name().name()).unwrap_or_default();
-        let series: Vec<Series> = plot
-            .map(|p| {
-                p.children()
-                    .filter(|n| n.tag_name().name() == "ser")
-                    .map(Series::read)
-                    .collect()
-            })
-            .unwrap_or_default();
-        let categories = series.first().map_or(&[][..], |s| s.categories.as_slice());
-
-        // 饼图、圆环图：第一组数据画成 mermaid 饼图。
-        if matches!(kind, "pieChart" | "pie3DChart" | "doughnutChart")
-            && let Some(first) = series.first()
-            && !first.values.is_empty()
-        {
-            let quote = |s: &str| s.replace('"', "'");
-            let mut text = String::from("```mermaid\npie");
-            if !title.is_empty() {
-                text.push_str(&format!(" title {}", quote(&title)));
-            }
-            text.push('\n');
-            for (k, value) in first.values.iter().enumerate() {
-                let name = first
-                    .categories
-                    .get(k)
-                    .cloned()
-                    .unwrap_or_else(|| (k + 1).to_string());
-                text.push_str(&format!("    \"{}\" : {value}\n", quote(&name)));
-            }
-            text.push_str("```");
-            return block(text);
-        }
-
-        let mut heading = String::new();
-        let caption = if title.is_empty() {
-            t!("preview-docx-chart").to_owned()
-        } else {
-            t!("preview-docx-chart-titled", title = title.clone())
-        };
-        heading.push_str("<b>");
-        escape(&caption, &mut heading);
-        heading.push_str("</b>");
-
-        // 散点图没有分类；分类太多时表格过长。
-        let tabular = kind != "scatterChart"
-            && !categories.is_empty()
-            && categories.len() <= MAX_CHART_ROWS
-            && !series.is_empty();
-        if !tabular {
-            let names: Vec<String> = series
-                .iter()
-                .enumerate()
-                .map(|(k, s)| s.name.clone().unwrap_or_else(|| (k + 1).to_string()))
-                .collect();
-            let summary = t!(
-                "preview-docx-chart-series",
-                count = series.len().to_string(),
-                names = names.join("、")
-            );
-            let mut text = format!("> {heading}<br>");
-            escape(&summary, &mut text);
-            return block(text);
-        }
-        let cell = |s: &str| {
-            let mut out = String::new();
-            escape(s, &mut out);
-            out
-        };
-        let mut text = format!(
-            "{heading}\n\n| {} |",
-            cell(t!("preview-docx-chart-category"))
-        );
-        for (k, s) in series.iter().enumerate() {
-            let name = s.name.clone().unwrap_or_else(|| (k + 1).to_string());
-            text.push_str(&format!(" {} |", cell(&name)));
-        }
-        text.push_str("\n|");
-        text.push_str(&" --- |".repeat(series.len() + 1));
-        for (k, category) in categories.iter().enumerate() {
-            text.push_str(&format!("\n| {} |", cell(category)));
-            for s in &series {
-                let value = s.values.get(k).cloned().unwrap_or_default();
-                text.push_str(&format!(" {} |", cell(&value)));
-            }
-        }
-        block(text)
-    }
-
     /// 转换表格：合并的单元格留空，段落之间以换行分隔；只有一格的表格常用作框住一段内容，
     /// 转换为引用块。
     fn table(&mut self, tbl: Node<'a, 'i>) -> String {
         let mut rows: Vec<Vec<String>> = Vec::new();
-        for tr in tbl.children().filter(|n| n.tag_name().name() == "tr") {
+        for tr in wrapped(tbl, "tr") {
             let mut row = Vec::new();
-            for tc in tr.children().filter(|n| n.tag_name().name() == "tc") {
+            for tc in wrapped(tr, "tc") {
                 let tcpr = child(tc, "tcPr");
                 let span = tcpr.and_then(|p| child(p, "gridSpan"));
                 let span = crate::convert::span(span.and_then(|n| attr(n, "val")));
@@ -1135,34 +1036,7 @@ impl<'a, 'i> Converter<'a, 'i> {
             }
             rows.push(row);
         }
-        let columns = rows.iter().map(Vec::len).max().unwrap_or(0);
-        if columns == 0 {
-            return String::new();
-        }
-        if rows.len() == 1 && columns == 1 {
-            return rows[0][0]
-                .split("<br>")
-                .map(|line| format!("> {line}"))
-                .collect::<Vec<_>>()
-                .join("<br>\n");
-        }
-        let mut out = String::new();
-        for (k, row) in rows.iter().enumerate() {
-            out.push('|');
-            for c in 0..columns {
-                out.push(' ');
-                out.push_str(row.get(c).map_or("", String::as_str));
-                out.push_str(" |");
-            }
-            out.push('\n');
-            if k == 0 {
-                out.push('|');
-                out.push_str(&" --- |".repeat(columns));
-                out.push('\n');
-            }
-        }
-        out.pop();
-        out
+        format_table(&rows)
     }
 
     /// 转换单元格：各段落（含嵌套表格中的文字）以 `<br>` 连接成一行。
@@ -1229,52 +1103,214 @@ impl<'a, 'i> Converter<'a, 'i> {
     }
 }
 
-/// 图表中的一组数据。
-struct Series {
-    /// 数据组的名称。
-    name: Option<String>,
-    /// 各分类（散点图为横坐标）的文字。
-    categories: Vec<String>,
-    /// 各分类的数值，按图表中缓存的文字。
-    values: Vec<String>,
+/// Office Math（OMML）转换的最大递归层数，防止恶意嵌套公式耗尽栈空间。
+const MAX_OMML_DEPTH: usize = 32;
+
+/// 将常见 OMML 数学节点（分式、上下标、根号、求和/积分、括号组、矩阵）转换为 LaTeX 源码。
+fn omml_to_latex(node: Node<'_, '_>, depth: usize) -> String {
+    if depth > MAX_OMML_DEPTH {
+        return String::new();
+    }
+    let mut out = String::new();
+    for n in node.children().filter(Node::is_element) {
+        match n.tag_name().name() {
+            "r" => {
+                for t in n
+                    .children()
+                    .filter(|c| c.tag_name().name() == "t")
+                    .filter_map(|c| c.text())
+                {
+                    out.push_str(&t.replace('$', r"\$").replace('%', r"\%"));
+                }
+            }
+            "f" => {
+                let num = child(n, "num").map_or_else(String::new, |c| omml_to_latex(c, depth + 1));
+                let den = child(n, "den").map_or_else(String::new, |c| omml_to_latex(c, depth + 1));
+                out.push_str(&format!(r"\frac{{{num}}}{{{den}}}"));
+            }
+            "sSup" => {
+                let base = child(n, "e").map_or_else(String::new, |c| omml_to_latex(c, depth + 1));
+                let sup = child(n, "sup").map_or_else(String::new, |c| omml_to_latex(c, depth + 1));
+                out.push_str(&format!("{{{base}}}^{{{sup}}}"));
+            }
+            "sSub" => {
+                let base = child(n, "e").map_or_else(String::new, |c| omml_to_latex(c, depth + 1));
+                let sub = child(n, "sub").map_or_else(String::new, |c| omml_to_latex(c, depth + 1));
+                out.push_str(&format!("{{{base}}}_{{{sub}}}"));
+            }
+            "sSubSup" => {
+                let base = child(n, "e").map_or_else(String::new, |c| omml_to_latex(c, depth + 1));
+                let sub = child(n, "sub").map_or_else(String::new, |c| omml_to_latex(c, depth + 1));
+                let sup = child(n, "sup").map_or_else(String::new, |c| omml_to_latex(c, depth + 1));
+                out.push_str(&format!("{{{base}}}_{{{sub}}}^{{{sup}}}"));
+            }
+            "rad" => {
+                let deg = child(n, "deg")
+                    .map(|c| omml_to_latex(c, depth + 1))
+                    .filter(|s| !s.trim().is_empty());
+                let expr = child(n, "e").map_or_else(String::new, |c| omml_to_latex(c, depth + 1));
+                match deg {
+                    Some(d) => out.push_str(&format!(r"\sqrt[{d}]{{{expr}}}")),
+                    None => out.push_str(&format!(r"\sqrt{{{expr}}}")),
+                }
+            }
+            "nary" => {
+                let op = match child(n, "naryPr")
+                    .and_then(|pr| child(pr, "chr"))
+                    .and_then(|c| attr(c, "val"))
+                {
+                    Some("∑") => r"\sum",
+                    Some("∏") => r"\prod",
+                    Some("∮") => r"\oint",
+                    Some("∬") => r"\iint",
+                    _ => r"\int",
+                };
+                out.push_str(op);
+                if let Some(sub) = child(n, "sub")
+                    .map(|c| omml_to_latex(c, depth + 1))
+                    .filter(|s| !s.trim().is_empty())
+                {
+                    out.push_str(&format!("_{{{sub}}}"));
+                }
+                if let Some(sup) = child(n, "sup")
+                    .map(|c| omml_to_latex(c, depth + 1))
+                    .filter(|s| !s.trim().is_empty())
+                {
+                    out.push_str(&format!("^{{{sup}}}"));
+                }
+                if let Some(expr) = child(n, "e") {
+                    out.push(' ');
+                    out.push_str(&omml_to_latex(expr, depth + 1));
+                }
+            }
+            "d" => {
+                let dpr = child(n, "dPr");
+                let beg = dpr
+                    .and_then(|pr| child(pr, "begChr"))
+                    .and_then(|c| attr(c, "val"))
+                    .unwrap_or("(");
+                let end = dpr
+                    .and_then(|pr| child(pr, "endChr"))
+                    .and_then(|c| attr(c, "val"))
+                    .unwrap_or(")");
+                let parts: Vec<String> = n
+                    .children()
+                    .filter(|c| c.tag_name().name() == "e")
+                    .map(|c| omml_to_latex(c, depth + 1))
+                    .collect();
+                fn delim(s: &str) -> &str {
+                    match s {
+                        "" => ".",
+                        "{" => r"\{",
+                        "}" => r"\}",
+                        other => other,
+                    }
+                }
+                let open = delim(beg);
+                let close = delim(end);
+                out.push_str(&format!(r"\left{open}{}\right{close}", parts.join(", ")));
+            }
+            "m" => {
+                let rows: Vec<String> = n
+                    .children()
+                    .filter(|c| c.tag_name().name() == "mr")
+                    .map(|mr| {
+                        mr.children()
+                            .filter(|c| c.tag_name().name() == "e")
+                            .map(|e| omml_to_latex(e, depth + 1))
+                            .collect::<Vec<_>>()
+                            .join(" & ")
+                    })
+                    .collect();
+                out.push_str(&format!(
+                    r"\begin{{matrix}}{}\end{{matrix}}",
+                    rows.join(r" \\ ")
+                ));
+            }
+            "oMath" | "e" | "num" | "den" | "sup" | "sub" | "deg" | "func" | "fName" | "acc"
+            | "bar" | "box" | "borderBox" | "groupChr" | "limLow" | "limUpp" => {
+                out.push_str(&omml_to_latex(n, depth + 1));
+            }
+            _ => {}
+        }
+    }
+    out
 }
 
-impl Series {
-    /// 读取 `<c:ser>`：名称、分类与数值都取图表中缓存的值（`strCache`、`numCache`）。
-    fn read(ser: Node<'_, '_>) -> Series {
-        let points = |name: &str| -> Vec<String> {
-            let Some(node) = child(ser, name) else {
-                return Vec::new();
-            };
-            let mut points: Vec<(usize, String)> = node
-                .descendants()
-                .filter(|n| n.tag_name().name() == "pt")
-                .filter_map(|pt| {
-                    let idx = attr(pt, "idx")?.parse().ok()?;
-                    Some((idx, child(pt, "v")?.text()?.to_owned()))
-                })
-                .collect();
-            points.sort_by_key(|(idx, _)| *idx);
-            points.into_iter().map(|(_, v)| v).collect()
-        };
-        let name = child(ser, "tx").and_then(|tx| {
-            tx.descendants()
-                .find(|n| n.tag_name().name() == "v")
-                .and_then(|n| n.text())
-                .map(str::to_owned)
-        });
-        let categories = match points("cat") {
-            c if c.is_empty() => points("xVal"),
-            c => c,
-        };
-        let values = match points("val") {
-            v if v.is_empty() => points("yVal"),
-            v => v,
-        };
-        Series {
-            name,
-            categories,
-            values,
-        }
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn preserves_alignment_inline_styles_dividers_and_omml_math() {
+        let rels_root = br#"<?xml version="1.0" encoding="UTF-8"?>
+<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+  <Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="word/document.xml"/>
+</Relationships>"#;
+
+        let styles = br#"<?xml version="1.0" encoding="UTF-8"?>
+<w:styles xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">
+  <w:style w:type="paragraph" w:styleId="Title"><w:name w:val="Title"/></w:style>
+</w:styles>"#;
+
+        let doc_rels = br#"<?xml version="1.0" encoding="UTF-8"?>
+<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+  <Relationship Id="rIdS" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/>
+</Relationships>"#;
+
+        let document = br#"<?xml version="1.0" encoding="UTF-8"?>
+<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"
+            xmlns:m="http://schemas.openxmlformats.org/officeDocument/2006/math">
+  <w:body>
+    <w:p><w:pPr><w:pStyle w:val="Title"/><w:jc w:val="center"/></w:pPr><w:r><w:t>Jordan Smith</w:t></w:r></w:p>
+    <w:p><w:pPr><w:jc w:val="center"/></w:pPr>
+      <w:r><w:rPr><w:u w:val="single"/><w:color w:val="2563EB"/></w:rPr><w:t>Rust</w:t></w:r>
+      <w:r><w:t> </w:t></w:r>
+      <w:r><w:rPr><w:highlight w:val="yellow"/></w:rPr><w:t>Note</w:t></w:r>
+      <w:r><w:t> </w:t></w:r>
+      <w:r><w:rPr><w:rFonts w:ascii="Consolas"/></w:rPr><w:t>cargo test</w:t></w:r>
+    </w:p>
+    <w:p><w:pPr><w:pBdr><w:bottom w:val="single"/></w:pBdr></w:pPr></w:p>
+    <w:p>
+      <w:r><w:t>Formula: </w:t></w:r>
+      <m:oMath>
+        <m:f><m:num><m:r><m:t>a</m:t></m:r></m:num><m:den><m:r><m:t>b</m:t></m:r></m:den></m:f>
+        <m:r><m:t>+</m:t></m:r>
+        <m:sSup><m:e><m:r><m:t>x</m:t></m:r></m:e><m:sup><m:r><m:t>2</m:t></m:r></m:sup></m:sSup>
+      </m:oMath>
+    </w:p>
+  </w:body>
+</w:document>"#;
+
+        let zip = crate::zip::build(
+            &[
+                ("_rels/.rels", rels_root),
+                ("word/document.xml", document),
+                ("word/_rels/document.xml.rels", doc_rels),
+                ("word/styles.xml", styles),
+            ],
+            false,
+        );
+        let converted = convert(&zip).expect("valid docx");
+        assert!(
+            converted
+                .markdown
+                .contains("<div align=\"center\">\n\n# Jordan Smith\n\n</div>")
+        );
+        assert!(
+            converted
+                .markdown
+                .contains("<span style=\"color: #2563eb\"><u>Rust</u></span>")
+        );
+        assert!(converted.markdown.contains("<mark>Note</mark>"));
+        assert!(converted.markdown.contains("<code>cargo test</code>"));
+        assert!(converted.markdown.contains("\n\n---\n\n"));
+        assert!(converted.markdown.contains(r"$\frac{a}{b}+{x}^{2}$"));
+        let doc = crate::markdown::parse(&converted.markdown);
+        assert!(matches!(
+            doc.blocks.first(),
+            Some(crate::markdown::Block::Heading(1, inl))
+                if inl.align == crate::markdown::Align::Center && inl.text == "Jordan Smith"
+        ));
     }
 }

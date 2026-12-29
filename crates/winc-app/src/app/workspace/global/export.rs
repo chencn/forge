@@ -68,11 +68,6 @@ impl App {
         let index = self.editor.open_untitled_with(&title, text);
         let doc = &self.editor.documents[index];
         let (id, revision) = (doc.id, doc.revision);
-        let open: HashSet<DocumentId> = self.editor.documents.iter().map(|d| d.id).collect();
-        self.panels
-            .global
-            .result_editors
-            .retain(|doc_id, _| open.contains(doc_id));
         if !targets.is_empty() {
             self.panels.global.result_editors.insert(
                 id,

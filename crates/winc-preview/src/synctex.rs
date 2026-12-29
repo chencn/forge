@@ -26,6 +26,8 @@ pub struct Synctex {
     /// 输入文件的编号和路径（按编译时的工作目录解析）。
     inputs: Vec<(u32, PathBuf)>,
     records: Vec<Record>,
+    /// 按输入文件、记录类型和行号排列的下标，每行只保留最靠前的位置。
+    by_line: Vec<usize>,
 }
 
 impl Synctex {
@@ -109,31 +111,68 @@ impl Synctex {
                 _ => {}
             }
         }
+        let records = &out.records;
+        let key = |i: usize| {
+            let r = &records[i];
+            (r.input, r.content, r.line)
+        };
+        out.by_line = (0..records.len()).collect();
+        out.by_line.sort_unstable_by_key(|&i| key(i));
+        out.by_line.dedup_by(|a, b| {
+            if key(*a) != key(*b) {
+                return false;
+            }
+            let position = |i: usize| (records[i].page, records[i].v, i);
+            if position(*a) < position(*b) {
+                *b = *a;
+            }
+            true
+        });
+        out.by_line.shrink_to_fit();
         out
     }
 
     /// 返回文件 `file` 第 `line` 行（从 1 起）的位置：（页，从 0 起；横，纵）。
     pub fn forward(&self, file: &Path, line: usize) -> Option<(usize, f32, f32)> {
         let file = normalize(file);
-        let tags: Vec<u32> = (self.inputs.iter())
-            .filter(|(_, path)| *path == file)
-            .map(|(tag, _)| *tag)
-            .collect();
+        let groups = || {
+            self.inputs
+                .iter()
+                .filter(|(_, path)| *path == file)
+                .map(|&(tag, _)| {
+                    let start = self
+                        .by_line
+                        .partition_point(|&i| self.records[i].input < tag);
+                    let end = self
+                        .by_line
+                        .partition_point(|&i| self.records[i].input <= tag);
+                    &self.by_line[start..end]
+                })
+        };
         let line = line as u32;
         // 盒子的行号不可靠，有内容的记录时只看内容。
-        let content = (self.records.iter()).any(|r| r.content && tags.contains(&r.input));
-        let ours = || {
-            (self.records.iter())
-                .filter(|r| tags.contains(&r.input) && r.line > 0 && (r.content || !content))
+        let content = groups().any(|ids| ids.last().is_some_and(|&i| self.records[i].content));
+        let rank = |i: usize| {
+            let r = &self.records[i];
+            (r.line > line, r.line.abs_diff(line), r.page, r.v, i)
         };
-        let before = ours().filter(|r| r.line <= line).map(|r| r.line).max();
-        let after = || ours().filter(|r| r.line > line).map(|r| r.line).min();
-        let target = before.or_else(after)?;
-        let first = ours().filter(|r| r.line == target).min_by(|a, b| {
-            (a.page, a.v)
-                .partial_cmp(&(b.page, b.v))
-                .unwrap_or(std::cmp::Ordering::Equal)
-        })?;
+        let best = groups()
+            .filter_map(|ids| {
+                let start = ids.partition_point(|&i| {
+                    let r = &self.records[i];
+                    (content && !r.content) || r.line == 0
+                });
+                let lines = &ids[start..];
+                // 取不超过目标行的最后一行，目标行之前没有记录时取首行。
+                let end = lines.partition_point(|&i| self.records[i].line <= line);
+                lines.get(end.saturating_sub(1)).copied()
+            })
+            .min_by(|&a, &b| {
+                rank(a)
+                    .partial_cmp(&rank(b))
+                    .unwrap_or(std::cmp::Ordering::Equal)
+            })?;
+        let first = &self.records[best];
         Some((first.page.saturating_sub(1) as usize, first.h, first.v))
     }
 

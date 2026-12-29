@@ -9,6 +9,7 @@
 use std::io::{BufReader, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
+use std::sync::{Mutex, PoisonError};
 
 use winc_i18n::t;
 
@@ -24,6 +25,17 @@ const SLACK: u32 = 2;
 /// 交给 `pdfinfo` 的末页页号，大于页数时按页数处理。给出末页时各版本都逐页输出带页号的大小。
 const LAST_PAGE: &str = "2147483647";
 
+/// 各文档的临时文件的路径。[`remove_temporary`] 之后为 `None`，不再创建临时文件。
+static TEMPORARY: Mutex<Option<Vec<PathBuf>>> = Mutex::new(Some(Vec::new()));
+
+/// 删除所有文档的临时文件，之后不能再打开内存中的 PDF。
+pub(super) fn remove_temporary() {
+    let mut paths = TEMPORARY.lock().unwrap_or_else(PoisonError::into_inner);
+    for path in paths.take().into_iter().flatten() {
+        let _ = winc_backend::fs::remove_file(&path);
+    }
+}
+
 /// 用 poppler-utils 打开的 PDF 文档。
 pub(super) struct Document {
     /// 交给工具的文件路径。
@@ -38,6 +50,10 @@ impl Drop for Document {
     fn drop(&mut self) {
         if self.temporary {
             let _ = winc_backend::fs::remove_file(&self.path);
+            let mut paths = TEMPORARY.lock().unwrap_or_else(PoisonError::into_inner);
+            if let Some(paths) = paths.as_mut() {
+                paths.retain(|path| *path != self.path);
+            }
         }
     }
 }
@@ -61,8 +77,15 @@ impl Document {
     /// 把内存中的 PDF 内容 `bytes` 写进临时文件后打开，返回文档和各页大小。
     pub(super) fn from_bytes(bytes: &[u8]) -> Result<(Document, Vec<PageSize>), String> {
         let dir = std::env::temp_dir();
+        // 创建和登记之间不释放锁，退出时不会漏掉刚创建的文件。
+        let mut paths = TEMPORARY.lock().unwrap_or_else(PoisonError::into_inner);
+        let Some(live) = paths.as_mut() else {
+            return Err(t!("preview-pdf-invalid").to_owned());
+        };
         let (path, mut file) =
             winc_backend::local::create_temporary(&dir, "pdf", true).map_err(|e| e.to_string())?;
+        live.push(path.clone());
+        drop(paths);
         // 先建文档再写入：写入失败时临时文件随文档删除。
         let doc = Document {
             path,

@@ -38,12 +38,7 @@ pub(in crate::view) fn draw_outline(app: &mut App, frame: &mut Frame<'_>) {
     let mut hits = Vec::new();
     // 在辅助栏中时画在面板的卡片上，标签就是标题，没有标题行。
     if !app.outline_docked() {
-        let p = &*app.palette;
-        let clip = app.layout.sidebar.intersect(section);
-        // 文件树滚到底时最后几行延伸到大纲下方：先铺侧栏底色遮住它们，再画分隔线。
-        frame.surface_clipped(section, 0.0, p.sidebar_bg, clip);
-        let line = Rect::new(section.x, section.y, section.w, 1.0);
-        frame.rect_clipped(line, 0.0, p.separator, clip);
+        let clip = draw_base(app, frame, section);
         draw_header(app, frame, clip, &mut hits);
     }
 
@@ -60,6 +55,78 @@ pub(in crate::view) fn draw_outline(app: &mut App, frame: &mut Frame<'_>) {
     app.hits.outline = hits;
 }
 
+/// 绘制大纲下面的插件收缩栏：各栏的标题行，以及展开时的插件页面。
+pub(in crate::view) fn draw_sections(app: &mut App, frame: &mut Frame<'_>) {
+    for index in 0..app.panels.sections.placed.len() {
+        let section = &app.panels.sections.placed[index];
+        let body = section.body();
+        let clip = draw_base(app, frame, section.rect);
+        let band = header_band(section.header());
+        let hovered = app.pointer.hover == Hover::Section(index);
+        draw_title(
+            app,
+            frame,
+            (band, clip),
+            &section.title,
+            section.share,
+            hovered,
+        );
+        if let Some(doc) = app.section_page(index) {
+            crate::view::plugin_page::draw_panel(app, frame, doc, body);
+        }
+    }
+}
+
+/// 在文件树下方的 `section` 铺侧栏底色并画上沿的分隔线，返回裁剪区域。文件树滚到底时最后几行
+/// 延伸到这里，由底色遮住。
+fn draw_base(app: &App, frame: &mut Frame<'_>, section: Rect) -> Rect {
+    let clip = app.layout.sidebar.intersect(section);
+    frame.surface_clipped(section, 0.0, app.palette.sidebar_bg, clip);
+    let line = Rect::new(section.x, section.y, section.w, 1.0);
+    frame.rect_clipped(line, 0.0, app.palette.separator, clip);
+    clip
+}
+
+/// 标题行 `header` 中铺悬停底色、放文字的一条。
+fn header_band(header: Rect) -> Rect {
+    Rect::new(
+        header.x + 8.0,
+        header.y + OUTLINE_TOP,
+        (header.w - 16.0).max(0.0),
+        (header.h - OUTLINE_TOP - OUTLINE_GAP).max(0.0),
+    )
+}
+
+/// 在标题行的 `band` 中绘制箭头和标题 `title`，裁剪到 `clip`。箭头随展开的比例 `share` 从朝右
+/// 转到朝下。
+fn draw_title(
+    app: &App,
+    frame: &mut Frame<'_>,
+    (band, clip): (Rect, Rect),
+    title: &str,
+    share: f32,
+    hovered: bool,
+) {
+    let p = &*app.palette;
+    if hovered {
+        let shade = Rect::new(band.x, band.y + 1.0, band.w, band.h - 2.0);
+        frame.rect_clipped(shade, RADIUS_ROW, p.hover, clip);
+    }
+    let center = (band.x + ARROW, band.y + band.h / 2.0);
+    icons::chevron_turned(frame, center, 6.0, share * FRAC_PI_2, p.text_dim, clip);
+    let size = app.fonts.ui_small;
+    let title = ellipsize(frame, title, size, (band.w - TITLE - 8.0).max(0.0));
+    label(
+        frame,
+        app,
+        size,
+        (band.x + TITLE, band),
+        &title,
+        p.text_muted,
+        clip,
+    );
+}
+
 /// 绘制文件树下方大纲的标题行：箭头、「大纲」和右端的「全部展开」「全部折叠」。
 fn draw_header(
     app: &App,
@@ -67,14 +134,7 @@ fn draw_header(
     clip: Rect,
     hits: &mut Vec<(Rect, OutlineTarget)>,
 ) {
-    let p = &*app.palette;
-    let header = app.outline_header();
-    let band = Rect::new(
-        header.x + 8.0,
-        header.y + OUTLINE_TOP,
-        (header.w - 16.0).max(0.0),
-        (header.h - OUTLINE_TOP - OUTLINE_GAP).max(0.0),
-    );
+    let band = header_band(app.outline_header());
     let fold = (app.panels.outline.open && !app.panels.outline.items.is_empty()).then(|| {
         let y = band.y + (band.h - BUTTON_SMALL) / 2.0;
         Rect::new(band.right() - BUTTON_SMALL, y, BUTTON_SMALL, BUTTON_SMALL)
@@ -84,12 +144,6 @@ fn draw_header(
         hits.push((button, OutlineTarget::FoldAll));
     }
     let hovered = app.pointer.hover == Hover::Outline(OutlineTarget::Header);
-    if hovered {
-        let shade = Rect::new(band.x, band.y + 1.0, band.w, band.h - 2.0);
-        frame.rect_clipped(shade, RADIUS_ROW, p.hover, clip);
-    }
-    let cy = band.y + band.h / 2.0;
-    // 箭头随展开的进度从朝右转到朝下。
     let open = f32::from(u8::from(app.panels.outline.open));
     let share = app.panels.outline.motion.map_or(open, |(_, clock)| {
         let progress = clock.progress();
@@ -99,19 +153,8 @@ fn draw_header(
             1.0 - progress
         }
     });
-    let turned = share * FRAC_PI_2;
-    icons::chevron_turned(frame, (band.x + ARROW, cy), 6.0, turned, p.text_dim, clip);
     let title = t!("workspace-outline-title");
-    let size = app.fonts.ui_small;
-    label(
-        frame,
-        app,
-        size,
-        (band.x + TITLE, band),
-        title,
-        p.text_muted,
-        clip,
-    );
+    draw_title(app, frame, (band, clip), title, share, hovered);
     hits.push((band, OutlineTarget::Header));
 }
 

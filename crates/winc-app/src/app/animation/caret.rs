@@ -38,6 +38,8 @@ const SAME_SPOT: f32 = 0.1;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct CaretKey {
     doc: DocumentId,
+    /// 差异视图中光标所在的一侧和一段，其他视图中为 0。
+    pane: usize,
     pos: usize,
 }
 
@@ -55,10 +57,16 @@ impl CaretTarget {
     /// 返回文档 `doc` 中位置 `pos`（见 [`CaretKey`]）处的光标矩形 `rect`。
     pub(crate) fn new(doc: DocumentId, pos: usize, rect: Rect, follow_scroll: bool) -> Self {
         Self {
-            key: CaretKey { doc, pos },
+            key: CaretKey { doc, pane: 0, pos },
             rect,
             follow_scroll,
         }
+    }
+
+    /// 光标位于差异视图的 `pane`（见 [`CaretKey`]）：换到另一处时直接跳到目标。
+    pub(crate) fn in_pane(mut self, pane: usize) -> Self {
+        self.key.pane = pane;
+        self
     }
 }
 
@@ -119,8 +127,8 @@ impl CaretMotion {
             *self = CaretMotion::at(target);
             return target.rect;
         }
-        if self.key.doc != target.key.doc {
-            // 换了文档：直接到新位置。
+        if (self.key.doc, self.key.pane) != (target.key.doc, target.key.pane) {
+            // 换了文档或差异的一侧、一段：直接到新位置。
             *self = CaretMotion::at(target);
             return target.rect;
         }

@@ -30,15 +30,19 @@ pub struct DisplayLink {
 }
 
 impl DisplayLink {
-    /// 创建一个处于暂停状态的显示链接，每次刷新调用 `tick`；`refresh` 为屏幕的刷新间隔。
+    /// 创建一个处于暂停状态的显示链接，每次刷新调用 `tick`。`refresh` 返回窗口所在屏幕的刷新
+    /// 间隔，在后台线程上调用。
     ///
     /// 无法启动后台线程时返回 `None`，由调用方按计时器安排动画帧。
-    pub fn new(refresh: Duration, tick: impl Fn() + Send + 'static) -> Option<DisplayLink> {
+    pub fn new(
+        refresh: impl Fn() -> Duration + Send + 'static,
+        tick: impl Fn() + Send + 'static,
+    ) -> Option<DisplayLink> {
         let shared = Arc::new((Mutex::new(State::default()), Condvar::new()));
         let state = Arc::clone(&shared);
         let thread = std::thread::Builder::new()
             .name("winc-display-link".into())
-            .spawn(move || run(&state, refresh, &tick))
+            .spawn(move || run(&state, &refresh, &tick))
             .ok()?;
         Some(DisplayLink {
             shared,
@@ -77,12 +81,15 @@ impl Drop for DisplayLink {
 /// 后台线程：运行时每等到一次合成调用一次 `tick`，暂停时等待。
 ///
 /// 没有待合成的内容时 `DwmFlush` 可能立即返回；两次唤醒的间隔短于半个刷新间隔时，休眠至满
-/// 一个刷新间隔，避免空转。
+/// 一个刷新间隔，避免空转。刷新间隔在每次开始运行时重新读取：窗口可能已移到另一块屏幕，屏幕的
+/// 刷新率也可能已改变。
 #[allow(unsafe_code)] // DwmFlush
-fn run(shared: &(Mutex<State>, Condvar), refresh: Duration, tick: &dyn Fn()) {
+fn run(shared: &(Mutex<State>, Condvar), refresh: &dyn Fn() -> Duration, tick: &dyn Fn()) {
     let (lock, signal) = shared;
     let mut last = Instant::now();
+    let mut interval = refresh();
     loop {
+        let mut waited = false;
         {
             let Ok(mut state) = lock.lock() else {
                 return;
@@ -92,16 +99,20 @@ fn run(shared: &(Mutex<State>, Condvar), refresh: Duration, tick: &dyn Fn()) {
                     return;
                 };
                 state = next;
+                waited = true;
             }
             if state.stop {
                 return;
             }
         }
+        if waited {
+            interval = refresh();
+        }
         // SAFETY: `DwmFlush` 没有参数，只阻塞调用线程直到下一次合成。
         let flushed = unsafe { DwmFlush() } >= 0;
         let since = last.elapsed();
-        if !flushed || since < refresh / 2 {
-            std::thread::sleep(refresh.saturating_sub(since));
+        if !flushed || since < interval / 2 {
+            std::thread::sleep(interval.saturating_sub(since));
         }
         last = Instant::now();
         tick();

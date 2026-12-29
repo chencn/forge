@@ -3,6 +3,8 @@
 #[cfg(test)]
 mod tests;
 
+use std::collections::HashSet;
+use std::ffi::OsStr;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -11,6 +13,8 @@ use std::sync::{Mutex, PoisonError};
 use winc_i18n::t;
 
 use winc_backend::fs::Kind;
+
+use crate::background::{REMOTE_TOGETHER, together};
 
 /// 一次复制的进度和取消的入口：执行复制的线程写入，界面线程读取和取消。
 #[derive(Debug, Default)]
@@ -149,6 +153,23 @@ fn copy_top(
     skips: Option<&mut Skips>,
 ) -> io::Result<()> {
     let meta = winc_backend::fs::symlink_metadata(from)?;
+    if meta.is_dir()
+        && let Some(dir) = to.parent()
+        && crate::host::same_host(from, dir)
+    {
+        let inside = if winc_backend::is_remote(from) {
+            use winc_backend::fs::remote_directory;
+            remote_directory(dir)?.starts_with(remote_directory(from)?)
+        } else {
+            crate::paste::inside(dir, from)
+        };
+        if inside {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                t!("editor-paste-into-itself"),
+            ));
+        }
+    }
     copying.begin(
         crate::display_name(from).into_owned(),
         meta.is_file().then_some(meta.len),
@@ -185,10 +206,22 @@ fn copy_tree(
         return winc_backend::fs::copy_watched(from, to, &watch).map(drop);
     }
     winc_backend::fs::create_dir(to)?;
+    let host = |path| winc_backend::locate(path).map(|at| at.target);
+    if skips.is_none() && host(from).is_some_and(|target| host(to) == Some(target)) {
+        return copy_children(from, to, links, copying);
+    }
+    // 下载时逐项核对换算后的名字。其余目录只在名字忽略大小写后重复时查询目标。
+    let check_names = winc_backend::is_remote(from) && !winc_backend::is_remote(to);
+    let mut names = HashSet::new();
     for entry in winc_backend::fs::read_dir(from)? {
         let entry = entry?;
         let path = entry.path();
-        let target = to.join(winc_backend::carry_name(&entry.name, from, to));
+        let name = winc_backend::carry_name(&entry.name, from, to);
+        let target = if check_names {
+            super::tree::free_name(to, Path::new(&name))
+        } else {
+            child_target(to, &name, &mut names)
+        };
         let Some(skips) = skips.as_deref_mut() else {
             copy_tree(&path, &target, entry.kind, links, copying, None)?;
             continue;
@@ -209,6 +242,45 @@ fn copy_tree(
         }
     }
     Ok(())
+}
+
+/// 在新建目录中分配名字。可能重名时由目标文件系统判断，改名后的名字也记入集合。
+fn child_target(dir: &Path, name: &OsStr, names: &mut HashSet<String>) -> PathBuf {
+    if names.insert(name.to_string_lossy().to_lowercase()) {
+        return dir.join(name);
+    }
+    let target = super::tree::free_name(dir, Path::new(name));
+    if let Some(actual) = target.file_name() {
+        names.insert(actual.to_string_lossy().to_lowercase());
+    }
+    target
+}
+
+/// 把目录 `from` 中的各项复制到同一台远端主机上已建立的目录 `to`。
+///
+/// 内容不经过本机，每个文件只是等一次应答：其中的文件先同时复制，之后逐项复制子目录和其余各项。
+/// 一个文件出错或复制被取消后不再开始复制其他文件，返回时已开始的都已结束。
+fn copy_children(from: &Path, to: &Path, links: Links, copying: &Copying) -> io::Result<()> {
+    let entries: Vec<_> = winc_backend::fs::read_dir(from)?.collect::<io::Result<_>>()?;
+    let mut names = HashSet::new();
+    let (files, rest): (Vec<_>, Vec<_>) = entries.iter().partition(|entry| {
+        entry.kind.is_file() && names.insert(entry.name.to_string_lossy().to_lowercase())
+    });
+    let failed = AtomicBool::new(false);
+    let copied = together(files.len(), REMOTE_TOGETHER, |index| {
+        if failed.load(Ordering::Relaxed) {
+            return Ok(());
+        }
+        let entry = files[index];
+        let target = to.join(&entry.name);
+        copy_tree(&entry.path(), &target, entry.kind, links, copying, None)
+            .inspect_err(|_| failed.store(true, Ordering::Relaxed))
+    });
+    copied.into_iter().collect::<io::Result<()>>()?;
+    rest.into_iter().try_for_each(|entry| {
+        let target = child_target(to, &entry.name, &mut names);
+        copy_tree(&entry.path(), &target, entry.kind, links, copying, None)
+    })
 }
 
 /// 符号链接复制失败的错误 `error` 表明该链接无法跨主机传输时，返回用于提示的原因；其他错误

@@ -65,6 +65,12 @@ impl<'a> Writer<'a> {
         self.raw(v);
     }
 
+    /// 写入可选的字节段：先写是否存在，再写带长度前缀的字节（不存在时为空）。
+    pub(super) fn opt_bytes(&mut self, v: Option<&[u8]>) {
+        self.bool(v.is_some());
+        self.bytes(v.unwrap_or_default());
+    }
+
     /// 写入尺寸：列数、行数、宽、高各一个小端 `u16`。
     pub(super) fn size(&mut self, size: Size) {
         self.u16(size.cols);
@@ -462,6 +468,17 @@ impl<'a> Reader<'a> {
     pub(super) fn bytes(&mut self) -> Result<&'a [u8], DecodeError> {
         let len = self.u32()? as usize;
         self.take(len)
+    }
+
+    /// 读一段可选的字节。
+    ///
+    /// # Errors
+    ///
+    /// 数据被截断或标志字节非法时返回 [`DecodeError`]。
+    pub(super) fn opt_bytes(&mut self) -> Result<Option<Vec<u8>>, DecodeError> {
+        let has = self.bool()?;
+        let bytes = self.bytes()?.to_vec();
+        Ok(has.then_some(bytes))
     }
 
     /// 读一段 UTF-8 文字。

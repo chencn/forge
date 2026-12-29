@@ -8,7 +8,7 @@ use std::sync::mpsc::Receiver;
 
 use crate::json::Value;
 #[cfg(unix)]
-use crate::transport::{Launch, Setup};
+use crate::transport::{LOG_BYTES, Launch, Setup};
 use crate::{PositionEncoding, Range, transport};
 
 use super::*;
@@ -55,14 +55,21 @@ impl Fake {
         let send = client.send.clone();
         let shared = Arc::clone(&client.shared);
         std::thread::spawn(move || {
-            let result = reader::run(client_in, &send, &shared, Some(&root), FOLDER);
+            let files = files::FileWatch::new(
+                root,
+                "file:///work",
+                None,
+                send.clone(),
+                Arc::clone(&shared),
+            );
+            let result = reader::run(client_in, &send, &shared, files, FOLDER);
             let _ = send.send(Input::Closed(result));
         });
         let shared = Arc::clone(&client.shared);
         std::thread::spawn(move || {
             let result = writer::run(
                 client_out,
-                &writer::initialize("file:///work", FOLDER, None, true, Some(1)),
+                &writer::initialize("file:///work", FOLDER, None, Some(1)),
                 &input,
                 &shared,
             );
@@ -180,11 +187,18 @@ fn reader_validates_the_whole_frame_and_keeps_first_rpc_fields() {
         "extra":[1,]
     }"#;
     transport::write(&mut frames, invalid).unwrap();
+    let files = files::FileWatch::new(
+        "/work".into(),
+        "file:///work",
+        None,
+        client.send.clone(),
+        Arc::clone(&client.shared),
+    );
     reader::run(
         frames.as_slice(),
         &client.send,
         &client.shared,
-        Some(Path::new("/work")),
+        files,
         FOLDER,
     )
     .unwrap();

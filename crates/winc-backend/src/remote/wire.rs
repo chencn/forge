@@ -16,12 +16,16 @@ use crate::fs::{Kind, Metadata, Stamp, Unix};
 /// 不一致说明远端的程序不是这一版安装包上传的。
 ///
 /// 只在已发布的版本之后帧的格式或含义有变化时加一，与本程序的版本号无关。
-pub(crate) const VERSION: u32 = 4;
-/// 输出按需发送的命令尚未被读走的标准输出的上限（字节，256 KiB）。
+pub(crate) const VERSION: u32 = 6;
+/// 普通保存超过此字节数后，双方启用分块确认。
+pub(super) const UPLOAD_MAX: usize = 64 << 20;
+/// 输出按需发送的命令尚未被读走的输出的上限（字节，256 KiB）。
 ///
 /// 对端发出该字节数之后等本机读走再发（[`kind::CREDIT`]），未读的输出不会在本机越积越多，
 /// 也不会在高延迟或丢包的 SSH 连接发送缓冲中堆积数 MiB 导致前台目录列表、打开文件被队头阻塞。
 pub(crate) const WINDOW: usize = 256 << 10;
+/// 端口转发上传方向每帧至少消耗的流控额度（4 KiB），确保即便发送 1 字节小包也无法撑爆服务端有界队列。
+pub(crate) const TUNNEL_UPLOAD_CHARGE: usize = 4096;
 /// 一次读取请求最多返回的字节数（字节，1 MiB）。
 ///
 /// 取值由两方面约束：单帧在发送完之前占用连接，过大时其他请求等待的时间变长；过小时读取一个
@@ -53,7 +57,7 @@ pub(crate) mod kind {
     pub(crate) const EXEC: u8 = 6;
     /// 取消请求号相同的 [`EXEC`]：没有载荷，没有应答；被取消的命令以错误结束。
     pub(crate) const CANCEL: u8 = 7;
-    /// 允许请求号相同、输出按需发送的 [`EXEC`] 再发送若干字节的标准输出：载荷是字节数
+    /// 允许请求号相同、输出按需发送的 [`EXEC`] 再发送若干字节的输出：载荷是字节数
     /// （`u32`），没有应答。见 [`WINDOW`](super::WINDOW)。
     pub(crate) const CREDIT: u8 = 26;
     /// 写入请求号相同、保持输入打开的 [`EXEC`] 的标准输入：载荷是要写入的字节，没有应答。
@@ -64,6 +68,18 @@ pub(crate) mod kind {
     /// 建立成功后以若干 [`CHUNK`] 返回远端发来的数据（受 [`CREDIT`] 流控），收到远端 EOF 后
     /// 应答 [`OK`]；客户端发来的数据与半关闭沿用 [`INPUT`] / [`INPUT_END`]，中止沿用 [`CANCEL`]。
     pub(crate) const CONNECT: u8 = 29;
+    /// 限定范围的文件操作，载荷为路径、工作区、大小上限和可选的写入内容。
+    pub(crate) const FILE: u8 = 30;
+    /// 有时限的请求，末段附带原类型及剩余纳秒数。
+    pub(crate) const TIMED: u8 = 31;
+    /// 查询服务进程启动以来的纳秒数。
+    pub(crate) const CLOCK: u8 = 32;
+    /// 末段附带服务端单调时钟上的截止时刻。
+    pub(crate) const EXEC_UNTIL: u8 = 33;
+    /// 同一次打开返回真实路径、文件信息和首段内容。
+    pub(crate) const OPEN: u8 = 34;
+    /// 文件写入的末段附带服务端单调时钟上的截止时刻。
+    pub(crate) const FILE_UNTIL: u8 = 35;
     /// 读取符号链接的目标：载荷是路径，应答是目标的原始字节。
     pub(crate) const READ_LINK: u8 = 8;
     /// 创建目录：载荷是路径和是否连同各级上级目录一起创建（`u8`），应答为空。
@@ -81,13 +97,17 @@ pub(crate) mod kind {
     /// 删除文件：载荷是路径，应答为空。
     pub(crate) const REMOVE_FILE: u8 = 15;
     /// 开始一次保存：载荷是路径、是否写入字节序标记（`u8`）、内容是否全部在内存中（`u8`）。
+    /// 受版本约束的保存另附内容长度（`u64`）。
     /// 没有应答，其后是同一请求号的若干 [`SAVE_DATA`] 和一个 [`SAVE_END`]。
     pub(crate) const SAVE_BEGIN: u8 = 16;
-    /// 保存的一段内容：载荷是数据。没有应答。
+    /// 保存的一段内容。受版本约束或超过内存额度时以空的 `CHUNK` 确认收到该段。
     pub(crate) const SAVE_DATA: u8 = 17;
     /// 结束一次保存：载荷是是否写入（`u8`，为 0 时丢弃已收到的内容）。应答是结果（`u8`，见
-    /// [`SAVED`] 等）；为 [`SAVED`] 时其后是写入后的文件信息。
+    /// [`SAVED`] 等）。为 [`SAVED`] 时其后是写入后的文件信息。
+    /// 受版本约束时载荷为内容为空的限时文件写入请求，应答仅含文件信息。
     pub(crate) const SAVE_END: u8 = 18;
+    /// 提交保存并在文件信息后返回解析出的路径。可附上传前的存在标志和已有文件的信息。
+    pub(crate) const SAVE_RESOLVED: u8 = 2;
     /// 删除文件，或目录连同其中的全部内容：载荷是路径，应答为空。
     pub(crate) const REMOVE_ALL: u8 = 19;
     /// 设置文件的权限位：载荷是路径和权限位（`u32`，只取低 12 位），应答为空。
@@ -101,7 +121,7 @@ pub(crate) mod kind {
     /// 的请求以各段依次相接、再接上它自己的载荷作为完整的载荷。
     pub(crate) const PART: u8 = 20;
     /// 一次往返中的若干个请求：载荷是个数（`u32`），其后每个是类型（`u8`）和它的载荷（字节
-    /// 串）。只能包含在读取请求的线程上直接应答的类型（文件信息、读取等），不含运行命令和
+    /// 串）。只能包含以一帧应答的类型（文件信息、读取等），不含列目录、运行命令和
     /// 保存。应答按相同的顺序给出每个请求的结果：是否成功（`u8`）和载荷（成功时是它的应答，
     /// 失败时是错误）。各应答合计超过 [`MAX_READ`](super::MAX_READ) 之后的请求不再执行，按
     /// 失败应答。
@@ -290,6 +310,11 @@ impl<'a> Reader<'a> {
         self.take(len)
     }
 
+    /// 是否还有可选字段。
+    pub(super) fn has_more(&self) -> bool {
+        !self.0.is_empty()
+    }
+
     /// 确认载荷已读完：多出的字节说明双方对该类型的约定不一致。
     pub(crate) fn finish(self) -> io::Result<()> {
         if self.0.is_empty() {
@@ -376,7 +401,7 @@ pub(crate) fn read_kind(byte: u8) -> io::Result<Kind> {
 }
 
 /// 在协议中传递的错误种类，下标即编码；不在表中的种类按第 0 项传递。
-const ERROR_KINDS: [io::ErrorKind; 13] = [
+const ERROR_KINDS: [io::ErrorKind; 15] = [
     io::ErrorKind::Other,
     io::ErrorKind::NotFound,
     io::ErrorKind::PermissionDenied,
@@ -390,6 +415,8 @@ const ERROR_KINDS: [io::ErrorKind; 13] = [
     io::ErrorKind::ReadOnlyFilesystem,
     io::ErrorKind::StorageFull,
     io::ErrorKind::Interrupted,
+    io::ErrorKind::FileTooLarge,
+    io::ErrorKind::TimedOut,
 ];
 
 /// 把错误编码为 [`kind::ERROR`] 的载荷：种类和说明。

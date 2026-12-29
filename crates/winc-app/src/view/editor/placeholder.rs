@@ -5,17 +5,21 @@ use winc_i18n::t;
 use super::*;
 use crate::app::StartAction;
 
+/// 一个按钮的操作、文字和宽度。
+type Button<'a> = (PlaceholderAction, &'a str, f32);
+
 /// 绘制编辑区不显示文本时的说明页：正中是描边的文档图标、一句原因和可用的操作按钮。
 ///
 /// 第一个按钮是主要操作，可以没有按钮；编辑区高度不足 200 逻辑像素时不绘制图标。
 pub(super) fn draw_placeholder(
     app: &mut App,
     frame: &mut Frame<'_>,
-    message: String,
+    message: impl AsRef<str>,
     actions: &[(PlaceholderAction, &str)],
 ) {
     let area = app.layout.editor;
-    draw_page(app, frame, area, (&message, &message), actions, None);
+    let message = message.as_ref();
+    draw_page(app, frame, area, (message, message), actions, None);
 }
 
 /// 在 `area` 里绘制等待中的说明页：图标和一句 `message`，没有按钮。
@@ -58,8 +62,16 @@ fn draw_page(
             PlaceholderAction::OpenWithDefaultApp | PlaceholderAction::Reveal
         )
     };
+    // 插件模块关闭或文件没有扩展名时不能在插件市场中搜索。单个字符的扩展名几乎匹配全部插件，
+    // 也不提供。
+    let searchable = app.plugins_enabled()
+        && (app.editor.active())
+            .and_then(|doc| doc.path.as_deref())
+            .and_then(std::path::Path::extension)
+            .is_some_and(|extension| extension.len() > 1);
     let kept: Vec<(PlaceholderAction, &str)> = (actions.iter().copied())
         .filter(|&(action, _)| !(remote && local_only(action)))
+        .filter(|&(action, _)| action != PlaceholderAction::SearchMarketplace || searchable)
         .collect();
     let actions = kept.as_slice();
 
@@ -76,8 +88,21 @@ fn draw_page(
     } else {
         0.0
     };
-    let buttons_h = match (actions.is_empty(), bar) {
-        (false, _) => 18.0 + BUTTON_H,
+    let max = editor.w - 48.0;
+    // 一行放不下的按钮排到下一行，每行单独居中。
+    let mut rows: Vec<(f32, Vec<Button<'_>>)> = Vec::new();
+    for &(action, label) in actions {
+        let w = (frame.measure(Font::ui(app.fonts.ui_small), label) + 24.0).round();
+        match rows.last_mut() {
+            Some((row_w, row)) if *row_w + GAP + w <= max => {
+                *row_w += GAP + w;
+                row.push((action, label, w));
+            }
+            _ => rows.push((w, vec![(action, label, w)])),
+        }
+    }
+    let buttons_h = match (rows.is_empty(), bar) {
+        (false, _) => 18.0 + (BUTTON_H + GAP) * rows.len() as f32 - GAP,
         (true, Some(_)) => 18.0 + BAR.1,
         (true, None) => 0.0,
     };
@@ -91,7 +116,6 @@ fn draw_page(
         y += icon_h;
     }
 
-    let max = editor.w - 48.0;
     let message = ellipsize(frame, message, app.fonts.ui, max);
     let anchor = ellipsize(frame, anchor, app.fonts.ui, max);
     let w = frame.measure(Font::ui(app.fonts.ui), &anchor);
@@ -123,30 +147,27 @@ fn draw_page(
         }
     }
 
-    let widths: Vec<f32> = actions
-        .iter()
-        .map(|(_, label)| frame.measure(Font::ui(app.fonts.ui_small), label) + 24.0)
-        .collect();
-    let row_w = widths.iter().sum::<f32>() + GAP * widths.len().saturating_sub(1) as f32;
-    let mut x = (cx - row_w / 2.0).round();
     let mut hits = Vec::with_capacity(actions.len());
+    for (row_w, row) in rows {
+        let mut x = (cx - row_w / 2.0).round();
+        for (action, label, w) in row {
+            let rect = Rect::new(x, y, w, BUTTON_H);
+            let (background, color) = if hits.is_empty() {
+                (p.accent_fill, p.text_on_accent)
+            } else {
+                (p.selected_inactive, p.text)
+            };
+            frame.rect_clipped(rect, RADIUS_ROW, background, editor);
 
-    for (i, (&(action, label), w)) in actions.iter().zip(widths).enumerate() {
-        let rect = Rect::new(x, y, w.round(), BUTTON_H);
-        let (background, color) = if i == 0 {
-            (p.accent_fill, p.text_on_accent)
-        } else {
-            (p.selected_inactive, p.text)
-        };
-        frame.rect_clipped(rect, RADIUS_ROW, background, editor);
+            if app.pointer.hover == Hover::Placeholder(action) {
+                frame.rect_clipped(rect, RADIUS_ROW, p.hover, editor);
+            }
 
-        if app.pointer.hover == Hover::Placeholder(action) {
-            frame.rect_clipped(rect, RADIUS_ROW, p.hover, editor);
+            ui_text_small(frame, app, rect.x + 12.0, rect, label, color, editor);
+            hits.push((rect, action));
+            x = rect.right() + GAP;
         }
-
-        ui_text_small(frame, app, rect.x + 12.0, rect, label, color, editor);
-        hits.push((rect, action));
-        x = rect.right() + GAP;
+        y += BUTTON_H + GAP;
     }
 
     app.hits.placeholder = hits;
@@ -206,18 +227,33 @@ pub(super) fn draw_welcome(app: &mut App, frame: &mut Frame<'_>) {
             Action::Settings,
         ),
     ]);
-    // 一行的高度与整列的宽度（逻辑像素）。
+    // 一行的高度与整列的最小宽度（逻辑像素）。英文标签搭配较长快捷键（如 Ctrl+Shift+F12）
+    // 可能超过默认宽度，按实际文字和键帽宽度自适应，避免重叠。
     const ROW: f32 = 36.0;
-    const WIDTH: f32 = 280.0;
+    const MIN_WIDTH: f32 = 280.0;
+    const LABEL_LEFT: f32 = 32.0;
+    const KEYCAP_GAP: f32 = 24.0;
 
     let p = &*app.palette;
     let editor = app.layout.editor;
-    let left = (editor.x + (editor.w - WIDTH) / 2.0).round();
-    let top = (editor.y + (editor.h - items.len() as f32 * ROW) / 2.0).round();
+    let rows: Vec<_> = items
+        .into_iter()
+        .map(|(icon, action, key)| (icon, action, key, winc_keymap::shortcut(key)))
+        .collect();
+    let content_width = rows.iter().fold(MIN_WIDTH, |widest, (_, action, _, key)| {
+        let label_w = frame.measure(Font::ui(app.fonts.ui), action);
+        let key_w = key
+            .as_deref()
+            .map_or(0.0, |k| KEYCAP_GAP + keycap_width(app, frame, k));
+        widest.max((LABEL_LEFT + label_w + key_w).ceil())
+    });
+    let width = content_width.min((editor.w - 32.0).max(200.0));
+    let left = (editor.x + (editor.w - width) / 2.0).round();
+    let top = (editor.y + (editor.h - rows.len() as f32 * ROW) / 2.0).round();
 
-    let mut hits = Vec::with_capacity(items.len());
-    for (i, (icon, action, key)) in items.into_iter().enumerate() {
-        let row = Rect::new(left, top + i as f32 * ROW, WIDTH, ROW);
+    let mut hits = Vec::with_capacity(rows.len());
+    for (i, (icon, action, key, shortcut)) in rows.into_iter().enumerate() {
+        let row = Rect::new(left, top + i as f32 * ROW, width, ROW);
         let (cx, cy) = (row.x + 10.0, icon_center_y(app, row, app.fonts.ui));
         let color = p.text_muted;
         // 悬停底色左右各多出 8，使图标与底色边缘留出间距；上下各收进 4，相邻两行的底色之间
@@ -239,8 +275,16 @@ pub(super) fn draw_welcome(app: &mut App, frame: &mut Frame<'_>) {
             Icon::Settings => icons::gear(frame, (cx, cy), color, editor),
         }
 
-        ui_text(frame, app, row.x + 32.0, row, action, p.text_muted, editor);
-        if let Some(key) = winc_keymap::shortcut(key) {
+        ui_text(
+            frame,
+            app,
+            row.x + LABEL_LEFT,
+            row,
+            action,
+            p.text_muted,
+            editor,
+        );
+        if let Some(key) = shortcut {
             draw_keycap(app, frame, row, &key, editor);
         }
     }

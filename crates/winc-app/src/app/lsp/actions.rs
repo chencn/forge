@@ -2,8 +2,10 @@
 
 use std::time::{Duration, Instant};
 
-use winc_core::Selection;
-use winc_lsp::{CodeAction, InteractiveRequest, Range, Request, ServerCommand};
+use winc_core::{Lines, Selection};
+use winc_lsp::{
+    CodeAction, InteractiveRequest, Range, Request, ServerCommand, code_action_kind_within,
+};
 
 use super::features::{Feature, Lane};
 use super::workspace::AfterEdit;
@@ -38,12 +40,30 @@ pub(super) struct Actions {
     show: bool,
     /// 最近一次查询到的操作，已经查询但没有操作时列表为空。
     found: Option<Found>,
+    /// 最近一次查询时光标处是否有诊断。
+    diagnosed: bool,
 }
 
+/// 同一次查询的操作共用发出请求时各文档的版本。
+pub(super) type Revisions = std::sync::Arc<[(DocumentId, u64)]>;
+
 /// 按菜单顺序排列的代码操作，每项带有给出它的服务器此次运行的唤醒标识。
-pub(super) type Found = Vec<(u64, CodeAction)>;
+#[derive(Clone)]
+pub(super) struct Found {
+    pub(super) items: Vec<(u64, CodeAction)>,
+    pub(super) revisions: Revisions,
+}
 
 impl App {
+    pub(super) fn action_revisions(&self) -> Revisions {
+        self.editor
+            .documents
+            .iter()
+            .filter(|doc| doc.path.is_some())
+            .map(|doc| (doc.id, doc.revision))
+            .collect()
+    }
+
     /// 光标或文本变化后取消旧操作，停稳时请求目前位置的操作。
     pub(super) fn lsp_action_tick(&mut self, now: Instant) -> Option<Instant> {
         let anchor = self.actions_anchor();
@@ -62,9 +82,39 @@ impl App {
         if now < due {
             return Some(due);
         }
+        // 菜单按下标取用现有结果，关闭之后再查询。
+        if (self.overlays.context_menu.as_ref())
+            .is_some_and(|menu| menu.target == MenuTarget::LspActions)
+        {
+            return None;
+        }
         self.lsp.actions.due = None;
         self.request_actions();
         None
+    }
+
+    /// 文档 `id` 的诊断更新后，光标处现在或上次查询时有诊断时重新查询操作，新结果到达之前
+    /// 保留现有结果。
+    pub(super) fn refresh_lsp_actions(&mut self, id: DocumentId) {
+        let current = self.actions_anchor().filter(|anchor| anchor.doc == id);
+        if current.is_none() || self.lsp.actions.anchor != current {
+            return;
+        }
+        let touched = self.lsp.actions.diagnosed || self.caret_diagnosed();
+        if touched && self.lsp.actions.due.is_none() {
+            self.lsp.actions.due = Some(Instant::now() + ACTIONS_DELAY);
+        }
+    }
+
+    /// 光标或选区是否与诊断重叠。
+    fn caret_diagnosed(&self) -> bool {
+        self.editor.active().is_some_and(|doc| {
+            let span = doc.selection.range();
+            let first = doc.text().line_of(span.start);
+            let last = doc.text().line_of(span.end);
+            doc.lsp_diagnostics(first..last + 1)
+                .any(|(range, _)| range.start <= span.end && range.end >= span.start)
+        })
     }
 
     /// 当前文档是否关联了支持代码操作的已就绪服务器。
@@ -81,7 +131,13 @@ impl App {
         let Some(anchor) = self.actions_anchor() else {
             return;
         };
-        if self.lsp.actions.anchor == Some(anchor) && self.lsp.actions.found.is_some() {
+        let asked = (self.lsp.sessions.values())
+            .any(|session| session.requests.contains_key(&Lane::Actions));
+        if self.lsp.actions.anchor == Some(anchor)
+            && self.lsp.actions.found.is_some()
+            && self.lsp.actions.due.is_none()
+            && !asked
+        {
             self.open_action_menu();
             return;
         }
@@ -110,18 +166,26 @@ impl App {
 
     /// 查询光标或选区，附上和该位置重叠的诊断。
     fn request_actions(&mut self) -> bool {
+        self.lsp.actions.diagnosed = self.caret_diagnosed();
         if self.active_config_fix().is_some() {
             let mut action = CodeAction::default();
             action.title = t!("config-move-options").into();
             action.kind = Some("quickfix".into());
             action.preferred = true;
-            self.lsp_actions_result(vec![(0, action)]);
+            self.lsp_actions_result(Found {
+                items: vec![(0, action)],
+                revisions: Revisions::default(),
+            });
             return true;
         }
-        self.request_lsp(Feature::Actions, |doc, caps| {
-            caps.interactive.code_actions.then_some(())?;
-            actions_request(doc, caps, doc.selection.range())
-        })
+        let automatic = !self.lsp.actions.show;
+        self.request_lsp(
+            Feature::Actions(self.action_revisions()),
+            move |doc, caps| {
+                caps.interactive.code_actions.then_some(())?;
+                actions_request(doc, caps, doc.selection.range(), None, automatic)
+            },
+        )
     }
 
     /// 返回光标处查询到的代码操作；光标不是位于 `doc` 第 `revision` 版的 `at` 处时返回 `None`。
@@ -141,11 +205,13 @@ impl App {
 
     /// 以已经查询到的操作作为光标处的结果，并打开代码操作菜单。
     pub(super) fn show_found_actions(&mut self, found: Found) {
+        self.cancel_lsp(Lane::Actions);
         self.lsp.actions = Actions {
             anchor: self.actions_anchor(),
             due: None,
             show: false,
             found: Some(found),
+            diagnosed: self.caret_diagnosed(),
         };
         self.open_action_menu();
     }
@@ -174,6 +240,7 @@ impl App {
                 .actions
                 .found
                 .as_ref()?
+                .items
                 .iter()
                 .any(|(_, action)| lights_gutter(action))
         {
@@ -187,7 +254,13 @@ impl App {
 
     /// 用鼠标或光标作为弹出菜单的定位基准。
     fn open_action_menu(&mut self) {
-        if self.lsp.actions.found.as_ref().is_none_or(Vec::is_empty) {
+        if self
+            .lsp
+            .actions
+            .found
+            .as_ref()
+            .is_none_or(|found| found.items.is_empty())
+        {
             self.hint_at_name(t!("lsp-no-actions"));
             return;
         }
@@ -217,7 +290,7 @@ impl App {
             .actions
             .found
             .as_ref()
-            .map_or(&[][..], Vec::as_slice);
+            .map_or(&[][..], |found| found.items.as_slice());
         action_menu(items)
     }
 
@@ -228,7 +301,7 @@ impl App {
             .actions
             .found
             .as_ref()
-            .and_then(|items| items.get(index))
+            .and_then(|found| found.items.get(index))
             .map(|(_, action)| action)
         {
             MenuLabel {
@@ -243,7 +316,7 @@ impl App {
 
     /// 返回代码操作菜单中一组的名称，`index` 为该组第一项的下标。
     pub(in crate::app) fn lsp_action_group_label(&self, index: usize) -> MenuLabel {
-        let action = (self.lsp.actions.found.as_ref()).and_then(|items| items.get(index));
+        let action = (self.lsp.actions.found.as_ref()).and_then(|found| found.items.get(index));
         MenuLabel::plain(action.map_or("", |(_, action)| ActionGroup::of(action).label()))
     }
 
@@ -252,8 +325,12 @@ impl App {
         if self.lsp.actions.anchor != self.actions_anchor() {
             return;
         }
-        let Some((wake, action)) = (self.lsp.actions.found.as_ref())
-            .and_then(|items| items.get(index))
+        let Some(found) = &self.lsp.actions.found else {
+            return;
+        };
+        let Some((wake, action)) = found
+            .items
+            .get(index)
             .filter(|(_, action)| action.disabled.is_none())
             .cloned()
         else {
@@ -265,6 +342,7 @@ impl App {
             }
             return;
         }
+        let revisions = found.revisions.clone();
         let key = self
             .lsp_hub()
             .borrow()
@@ -274,22 +352,27 @@ impl App {
             && let Some(key) = key
             && let Some(doc) = self.editor.active().map(|doc| doc.id)
         {
-            self.request_lsp_to(doc, key, Feature::ResolveAction, move |_, caps| {
-                caps.interactive.resolve_action.then(|| {
-                    Request::Interactive(InteractiveRequest::ResolveAction(Box::new(
-                        action.clone(),
-                    )))
-                })
-            });
+            self.request_lsp_to(
+                doc,
+                key,
+                Feature::ResolveAction(revisions),
+                move |_, caps| {
+                    caps.interactive.resolve_action.then(|| {
+                        Request::Interactive(InteractiveRequest::ResolveAction(Box::new(
+                            action.clone(),
+                        )))
+                    })
+                },
+            );
         } else {
-            self.apply_lsp_action(wake, action);
+            self.apply_lsp_action(wake, action, revisions);
         }
     }
 
     /// 先应用操作内的文本修改，再执行其命令。
-    pub(super) fn apply_lsp_action(&mut self, wake: u64, action: CodeAction) {
+    pub(super) fn apply_lsp_action(&mut self, wake: u64, action: CodeAction, revisions: Revisions) {
         if let Some(edit) = action.edit {
-            self.apply_lsp_workspace(wake, edit, AfterEdit::Action(action.command));
+            self.apply_lsp_workspace(wake, edit, AfterEdit::Action(action.command, revisions));
         } else if let Some(command) = action.command {
             self.execute_lsp_action(wake, command);
         }
@@ -328,10 +411,12 @@ impl App {
 }
 
 /// 构造字符范围 `span` 上的代码操作查询，附上与该范围重叠的诊断。
-pub(super) fn actions_request(
+pub(in crate::app) fn actions_request(
     doc: &Document,
     caps: &winc_lsp::Capabilities,
     span: std::ops::Range<usize>,
+    only: Option<&'static str>,
+    automatic: bool,
 ) -> Option<Request> {
     let rope = doc.text().rope()?;
     let encoding = caps.encoding;
@@ -358,6 +443,8 @@ pub(super) fn actions_request(
     Some(Request::Interactive(InteractiveRequest::Actions {
         range,
         diagnostics,
+        only,
+        automatic,
     }))
 }
 
@@ -376,8 +463,8 @@ impl ActionGroup {
     /// 按协议类别的层级前缀确定操作所属的分组。
     pub(crate) fn of(action: &CodeAction) -> Self {
         match action.kind.as_deref() {
-            Some(kind) if within(kind, "quickfix") => Self::QuickFix,
-            Some(kind) if within(kind, "refactor") => Self::Refactor,
+            Some(kind) if code_action_kind_within(kind, "quickfix") => Self::QuickFix,
+            Some(kind) if code_action_kind_within(kind, "refactor") => Self::Refactor,
             _ => Self::Other,
         }
     }
@@ -392,22 +479,22 @@ impl ActionGroup {
     }
 }
 
-/// 协议类别 `kind` 是否是 `base` 或其子类别（`base.xxx`）。
-fn within(kind: &str, base: &str) -> bool {
-    kind.strip_prefix(base)
-        .is_some_and(|rest| rest.is_empty() || rest.starts_with('.'))
-}
-
 /// 操作是否让行号栏亮起灯泡：可用，且不是整个文件的 `source` 类操作。
 ///
 /// 整理导入、生成代码这类操作几乎在每一行都有，只出现在菜单里，不单独提示。
 fn lights_gutter(action: &CodeAction) -> bool {
-    action.disabled.is_none() && !action.kind.as_deref().is_some_and(|k| within(k, "source"))
+    action.disabled.is_none()
+        && !action
+            .kind
+            .as_deref()
+            .is_some_and(|k| code_action_kind_within(k, "source"))
 }
 
 /// 按分组排列操作，组内优先操作在前，其余保持服务器给出的顺序。
 pub(super) fn sort_actions(actions: &mut Found) {
-    actions.sort_by_key(|(_, action)| (ActionGroup::of(action), !action.preferred));
+    actions
+        .items
+        .sort_by_key(|(_, action)| (ActionGroup::of(action), !action.preferred));
 }
 
 /// 为已按 [`sort_actions`] 排列的操作生成菜单项；只有一组时不加组名。

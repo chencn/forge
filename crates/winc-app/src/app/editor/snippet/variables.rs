@@ -2,6 +2,7 @@ use std::hash::{BuildHasher, RandomState};
 use std::path::Path;
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use winc_backend::host_text;
 use winc_core::{Selection, movement, text::Lines};
 use winc_editor::Document;
 use winc_editor::snippet::Variable;
@@ -64,14 +65,14 @@ impl Shared {
             "TM_LINE_NUMBER" => Some((line + 1).to_string()),
             "TM_FILENAME" => path.and_then(Path::file_name).map(lossy),
             "TM_FILENAME_BASE" => path.and_then(Path::file_stem).map(lossy),
-            "TM_DIRECTORY" => path.and_then(Path::parent).map(display_path),
-            "TM_FILEPATH" => path.map(display_path),
+            "TM_DIRECTORY" => path.and_then(Path::parent).map(host_text),
+            "TM_FILEPATH" => path.map(host_text),
             "RELATIVE_FILEPATH" => path.map(|path| {
                 root.and_then(|root| winc_backend::relative_lossy(path, root))
-                    .unwrap_or_else(|| display_path(path))
+                    .unwrap_or_else(|| host_text(path))
             }),
             "WORKSPACE_NAME" => root.and_then(Path::file_name).map(lossy),
-            "WORKSPACE_FOLDER" => root.map(display_path),
+            "WORKSPACE_FOLDER" => root.map(host_text),
             "CLIPBOARD" => clipboard.and_then(|clipboard| {
                 self.clipboard
                     .get_or_insert_with(|| clipboard.text())
@@ -155,10 +156,6 @@ impl Shared {
             _ => return Variable::Unknown,
         })
     }
-}
-
-fn display_path(path: &Path) -> String {
-    winc_backend::native_lossy(path).into_owned()
 }
 
 fn lossy(name: &std::ffi::OsStr) -> String {

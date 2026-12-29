@@ -264,6 +264,23 @@ impl Parser {
         self.node == ROOT && self.arg.is_none()
     }
 
+    /// 下一个按键是否为写入文本或在行内查找的字符：`r`、`f`、`F`、`t`、`T` 的参数。
+    pub fn awaits_text(&self) -> bool {
+        let entry = self.arg.and_then(|index| Table::get().entry(index));
+        entry.is_some_and(|entry| {
+            matches!(
+                entry.kind,
+                Kind::Action(Action::ReplaceChar)
+                    | Kind::Motion(
+                        Motion::FindForward
+                            | Motion::FindBackward
+                            | Motion::TillForward
+                            | Motion::TillBackward
+                    )
+            )
+        })
+    }
+
     /// 是否已输入操作符、正在等待动作或文本对象。
     pub fn is_operator_pending(&self) -> bool {
         self.operator.is_some()

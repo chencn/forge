@@ -479,14 +479,17 @@ impl SnippetIndex {
     ) {
         let mut seen = BTreeSet::new();
         let mut unknown = BTreeSet::new();
+        let mut localized_cache = std::collections::HashMap::new();
         for entry in &catalog.entries {
             let key_ptr = Arc::as_ptr(&entry.snippet);
             let snippet = if entry.snippet.plugin == *source {
                 Arc::clone(&entry.snippet)
             } else {
-                let mut localized = (*entry.snippet).clone();
-                localized.plugin = Arc::clone(source);
-                Arc::new(localized)
+                Arc::clone(localized_cache.entry(key_ptr).or_insert_with(|| {
+                    let mut localized = (*entry.snippet).clone();
+                    localized.plugin = Arc::clone(source);
+                    Arc::new(localized)
+                }))
             };
             let language = if entry.language.as_ref() == "*" {
                 "*"

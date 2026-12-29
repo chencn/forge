@@ -68,29 +68,47 @@ impl App {
         None
     }
 
+    /// 丢掉各窗格中已检查的链接，磁盘上的文件或文件表变化后调用。
+    pub(in crate::app) fn forget_checked_links(&mut self) {
+        self.preview.markdown.links.clear();
+        for preview in self.parked_previews_mut() {
+            preview.markdown.links.clear();
+        }
+    }
+
     /// 返回正文链接 `url` 无法打开的原因，结果按文档版本号缓存；网址、脚注和远端文件不检查。
     pub(crate) fn check_markdown_link(&mut self, url: &str) -> Option<Broken> {
         let doc = self.editor.active()?;
         let of = Some((doc.id, doc.revision, self.preview.markdown.checked));
-        if self.preview.markdown.links.of != of {
-            self.preview.markdown.links = LinkChecks {
-                of,
-                results: HashMap::new(),
-            };
+        let links = &mut self.preview.markdown.links;
+        if links.of != of {
+            // 维基链接的结果取决于文件表，与文字无关，同一文档修改后保留。
+            let same = links.of.map(|(id, ..)| id) == Some(doc.id);
+            (links.results).retain(|url, _| same && url.starts_with(WIKI));
+            links.of = of;
         }
         if let Some(&known) = self.preview.markdown.links.results.get(url) {
             return known;
         }
         let broken = match url.strip_prefix('#') {
             Some(anchor) if anchor.starts_with("fn-") || anchor.starts_with("fnref-") => None,
-            // 收起的一节中的块没有排版，同时按解析结果中的标题查找。
+            // 收起的一节和折叠块中的块没有排版，排版结果中没有时按解析结果查找。
             Some(anchor) => {
-                let key = percent_decode(anchor).to_lowercase();
-                let parsed = self.preview.markdown.parsed.as_ref();
-                let titled = parsed.is_some_and(|p| p.heading_keys().contains(&Some(key)));
-                (laid::anchor_box(self, anchor).is_none() && !titled).then_some(Broken::Heading)
+                let hidden = || {
+                    let parsed = self.preview.markdown.parsed.as_ref()?;
+                    folds::anchor_block(parsed, &percent_decode(anchor).to_lowercase())
+                };
+                (laid::anchor_box(self, anchor).is_none() && hidden().is_none())
+                    .then_some(Broken::Heading)
             }
             None if url.starts_with(WIKI) => {
+                // 文件表首次建好之前或不全时不下结论，也不在绘制时建立远端目录的文件表。更新期间
+                // 按原来的表判断，表有变化时重新检查。
+                let index = &self.overlays.picker.index;
+                let building = !index.is_ready() && index.is_empty();
+                if self.index_deferred() || building || index.failed() {
+                    return None;
+                }
                 (self.wiki_target(&url[WIKI.len()..]).is_none()).then_some(Broken::File)
             }
             None => (doc.path.as_deref())
@@ -179,7 +197,7 @@ impl App {
         }
         if url == crate::app::preview::markdown::laid::RUN {
             if let Some(code) = self.hits.markdown_copy.clone() {
-                self.run_in_terminal(&code, false);
+                self.run_shell_in_terminal(&code);
             }
             return;
         }
@@ -211,7 +229,16 @@ impl App {
             self.preview.markdown.toggled_now = Some(url);
             return;
         }
+        self.track_navigation();
+        let from = self.editor.active().map(|d| d.id);
+        let line = self.markdown_top_line();
         self.open_link(&url);
+        // 打开了其他文档：后退时回到链接所在的阅读位置。
+        if let (Some(id), Some(line)) = (from, line)
+            && self.editor.active().is_some_and(|d| d.id != id)
+        {
+            self.jumps.navigation.set_view(id, line);
+        }
     }
 
     /// 打开地址 `url`：维基链接按名字查找文件，`#标题` 跳到该标题，本地文件在编辑器中打开，
@@ -223,6 +250,13 @@ impl App {
     /// 打开链接，文件链接沿用提供说明的服务器。
     pub(in crate::app) fn open_link_from(&mut self, url: &str, source: Option<LspSource>) {
         if let Some(name) = url.strip_prefix(WIKI) {
+            if self.index_deferred() {
+                self.prepare_index();
+                if self.picker_indexing() {
+                    self.flash(t!("workspace-picker-indexing"));
+                    return;
+                }
+            }
             match self.wiki_target(name) {
                 Some(path) => self.open_markdown_file(&path, name, None),
                 None => self.flash(t!("preview-markdown-link-file-not-found")),
@@ -314,7 +348,10 @@ impl App {
             (std::cmp::Reverse(near), path.components().count())
         };
         found.min_by_key(shared).or_else(|| {
-            let sibling = here?.join(&wanted);
+            let here = here?;
+            // 远端文档中以 `/` 开头的路径仍指向同一主机。
+            let sibling =
+                winc_backend::resolve(here, &wanted).unwrap_or_else(|| here.join(&wanted));
             (preview || self.may_be_file(&sibling)).then_some(sibling)
         })
     }
@@ -345,15 +382,12 @@ impl App {
         let (id, pos) = (doc.id, rope.byte_to_char(at) + 1);
         let (selections, primary) = doc.selections();
         let editing = self.preview.markdown.editing == Some(id);
-        if let Some(doc) = self.editor.active_mut() {
-            doc.collapse_selections();
-            doc.selection = winc_core::Selection::new(pos, pos + 1);
-        }
-        self.run(winc_editor::Command::Insert(next.to_owned()));
-        if let Some(doc) = self.editor.active_mut() {
+        self.run_in_range(
+            winc_core::Selection::new(pos, pos + 1),
+            winc_editor::Command::Insert(next.to_owned()),
             // 替换的只有一个字符，其前后的位置均不变。
-            doc.set_selections(selections, primary);
-        }
+            |doc| doc.set_selections(selections, primary),
+        );
         if !editing {
             self.preview.markdown.editing = None;
         }

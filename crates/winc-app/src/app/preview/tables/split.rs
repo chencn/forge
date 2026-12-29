@@ -73,7 +73,7 @@ impl App {
     /// 把表格滚到左侧最上面一行文字对应的数据行。
     ///
     /// 表格的行比文字高，左侧滚到底时表格可能还没到底：余下的距离在左侧的最后一屏中按比例
-    /// 补上，两侧同时到底。
+    /// 补上，两侧同时到底。表格排序后各行的次序与文字无关，不跟随滚动。
     fn table_follow_scroll(&mut self, sheet: &Sheet) {
         let (row_h, max_y) = {
             let layout = &self.preview.table_layout;
@@ -82,10 +82,15 @@ impl App {
         let Some(doc) = self.editor.active() else {
             return;
         };
-        if row_h <= 0.0 {
+        let view = doc.table.as_deref();
+        let sorted = view
+            .and_then(|v| v.active_filter())
+            .is_some_and(|f| f.sort.is_some());
+        if row_h <= 0.0 || sorted {
             return;
         }
-        let y_of = |row: f64| table_y(sheet, text_line(doc, row), row_h);
+        let visible = view.and_then(|v| v.visible_rows.as_deref());
+        let y_of = |row: f64| table_y(sheet, visible, text_line(doc, row), row_h);
         let max = self.max_scroll_line();
         let screen = f64::from(self.scroll_track().h / self.fonts.line_height).min(max);
         let rest = (max_y - y_of(max)).max(0.0);
@@ -186,12 +191,18 @@ impl App {
 }
 
 /// 返回源文本第 `line` 行（小数）对应的表格纵向位置（逻辑像素）：一行数据跨几行文字时，按行在
-/// 其中的位置等分该行数据的高度。
-fn table_y(sheet: &Sheet, line: f32, row_h: f64) -> f64 {
+/// 其中的位置等分该行数据的高度。`visible` 是筛选后显示的行（升序），被筛掉的行取它之后显示的
+/// 第一行。
+fn table_y(sheet: &Sheet, visible: Option<&[usize]>, line: f32, row_h: f64) -> f64 {
     let whole = line.max(0.0) as usize;
     let row = sheet.row_at_line(whole);
     let start = sheet.source_line(row);
     let span = sheet.source_line(row + 1).saturating_sub(start).max(1);
     let into = ((f64::from(line) - start as f64) / span as f64).clamp(0.0, 1.0);
+    let (row, into) = match visible.map(|rows| rows.binary_search(&row)) {
+        Some(Ok(shown)) => (shown, into),
+        Some(Err(next)) => (next, 0.0),
+        None => (row, into),
+    };
     (row as f64 + into) * row_h
 }

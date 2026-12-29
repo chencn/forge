@@ -108,15 +108,27 @@ impl App {
     /// 当前文档时不滚动。
     pub(in crate::app) fn scroll_editor_by_pixels(&mut self, id: DocumentId, dx: f32, dy: f32) {
         let lh = self.fonts.line_height;
+        // 三栏合并中鼠标位于左/右只读栏上时，横向滚动仅作用于该栏，纵向仍联动三栏。
+        let merge_side = if self.merge_panes_placed() && dx != 0.0 {
+            let (mx, my) = self.pointer.mouse;
+            (0..2).find(|&side| self.git.merge.pane_rects[side].contains(mx, my))
+        } else {
+            None
+        };
+        if let Some(side) = merge_side {
+            self.scroll_merge_side_x(side, dx);
+        }
         let Some(doc) = self.editor.active_mut().filter(|d| d.id == id) else {
             return;
         };
         set_scroll_line(doc, doc.scroll_line - f64::from(dy / lh));
-        // 展开的超长行可达数千万像素宽，`f32` 在该处的间隔大于一次滚动的距离：没有体现在滚动
-        // 位置上的部分留到下一次，不丢弃。
-        let x = f64::from(doc.scroll_x) - f64::from(dx) + self.scroll.wheel.carry_x;
-        doc.scroll_x = x as f32;
-        self.scroll.wheel.carry_x = x - f64::from(doc.scroll_x);
+        if merge_side.is_none() {
+            // 展开的超长行可达数千万像素宽，`f32` 在该处的间隔大于一次滚动的距离：没有体现在滚动
+            // 位置上的部分留到下一次，不丢弃。
+            let x = f64::from(doc.scroll_x) - f64::from(dx) + self.scroll.wheel.carry_x;
+            doc.scroll_x = x as f32;
+            self.scroll.wheel.carry_x = x - f64::from(doc.scroll_x);
+        }
         let wanted = doc.scroll_x;
 
         self.clamp_scroll();
@@ -128,6 +140,30 @@ impl App {
         {
             self.scroll.wheel.carry_x = 0.0;
         }
+    }
+
+    /// 把编辑区向上（`down` 为真时向下）滚动一行，光标不动。返回是否已处理。
+    ///
+    /// 作用于文本、差异和可编辑的 Markdown 预览。焦点在 Git 面板、表格或只读的预览上，以及显示
+    /// 图片、日志等其他内容时返回 `false`，按键仍按该视图原有的方式处理。
+    pub(in crate::app) fn scroll_one_line(&mut self, down: bool) -> bool {
+        if self.git_panel_focused() || self.table_focused() || self.markdown_focused() {
+            return false;
+        }
+        let step = if down { 1.0 } else { -1.0 } * self.fonts.line_height;
+        if self.markdown_live() {
+            self.scroll_markdown_to(self.preview.markdown.scroll() + step);
+            return true;
+        }
+        let Some(doc) = self.editor.active() else {
+            return false;
+        };
+        if !doc.shows_text() && doc.diff.is_none() {
+            return false;
+        }
+        self.scroll_editor_by_pixels(doc.id, 0.0, -step);
+        self.request_redraw();
+        true
     }
 
     /// 视口以上的内容变高、变矮，文档 `doc` 的滚动位置随之移动了 `delta` 行后调用：正在进行的
@@ -258,20 +294,27 @@ impl App {
         doc.reveal(caret);
         let (line, col) = doc.text().pos_to_line_col(caret);
         let row = doc.row_at(caret) as f64;
-        let visible = self.visible_lines() as f64;
-        let top = (self.sticky_depth(line) as f64).max(1.0);
+        let mut scroll = doc.scroll_line;
+        let visible = self.visible_lines();
+        let centered = self.markdown_typewriter() && self.scroll.keyed;
+        let top = if !centered && visible >= 3 && row < scroll + sticky_limit(visible) as f64 {
+            (self.sticky_depth(line) as f64).max(1.0)
+        } else {
+            1.0
+        };
+        let visible = visible as f64;
         let width = self.layout.text.w;
         let pad = self.text_pad();
         let cell = self.metrics.cell;
         let tab_width = self.editor.active_tab_width();
         let max_scroll = self.max_scroll_line();
-        let centered = self.markdown_typewriter() && self.scroll.keyed;
 
         let doc = self.editor.active_mut()?;
 
-        let mut scroll = doc.scroll_line;
         if centered {
             scroll = (row + 0.5 - visible / 2.0).max(0.0);
+        } else if visible < 3.0 {
+            scroll = scroll.clamp((row + 1.0 - visible).max(0.0), row);
         } else if row < scroll + top {
             scroll = (row - top).max(0.0);
         } else if row > scroll + visible - 2.0 {
@@ -292,27 +335,59 @@ impl App {
             .metrics
             .text_x(0.0)
             .x(doc.col_to_x(line, col, tab_width));
-        let margin = cell * 4.0;
-        let right = width - pad - margin - SCROLLBAR_HIT;
+        let room = (width - pad - SCROLLBAR_HIT).max(0.0);
+        let margin = (cell * 4.0).min(room / 2.0);
+        let right = room - margin;
 
-        if caret_x < doc.scroll_x + margin {
-            doc.scroll_x = (caret_x - margin).max(0.0);
-        } else if caret_x > doc.scroll_x + right {
-            doc.scroll_x = caret_x - right;
+        // 单行非空选区放得进视口时，同时保证起止两端可见，避免跳转匹配时左侧开头被裁切。
+        let span = if position.is_none() && doc.selection.anchor != doc.selection.head {
+            let (anchor_line, anchor_col) = doc.text().pos_to_line_col(doc.selection.anchor);
+            if anchor_line == line {
+                let anchor_col = anchor_col.min(doc.line_limit(line));
+                let anchor_x = self
+                    .metrics
+                    .text_x(0.0)
+                    .x(doc.col_to_x(line, anchor_col, tab_width));
+                let (left_x, right_x) = if anchor_x <= caret_x {
+                    (anchor_x, caret_x)
+                } else {
+                    (caret_x, anchor_x)
+                };
+                (right_x - left_x <= right - margin).then_some((left_x, right_x))
+            } else {
+                None
+            }
+        } else {
+            None
+        };
+        let (need_left, need_right) = span.unwrap_or((caret_x, caret_x));
+
+        if need_left < doc.scroll_x + margin {
+            doc.scroll_x = (need_left - margin).max(0.0);
+        } else if need_right > doc.scroll_x + right {
+            doc.scroll_x = (need_right - right).max(0.0);
         }
+        self.clamp_scroll_x();
         Some(row)
     }
 
     /// 把当前文档的纵向和横向滚动位置限制在有效范围内；纵向上限见 [`Self::scroll_limit`]。
     pub(in crate::app) fn clamp_scroll(&mut self) {
         let max_scroll = self.scroll_limit();
-        // 合并差异标签的文档本身是空的，横向范围按其中的各段。
-        let combined = self.combined_tab().map(|tab| tab.doc);
-
         let Some(doc) = self.editor.active_mut() else {
             return;
         };
         set_scroll_line(doc, doc.scroll_line.clamp(0.0, max_scroll));
+        self.clamp_scroll_x();
+    }
+
+    /// 把当前文档的横向滚动位置限制在有效范围内。
+    fn clamp_scroll_x(&mut self) {
+        // 合并差异标签的文档本身是空的，横向范围按其中的各段。
+        let combined = self.combined_tab().map(|tab| tab.doc);
+        let Some(doc) = self.editor.active_mut() else {
+            return;
+        };
         if doc.diff.is_some() || combined == Some(doc.id) {
             // 差异的两侧共用一个横向滚动位置。
             let max_x = self.diff_hscroll().map_or(0.0, |h| h.max);

@@ -148,27 +148,16 @@ impl App {
             list.found.insert(0, interpreter);
         }
         let picker = &mut self.overlays.picker;
-        picker.places = None;
+        picker.mode = crate::app::workspace::picker::PickerMode::Python(list);
         picker.log_choices = None;
-        picker.branch_rows = None;
-        picker.location_rows = None;
-        picker.folders = false;
-        picker.recent_files = false;
-        picker.vim_list = None;
-        picker.remote = None;
-        picker.languages = false;
-        picker.wsl_distros = false;
         picker.tab_windows = None;
-        picker.snippets = false;
-        picker.notices = false;
-        picker.python = Some(list);
         picker.open = true;
         picker.doc = self.editor.active().map(|d| d.id);
         picker.input.set_text("");
         self.set_focus(Focus::Picker);
         self.picker_refresh();
         let at = self.overlays.picker.hits.iter().position(|&hit| {
-            let list = self.overlays.picker.python.as_ref();
+            let list = self.overlays.picker.python();
             match list.and_then(|list| list.row(hit)) {
                 Some(PythonRow::Auto) => chosen.is_none(),
                 Some(PythonRow::Interpreter(i)) => chosen.as_ref() == Some(&i.python),
@@ -187,7 +176,7 @@ impl App {
     /// 解释器的路径。
     pub(in crate::app) fn python_picker_refresh(&mut self) {
         let query = self.overlays.picker.input.text().to_owned();
-        let Some(list) = self.overlays.picker.python.as_mut() else {
+        let Some(list) = self.overlays.picker.python_mut() else {
             return;
         };
         list.typed = match list.remote {
@@ -225,7 +214,7 @@ impl App {
     pub(crate) fn python_matched(&self, row: usize) -> Vec<usize> {
         let picker = &self.overlays.picker;
         let needle = needle(picker.input.text());
-        let Some(list) = picker.python.as_ref() else {
+        let Some(list) = picker.python() else {
             return Vec::new();
         };
         (picker.hits.get(row))
@@ -236,7 +225,7 @@ impl App {
     /// 选用选中的解释器，在状态栏说明。
     pub(in crate::app) fn python_picker_accept(&mut self) {
         let picker = &self.overlays.picker;
-        let Some(list) = picker.python.as_ref() else {
+        let Some(list) = picker.python() else {
             return;
         };
         let Some(row) = picker

@@ -50,7 +50,8 @@ fn per_cursor(command: Command) -> bool {
 impl Vim {
     /// 宿主有多个选区且命令逐个光标执行时返回全部选区与主选区的下标。
     ///
-    /// 按块的可视模式下，选区仍是状态机给出的块时不算：命令作用于块。
+    /// 按块的可视模式下，选区仍是状态机给出的块时不算：命令作用于块。块的行数超过宿主的上限
+    /// 时，宿主的选区是块中连续的一段。
     pub(super) fn cursors(
         &self,
         host: &impl Host,
@@ -64,7 +65,13 @@ impl Vim {
             && visual.kind == VisualKind::Block
         {
             let to_end = self.want == Want::End;
-            if super::block::selections(host, visual, to_end).0 == all {
+            let mut block = super::block::selections(host, visual, to_end).0;
+            if all.len() == host.max_selections() {
+                let kept = block.iter().position(|s| *s == all[0]).unwrap_or(0);
+                block.drain(..kept);
+                block.truncate(all.len());
+            }
+            if block == all {
                 return None;
             }
         }
@@ -100,10 +107,31 @@ impl Vim {
             _ => None,
         };
 
+        // 各选区在执行之前覆盖的首末行。
+        let lines: Vec<(usize, usize)> = (all.iter())
+            .map(|s| {
+                let last = s.to().saturating_sub(1).max(s.from());
+                let text = host.text();
+                (text::line_of(text, s.from()), text::line_of(text, last))
+            })
+            .collect();
+        shared.by_line = None;
         shared.capture = Some(Vec::new());
         let mut results: Vec<Selection> = Vec::with_capacity(all.len());
         let mut session = None;
+        let mut moved_caret = false;
         for (index, selection) in all.iter().enumerate().rev() {
+            // 按整行作用的命令在同样的行上只执行一次，这些光标随后停在同一处。作用的行不含光标
+            // 所在的行时各自执行。执行后文本长度与光标都不变时（如复制），各光标留在原处。
+            if let Some((first, last)) = shared.by_line
+                && (first..=last).contains(&lines[index].0)
+                && lines.get(index + 1) == Some(&lines[index])
+                && let Some(&result) = results.last()
+            {
+                results.push(if moved_caret { result } else { *selection });
+                continue;
+            }
+            shared.by_line = None;
             self.mode = Mode::Normal;
             self.visual = None;
             self.insert = None;
@@ -125,6 +153,7 @@ impl Vim {
             let before = host.text().end_pos();
             self.execute(shared, host, command);
             let after = host.text().end_pos();
+            moved_caret = after != before || host.selection().head != selection.head;
             // 已得到的结果都在这次修改之后。
             let moved = |pos: usize| {
                 if after >= before {

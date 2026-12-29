@@ -117,6 +117,8 @@ struct Conv<'a> {
     prefix: Vec<String>,
     lists: Vec<List>,
     depth: usize,
+    /// 结果是否合成一行，见 [`Conv::fragment`]、[`Conv::group_line`]。
+    single_line: bool,
     /// 是否还在导言区。
     preamble: bool,
     /// 遇到了 `\end{document}`，后面的不再转换。
@@ -144,6 +146,7 @@ impl<'a> Conv<'a> {
             prefix: Vec::new(),
             lists: Vec::new(),
             depth,
+            single_line: false,
             preamble: false,
             stopped: false,
             title: None,
@@ -155,13 +158,17 @@ impl<'a> Conv<'a> {
     }
 
     /// 把一小段原文（表格的单元格）转换成一行文字。
-    fn fragment(&self, text: &str) -> String {
+    fn fragment(&mut self, text: &str) -> String {
         if self.depth >= MAX_DEPTH {
             return escape(text);
         }
         let mut conv = Conv::new(text, self.depth + 1);
+        conv.single_line = true;
         conv.theorems.clone_from(&self.theorems);
+        // 脚注与全文一起编号，内容在末尾统一写出。
+        conv.notes = std::mem::take(&mut self.notes);
         conv.run(Until::End);
+        self.notes = std::mem::take(&mut conv.notes);
         one_line(&conv.bufs.swap_remove(0).text)
     }
 
@@ -293,16 +300,30 @@ impl<'a> Conv<'a> {
         while self.opt_raw().is_some() || self.group_raw().is_some() {}
     }
 
-    /// 转换一个 `{…}` 参数，返回转换出的文字；后面不是 `{` 时为 `None`。
+    /// 转换一个 `{…}` 参数，返回转换出的文字。后面不是 `{`，或没有收尾的参数里开始了正文时
+    /// 为 `None`。
     fn group(&mut self) -> Option<String> {
         if !self.next_is('{') {
             return None;
         }
         self.skip_blank();
         self.bump();
+        let outer = self.bufs.len();
         self.bufs.push(Buf::default());
         self.nested(Until::Group);
+        // `\begin{document}` 只留下结果这一层，此时参数的缓冲区已经不在。
+        if self.bufs.len() <= outer {
+            return None;
+        }
         self.bufs.pop().map(|b| b.text)
+    }
+
+    /// 同 [`Conv::group`]，结果合成一行。
+    fn group_line(&mut self) -> Option<String> {
+        let outer = std::mem::replace(&mut self.single_line, true);
+        let text = self.group();
+        self.single_line = outer;
+        text.map(|t| one_line(&t))
     }
 
     // ---- 写结果 ----
@@ -749,11 +770,11 @@ impl<'a> Conv<'a> {
     /// 写一个标题：另起一行，标题写成一行。
     fn heading(&mut self, level: usize) {
         self.skip_opts();
-        let title = self.group().unwrap_or_default();
+        let title = self.group_line().unwrap_or_default();
         self.blank_line();
         self.push_raw(&"#".repeat(level));
         self.push_raw(" ");
-        self.push_raw(&one_line(&title));
+        self.push_raw(&title);
         self.newline_out();
     }
 
@@ -782,15 +803,15 @@ impl<'a> Conv<'a> {
             "subsubsection" | "subsubsection*" => self.heading(4),
             "paragraph" | "paragraph*" | "subparagraph" | "subparagraph*" => {
                 self.skip_opts();
-                let title = self.group().unwrap_or_default();
+                let title = self.group_line().unwrap_or_default();
                 self.blank_line();
-                self.wrap(&one_line(&title), "**", "**");
+                self.wrap(&title, "**", "**");
                 self.space();
             }
             "frametitle" => self.heading(2),
             "title" | "author" | "date" => {
                 self.skip_opts();
-                let text = self.group().map(|t| one_line(&t));
+                let text = self.group_line();
                 match name {
                     "title" => self.title = text,
                     "author" => self.author = text,
@@ -801,8 +822,8 @@ impl<'a> Conv<'a> {
             "textbf" | "mathbf" | "textbf*" => self.styled("**", "**"),
             "textit" | "emph" | "textsl" | "mathit" => self.styled("*", "*"),
             "texttt" => {
-                if let Some(inner) = self.group() {
-                    self.push_raw(&code_span(&unescape(&one_line(&inner))));
+                if let Some(inner) = self.group_line() {
+                    self.push_raw(&code_span(&unescape(&inner)));
                 }
             }
             "underline" | "uline" => self.styled("<u>", "</u>"),
@@ -819,15 +840,15 @@ impl<'a> Conv<'a> {
             }
             "footnote" => {
                 self.skip_opts();
-                if let Some(text) = self.group() {
-                    self.notes.push(one_line(&text));
+                if let Some(text) = self.group_line() {
+                    self.notes.push(text);
                     self.push_raw(&format!("[^{}]", self.notes.len()));
                 }
             }
             "href" => {
                 let url = self.group_raw().map(unescape_url).unwrap_or_default();
-                let text = self.group().unwrap_or_default();
-                self.push_raw(&format!("[{}](<{url}>)", one_line(&text)));
+                let text = self.group_line().unwrap_or_default();
+                self.push_raw(&format!("[{text}](<{url}>)"));
             }
             "url" | "nolinkurl" => {
                 let url = self.group_raw().map(unescape_url).unwrap_or_default();
@@ -859,9 +880,9 @@ impl<'a> Conv<'a> {
             }
             "caption" | "caption*" => {
                 self.skip_opts();
-                let text = self.group().unwrap_or_default();
+                let text = self.group_line().unwrap_or_default();
                 self.blank_line();
-                self.wrap(&one_line(&text), "*", "*");
+                self.wrap(&text, "*", "*");
                 self.blank_line();
             }
             "item" => self.item(false),
@@ -904,6 +925,17 @@ impl<'a> Conv<'a> {
                     let close = self.group_end(open).unwrap_or(self.src.len());
                     self.advance_to(close);
                 }
+            }
+            "cmidrule" => {
+                // `\cmidrule[线宽](两端缩短){a-b}`。
+                self.skip_opts();
+                if self.next_is('(') {
+                    self.skip_blank();
+                    if let Some(end) = self.close_of(self.pos, b'(', b')') {
+                        self.advance_to(end);
+                    }
+                }
+                self.skip_args();
             }
             _ if names::DROP.contains(&name) => self.skip_args(),
             _ if names::SILENT.contains(&name) => {}

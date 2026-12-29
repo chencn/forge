@@ -26,7 +26,7 @@ impl Cx<'_, '_> {
             .max()
             .unwrap_or(0)
             .max(aligns.len());
-        if cols == 0 {
+        if cols == 0 || rows.is_empty() {
             return Flow {
                 height: 0.0,
                 first_baseline: None,

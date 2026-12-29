@@ -84,6 +84,8 @@ pub struct Args {
     /// 安装器要求正在运行的窗口退出以便替换程序文件：交给已运行实例后本进程立即退出，
     /// 没有已运行实例时也直接退出，不打开窗口。
     pub quit_for_update: bool,
+    /// 已由 [`crate::shell_command::detach`] 转到后台，不再转移。
+    pub detached: bool,
 }
 
 impl Args {
@@ -164,6 +166,11 @@ pub fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Args, String> {
                 // 启动脚本传入的标记，不列入用法说明。
                 Some(LAUNCHER_FLAG) => {
                     parsed.launcher = true;
+                    continue;
+                }
+                // 转到后台时传入的标记，不列入用法说明。
+                Some(DETACHED_FLAG) => {
+                    parsed.detached = true;
                     continue;
                 }
                 // WSL 中的启动脚本传入发行版名称，不列入用法说明。
@@ -250,6 +257,9 @@ pub fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Args, String> {
 /// 命令行启动脚本传给程序的标记，见 [`Args::launcher`]。
 pub const LAUNCHER_FLAG: &str = "--launcher";
 
+/// 转到后台的窗口进程收到的标记，见 [`Args::detached`]。
+pub const DETACHED_FLAG: &str = "--detached";
+
 /// 返回去掉启动脚本标记后的参数（`--` 之后的同名参数是文件名，保留）。
 ///
 /// 窗口进程转到后台时使用：新进程收到这些参数，不会再次转移。
@@ -318,7 +328,7 @@ pub const LINK_SCHEME: &str = "forge";
 ///
 /// 路径按百分号编码解码；查询（`?`）忽略，路径末尾没有位置时片段可以是行号锚点（`#L10-L20`）。
 /// Windows 路径写作 `forge://file/C:/目录/文件`。不是这种链接、路径不是绝对路径、是网络路径或
-/// 解码后不是 UTF-8 时返回 `None`。
+/// 远端主机的虚拟路径，或解码后不是 UTF-8 时返回 `None`。
 pub fn link(url: &str) -> Option<Target> {
     let (scheme, rest) = url.split_once("://")?;
     let rest = rest.strip_prefix("file")?;
@@ -339,6 +349,10 @@ pub fn link(url: &str) -> Option<Target> {
     }
     let mut target = target(OsString::from(path));
     target.pos = target.pos.or_else(|| goto::parse_anchor(fragment));
+    // 虚拟路径指定连接的主机，网页同样不能指定。打开时会消去 `..`，按消去之后的路径判断。
+    if winc_backend::is_remote(&winc_editor::given_path(&target.path)) {
+        return None;
+    }
     target.path.is_absolute().then_some(target)
 }
 

@@ -26,6 +26,9 @@ const RISKY_KEYS: &[&str] = &[
     "credential.*.helper",
     "gpg.program",
     "gpg.*.program",
+    "gpg.ssh.defaultkeycommand",
+    "hook.*.command",
+    "gc.recentobjectshook",
     "filter.*.clean",
     "filter.*.smudge",
     "filter.*.process",
@@ -144,10 +147,14 @@ pub(super) fn parse_risks(
 /// 名为 `name` 的文件是否可能被 `git` 作为钩子运行。
 ///
 /// `git` 只运行与钩子同名的文件，钩子名中没有 `.`（见 githooks(5)）；Windows 上的 `git` 还会
-/// 运行加上 `.exe` 的同名文件。`pre-commit.sample`、`pre-push.bak` 这类文件不会运行。不按已知
-/// 钩子名的列表判断，以免 `git` 新增的钩子不被计入。
+/// 运行加上 `.exe`（不分大小写）的同名文件。`pre-commit.sample`、`pre-push.bak` 这类文件不会
+/// 运行。不按已知钩子名的列表判断，以免 `git` 新增的钩子不被计入。
 fn hook_name(name: &str) -> bool {
-    let name = name.strip_suffix(".exe").unwrap_or(name);
+    let split = (name.len().checked_sub(4)).and_then(|at| name.split_at_checked(at));
+    let name = match split {
+        Some((stem, extension)) if extension.eq_ignore_ascii_case(".exe") => stem,
+        _ => name,
+    };
     !name.is_empty() && !name.contains('.')
 }
 
@@ -221,9 +228,10 @@ pub(super) fn worktree_config(local: &[u8]) -> bool {
     })
 }
 
+/// 没有 Unix 权限的是 Windows 远端主机上的文件，那里的 `git` 不检查可执行位，同样计入。
 #[cfg(unix)]
 fn executable(metadata: &winc_backend::fs::Metadata) -> bool {
-    metadata.unix.is_some_and(|unix| unix.mode & 0o111 != 0)
+    metadata.unix.is_none_or(|unix| unix.mode & 0o111 != 0)
 }
 
 /// Windows 上的 `git` 不检查可执行位，钩子目录中的文件都会运行。
@@ -355,7 +363,11 @@ impl Git {
             (common.or(dir), self.cached_config(root, cancel, files)?)
         };
         let hooks = common.map(|d| d.join("hooks"));
-        let home = crate::wsl::home_dir(root);
+        let home = if remote {
+            crate::remote_env::home_dir(root)
+        } else {
+            std::env::home_dir()
+        };
         let risks = Arc::new(parse_risks(
             &stdout,
             root,
@@ -390,14 +402,8 @@ impl Git {
                     .map(PathBuf::from)
             })
         };
-        let (home, xdg) = if crate::wsl::locate_here(root).is_some() {
-            (crate::wsl::home_dir(root)?, None)
-        } else {
-            (
-                env("HOME").or_else(|| crate::wsl::home_dir(root))?,
-                env("XDG_CONFIG_HOME"),
-            )
-        };
+        let home = env("HOME").or_else(std::env::home_dir)?;
+        let xdg = env("XDG_CONFIG_HOME");
         let xdg = xdg.unwrap_or_else(|| home.join(".config"));
         Some([
             config_file(common.join("config"))?,

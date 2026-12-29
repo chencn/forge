@@ -314,6 +314,7 @@ impl Cx<'_, '_> {
                 color,
             });
             out.push(Item::Link {
+                occurrence: out.len(),
                 rect: pill,
                 url: format!("{}{id:x}", super::DETAILS).into(),
                 text: None,
@@ -579,10 +580,10 @@ impl Cx<'_, '_> {
         let heights: Vec<f32> = titles.iter().map(|t| t.h).collect();
         // 横线段排不开的空隙加高后重新布局一次：各点的横坐标不变，轨道的分配也不变。
         let mut plan = layout(flow, sizes, &edge_labels, &heights, s, flow.dir, &[]);
-        let (mut squared, room) = square_routes(&plan, flow, sizes, s, Ports::Spread);
+        let (mut squared, room) = square_routes(&plan, flow, sizes, &edge_labels, s, Ports::Spread);
         if room.iter().any(|&more| more > 0.5) {
             plan = layout(flow, sizes, &edge_labels, &heights, s, flow.dir, &room);
-            squared = square_routes(&plan, flow, sizes, s, Ports::Spread).0;
+            squared = square_routes(&plan, flow, sizes, &edge_labels, s, Ports::Spread).0;
         }
         let rects: Vec<Rect> = plan
             .centers
@@ -633,6 +634,167 @@ impl Cx<'_, '_> {
         look: Look,
         out: &mut Vec<Item>,
     ) -> (f32, f32) {
+        if let Some(laid) = self.flowchart_with_local_dirs(f, s, wrap, look, out) {
+            return laid;
+        }
+        self.flowchart_flat(f, s, wrap, look, &[], out)
+    }
+
+    /// 处理指定了不同于外层的局部 `direction` 且无跨边界连线的顶层独立子图：各自按局部方向
+    /// 排成子块，再作为占位大节点参与外层排版。没有此类子图时返回 `None`。
+    fn flowchart_with_local_dirs(
+        &mut self,
+        f: &Flow,
+        s: f32,
+        wrap: f32,
+        look: Look,
+        out: &mut Vec<Item>,
+    ) -> Option<(f32, f32)> {
+        use winc_preview::markdown::mermaid::{Group, Node, Shape};
+
+        let independent: Vec<(usize, Dir)> = f
+            .groups
+            .iter()
+            .enumerate()
+            .filter_map(|(gi, g)| {
+                let dir = g.dir.filter(|&d| d != f.dir)?;
+                if g.members.is_empty() {
+                    return None;
+                }
+                // 仅提取顶层子图（不被更大的子图包含）。
+                let nested = f.groups.iter().enumerate().any(|(oi, other)| {
+                    oi != gi
+                        && (other.members.len() > g.members.len()
+                            || (other.members.len() == g.members.len() && oi < gi))
+                        && g.members
+                            .iter()
+                            .all(|m| other.members.binary_search(m).is_ok())
+                });
+                if nested {
+                    return None;
+                }
+                // 存在跨子图边界的边时不独立排版，退回外层统一方向。
+                let crosses = f.edges.iter().any(|e| {
+                    g.members.binary_search(&e.from).is_ok()
+                        != g.members.binary_search(&e.to).is_ok()
+                });
+                (!crosses).then_some((gi, dir))
+            })
+            .collect();
+        if independent.is_empty() {
+            return None;
+        }
+
+        let remap_edges = |map: &[Option<usize>]| -> Vec<Edge> {
+            f.edges
+                .iter()
+                .filter_map(|e| {
+                    let (from, to) = (map[e.from]?, map[e.to]?);
+                    Some(Edge {
+                        from,
+                        to,
+                        ..e.clone()
+                    })
+                })
+                .collect()
+        };
+
+        // 先为每个独立子图按其局部方向排版。
+        let mut owner = vec![None; f.nodes.len()];
+        let mut sub_blocks: Vec<(Vec<Item>, (f32, f32))> = Vec::with_capacity(independent.len());
+        let mut absorbed_groups = vec![false; f.groups.len()];
+        for (slot, &(gi, dir)) in independent.iter().enumerate() {
+            let members = &f.groups[gi].members;
+            let mut remap = vec![None; f.nodes.len()];
+            let mut nodes = Vec::with_capacity(members.len());
+            for (new_i, &old_i) in members.iter().enumerate() {
+                owner[old_i] = Some(slot);
+                remap[old_i] = Some(new_i);
+                nodes.push(f.nodes[old_i].clone());
+            }
+            let edges = remap_edges(&remap);
+            let mut groups = Vec::new();
+            for (oi, og) in f.groups.iter().enumerate() {
+                if !og.members.is_empty() && og.members.iter().all(|&m| remap[m].is_some()) {
+                    absorbed_groups[oi] = true;
+                    groups.push(Group {
+                        title: og.title.clone(),
+                        members: og.members.iter().filter_map(|&m| remap[m]).collect(),
+                        // 当前子图外框已用 `dir` 排版，清掉避免无限递归；更内层子图保留局部方向。
+                        dir: if oi == gi { None } else { og.dir },
+                    });
+                }
+            }
+            let sub = Flow {
+                dir,
+                nodes,
+                edges,
+                groups,
+            };
+            let mut items = Vec::new();
+            let size = self.flowchart(&sub, s, wrap, look, &mut items);
+            sub_blocks.push((items, size));
+        }
+
+        // 整张图恰好只有一个独立子图且没有其他节点时直接返回结果。
+        if sub_blocks.len() == 1 && owner.iter().all(|o| o.is_some()) {
+            let (items, size) = sub_blocks.pop().unwrap();
+            out.extend(items);
+            return Some(size);
+        }
+
+        // 构造简化后的外层流程图：保留外部节点、外部边和外部子图，每个独立子图用一个占位节点代替。
+        let mut outer_remap = vec![None; f.nodes.len()];
+        let mut outer_nodes = Vec::new();
+        for (i, node) in f.nodes.iter().enumerate() {
+            if owner[i].is_none() {
+                outer_remap[i] = Some(outer_nodes.len());
+                outer_nodes.push(node.clone());
+            }
+        }
+        let mut embedded: Vec<(usize, Vec<Item>, (f32, f32))> =
+            Vec::with_capacity(sub_blocks.len());
+        for (items, size) in sub_blocks {
+            let idx = outer_nodes.len();
+            outer_nodes.push(Node {
+                id: String::new(),
+                label: String::new(),
+                shape: Shape::Rect,
+            });
+            embedded.push((idx, items, size));
+        }
+        let outer_edges = remap_edges(&outer_remap);
+        let outer_groups = f
+            .groups
+            .iter()
+            .enumerate()
+            .filter(|&(oi, _)| !absorbed_groups[oi])
+            .map(|(_, g)| Group {
+                title: g.title.clone(),
+                members: g.members.iter().filter_map(|&m| outer_remap[m]).collect(),
+                dir: g.dir,
+            })
+            .filter(|g| !g.members.is_empty())
+            .collect();
+        let outer = Flow {
+            dir: f.dir,
+            nodes: outer_nodes,
+            edges: outer_edges,
+            groups: outer_groups,
+        };
+        Some(self.flowchart_flat(&outer, s, wrap, look, &embedded, out))
+    }
+
+    /// 按单一方向排版流程图，`embedded` 为已排好的独立子图占位节点（节点序号、子图项、宽高）。
+    fn flowchart_flat(
+        &mut self,
+        f: &Flow,
+        s: f32,
+        wrap: f32,
+        look: Look,
+        embedded: &[(usize, Vec<Item>, (f32, f32))],
+        out: &mut Vec<Item>,
+    ) -> (f32, f32) {
         let vertical = matches!(f.dir, Dir::Down | Dir::Up);
         let labels: Vec<Label> = f
             .nodes
@@ -643,7 +805,13 @@ impl Cx<'_, '_> {
             .nodes
             .iter()
             .zip(&labels)
-            .map(|(n, l)| shape_size(n.shape, l.w, l.h, s, vertical))
+            .enumerate()
+            .map(|(i, (n, l))| {
+                embedded.iter().find(|(idx, ..)| *idx == i).map_or_else(
+                    || shape_size(n.shape, l.w, l.h, s, vertical),
+                    |(_, _, sz)| *sz,
+                )
+            })
             .collect();
         let edge_labels: Vec<Label> = f
             .edges
@@ -657,10 +825,10 @@ impl Cx<'_, '_> {
             .collect();
         let heights: Vec<f32> = titles.iter().map(|t| t.h).collect();
         let mut plan = layout(f, &sizes, &edge_labels, &heights, s, f.dir, &[]);
-        let (mut squared, room) = square_routes(&plan, f, &sizes, s, Ports::Shared);
+        let (mut squared, room) = square_routes(&plan, f, &sizes, &edge_labels, s, Ports::Shared);
         if room.iter().any(|&more| more > 0.5) {
             plan = layout(f, &sizes, &edge_labels, &heights, s, f.dir, &room);
-            squared = square_routes(&plan, f, &sizes, s, Ports::Shared).0;
+            squared = square_routes(&plan, f, &sizes, &edge_labels, s, Ports::Shared).0;
         }
         let place = |p: (f32, f32)| plan.place(p, f.dir);
         let (w, h) = if vertical {
@@ -695,9 +863,13 @@ impl Cx<'_, '_> {
         self.edge_labels(&edge_labels, placed, f.dir, (w, h), s, out);
         self.group_titles(&boxes, &outer_first, &titles, s, look, out);
 
-        // 节点画在连线上面。
+        // 节点画在连线上面；独立子图占位节点直接贴入其已排好的图形项。
         for (i, node) in f.nodes.iter().enumerate() {
             let r = rect_of(i);
+            if let Some((_, sub_items, _)) = embedded.iter().find(|(idx, ..)| *idx == i) {
+                out.extend(sub_items.iter().map(|item| item.moved(r.x, r.y, 0)));
+                continue;
+            }
             draw_shape(node.shape, r, look, out);
             let (cx, cy) = (r.x + r.w / 2.0, r.y + r.h / 2.0);
             let dy = if node.shape == Shape::Cylinder {

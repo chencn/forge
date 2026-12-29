@@ -145,7 +145,7 @@ fn lsp_supertypes_jumps_to_single_target_and_lists_multiple() {
             loc(&base_uri, span(1, 0, 19), span(1, 10, 16)),
         ],
     );
-    let places = app.overlays.picker.places.as_ref().unwrap();
+    let places = app.overlays.picker.places().unwrap();
     assert_eq!(places.kind, PlacesKind::Supertypes);
     assert_eq!(places.items.len(), 2);
 
@@ -224,7 +224,7 @@ fn references_respect_files_exclude_while_definitions_keep_excluded_targets() {
             loc(&pb_uri, 1, 19, 22),
         ])),
     );
-    let places = app.overlays.picker.places.as_ref().unwrap();
+    let places = app.overlays.picker.places().unwrap();
     assert_eq!(places.items.len(), 2);
     assert!(places.items.iter().all(|p| p.path == main_go));
 

@@ -11,10 +11,10 @@ pub(in crate::app) fn program_platform(folder: Option<&Path>) -> Option<Platform
     platform_on(&place, remote::host)
 }
 
-/// 返回运行命令的主机的处理器架构。WSL 与本机相同，远端主机由连接时的引导脚本得知。
+/// 返回运行命令的主机的处理器架构，远端主机由连接时的引导脚本得知。
 pub(in crate::app) fn program_arch(folder: Option<&Path>) -> Option<&'static str> {
     match folder.map_or(ToolPlace::Local, ToolPlace::of) {
-        ToolPlace::Local | ToolPlace::Wsl(_) => Some(std::env::consts::ARCH),
+        ToolPlace::Local => Some(std::env::consts::ARCH),
         ToolPlace::Remote(target) => remote::arch(&target),
     }
 }
@@ -25,7 +25,6 @@ fn platform_on(
 ) -> Option<Platform> {
     match place {
         ToolPlace::Local => Some(Platform::LOCAL),
-        ToolPlace::Wsl(_) => Some(Platform::Linux),
         ToolPlace::Remote(target) => remote_platform(host(target)),
     }
 }
@@ -67,10 +66,8 @@ mod tests {
     use super::*;
 
     #[test]
-    fn program_platform_follows_local_wsl_and_remote_hosts() {
+    fn program_platform_follows_local_and_remote_hosts() {
         assert_eq!(program_platform(None), Some(Platform::LOCAL));
-        let wsl = ToolPlace::Wsl("Ubuntu".to_owned());
-        assert_eq!(platform_on(&wsl, |_| panic!()), Some(Platform::Linux));
         let place = ToolPlace::Remote(winc_backend::Target::new("example.org").unwrap());
         for (host, expected) in [
             (Some(Host::Linux), Some(Platform::Linux)),

@@ -37,10 +37,11 @@ pub fn search_file(
 ) -> Option<(Vec<LineMatch>, bool)> {
     let mut opened = winc_backend::fs::open(path, 0).ok()?;
     let size = opened.metadata.len;
-    if size > OPEN_LIMIT {
+    let large = size > LARGE_FILE;
+    // 大文件（按需从磁盘读取）不支持跨行查找，与文件内查找相同。
+    if size > OPEN_LIMIT || (large && matcher.is_multiline()) {
         return None;
     }
-    let large = size > LARGE_FILE;
 
     let mut file = opened.reader().ok()?;
     // 先读第一块，长度至少为 `BINARY_SNIFF`，用于判断是否为二进制。
@@ -52,14 +53,19 @@ pub fn search_file(
         return None;
     }
 
-    // `.properties` 的 `\uXXXX` 转义按打开后显示的字符查找（见 `unicode_escapes_view`），行号和
-    // 列与打开后一致。
-    if !large && is_properties(path) {
+    // 跨行查找和 `.properties` 文件需要整个文件的内容。`.properties` 的 `\uXXXX` 转义按打开后
+    // 显示的字符查找（见 `unicode_escapes_view`），行号和列与打开后一致。
+    let properties = !large && is_properties(path);
+    if properties || matcher.is_multiline() {
         let mut bytes = std::mem::take(buffer);
         bytes.try_reserve_exact(size as usize + 1).ok()?;
         file.read_to_end(&mut bytes).ok()?;
         let decoded = decode(&bytes);
-        let shown = unicode_escapes_view(&decoded.text, decoded.encoding, None);
+        let shown = if properties {
+            unicode_escapes_view(&decoded.text, decoded.encoding, None)
+        } else {
+            None
+        };
         let text = shown
             .as_ref()
             .map_or(&*decoded.text, |(shown, ..)| shown.as_str());
@@ -81,29 +87,6 @@ pub fn search_file(
             *buffer = Vec::new();
         }
         return Some((matches, lossy));
-    }
-
-    // 跨行查找需要整个文件的内容；大文件（按需从磁盘读取）不支持跨行查找，与文件内查找相同。
-    if matcher.is_multiline() {
-        if large {
-            return None;
-        }
-        let mut bytes = std::mem::take(buffer);
-        bytes.try_reserve_exact(size as usize + 1).ok()?;
-        file.read_to_end(&mut bytes).ok()?;
-        let decoded = decode(&bytes);
-        let (text, starts) = joined_text(&decoded.text);
-        let result = (
-            joined_matches(matcher, &text, &starts, limit),
-            decoded.lossy(),
-        );
-        drop(decoded);
-        *buffer = bytes;
-        buffer.clear();
-        if buffer.capacity() > BUFFER_MAX {
-            *buffer = Vec::new();
-        }
-        return Some(result);
     }
 
     let mut search = Stream {
@@ -251,6 +234,7 @@ impl Stream<'_> {
             } else {
                 match memchr::memrchr(b'\n', &buffer[scanned..]) {
                     Some(at) => scanned - start + at + 1,
+                    None if cancel.load(Relaxed) => return Some(()),
                     None if large && data.len() > LINE_CAP => {
                         if !skipping {
                             let cut = visible_len(data, false, LINE_CAP);
@@ -287,7 +271,7 @@ impl Stream<'_> {
             // 文件只按 `\n` 分行、行内单独的 `\r` 是内容，含这种 `\r` 的块不能用整块查找。
             let flow = if self.matcher.has_block()
                 && let Ok(text) = std::str::from_utf8(lines)
-                && !(large && has_lone_cr(lines))
+                && !(large && Matcher::has_lone_cr(lines))
             {
                 self.candidates(text, large, eof)
             } else if large {
@@ -425,11 +409,6 @@ fn read_chunk(
     buffer.truncate(len + read);
     *left = if read == 0 { 0 } else { *left - read as u64 };
     Ok(())
-}
-
-/// 是否含有后面不跟 `\n` 的 `\r`。
-fn has_lone_cr(bytes: &[u8]) -> bool {
-    memchr_iter(b'\r', bytes).any(|i| bytes.get(i + 1) != Some(&b'\n'))
 }
 
 /// 返回按 rope 规则分行时的换行数：`\n`、`\r\n`、单独的 `\r`（与 [`for_each_line`] 相同）。

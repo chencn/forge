@@ -4,7 +4,6 @@
 //! 主机上运行，启动方式与语言服务器相同（[`Launch`]）。启动、读写和解码都在后台线程进行，
 //! 没有会话时没有线程。
 
-mod adapters;
 mod message;
 
 use std::collections::{HashMap, VecDeque};
@@ -16,7 +15,6 @@ use std::sync::mpsc::{Receiver, Sender, SyncSender, channel, sync_channel};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
-pub use adapters::{ADAPTERS, Adapter};
 pub use message::{
     Ask, Breakpoint, Capabilities, Event, Frame, MAX_ITEMS, Reply, Request, RunInTerminal, Scope,
     StartDebugging, Thread, Variable,

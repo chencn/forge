@@ -30,8 +30,9 @@ use winc_core::text::Lines;
 pub use winc_core::text::MAX_LINE_CHARS;
 
 pub use lang::{
-    FileAssociations, Language, LanguageDefinition, by_id, detect, detect_with_first_line, fence,
-    find, languages, set_extension_languages, unrecognized_extension,
+    FileAssociations, FileNames, Language, LanguageDefinition, by_id, detect,
+    detect_with_first_line, fence, find, languages, set_extension_languages,
+    unrecognized_extension,
 };
 pub use lexer::{Token, TokenKind};
 
@@ -47,6 +48,13 @@ pub struct Highlighter {
 /// 已分析的行所用的词法上下文，供同一文档版本内的显示缓存使用。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct TokenContext(usize, u64);
+
+impl TokenContext {
+    /// 该行是否从文件开头起逐行分析得到，而不是在远处的窗口中近似分析的。
+    pub fn is_exact(self) -> bool {
+        self.0 == 0
+    }
+}
 
 #[derive(Debug, Clone)]
 struct Runtime {
@@ -288,6 +296,41 @@ impl Highlighter {
         }
     }
 
+    /// 为 `lines`（升序）各行依次调用 [`Self::comment_scope`] 之前预先分析文档，之后的调用不再各自
+    /// 从头分析。返回这些调用应使用的 `budget`：超出它的行推算不出嵌入代码的语言。
+    ///
+    /// 语言不含嵌入代码，或者只有一两行的语言尚未在缓存中时不分析，返回原来的 `budget`。
+    pub fn prepare_comment_scopes(
+        &mut self,
+        text: &impl Lines,
+        lines: &[usize],
+        budget: usize,
+    ) -> usize {
+        let Some(&last) = lines.last() else {
+            return budget;
+        };
+        if !limn_tokens::markup::embeds(self.rules) {
+            return budget;
+        }
+        let cache = self.current_cache();
+        let cached =
+            |line: usize| cache.is_some_and(|c| c.comment_language(self.rules, line).is_some());
+        if lines.iter().filter(|&&line| !cached(line)).nth(2).is_none() {
+            return budget;
+        }
+        let (reach, short) = limn_tokens::markup::reach(text, last.min(budget));
+        // 词法缓存在超长行之后重新开始，与 `language_at` 推算的语言可能不同，此时不预先分析。
+        let known = |line: usize| {
+            let end = text.line_byte_end(line);
+            line <= reach && end.is_some_and(|end| end < limn_cache::EXACT_LIMIT)
+        };
+        if short && let Some(&line) = lines.iter().rfind(|&&line| known(line)) {
+            self.prepare(text, line);
+        }
+        // frontmatter 按原来的 `budget` 查找。
+        if self.rules.first_line { budget } else { reach }
+    }
+
     /// 返回切换注释时处理的选区和注释所用的语言（选区第一行所在那段代码的语言）。
     ///
     /// Astro frontmatter 两端的 `---` 分隔行不参与：选区从开头的分隔行开始时从下一行算起，从
@@ -334,6 +377,14 @@ impl Highlighter {
             );
         }
         (Some(sel), language)
+    }
+
+    /// 切换第 `line` 行起的行注释时，返回代替文档语言的注释写法所属的语言。
+    ///
+    /// JSX 标签之间的 `//` 会显示为文字，该处只能使用 `{/* */}`，与 MDX 相同。其余位置返回 `None`。
+    pub fn jsx_comment_language(&self, line: usize) -> Option<&'static Language> {
+        let jsx = self.current_cache()?.in_jsx_text(line);
+        jsx.then(|| by_id("mdx")).flatten()
     }
 }
 

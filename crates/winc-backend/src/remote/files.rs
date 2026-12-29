@@ -9,10 +9,19 @@ use super::*;
 const METADATA_BATCH: usize = 4096;
 
 impl Connection {
-    /// 取若干远端路径的文件信息（跟随符号链接），结果与 `paths` 的顺序对应。
+    /// 取若干远端路径的文件信息，结果与 `paths` 的顺序对应，`follow` 为是否跟随符号链接。
     ///
     /// 每 [`METADATA_BATCH`] 个路径一次往返：各应答合计不能超过一帧。
-    pub(crate) fn metadata_many(&self, paths: &[&[u8]]) -> io::Result<Vec<io::Result<Metadata>>> {
+    pub(crate) fn metadata_many(
+        &self,
+        paths: &[&[u8]],
+        follow: bool,
+    ) -> io::Result<Vec<io::Result<Metadata>>> {
+        let kind = if follow {
+            kind::METADATA
+        } else {
+            kind::SYMLINK_METADATA
+        };
         let decode = |reply: Vec<u8>| {
             let mut reply = Reader::new(&reply);
             let metadata = wire::read_metadata(&mut reply)?;
@@ -22,7 +31,7 @@ impl Connection {
         let mut found = Vec::with_capacity(paths.len());
         for paths in paths.chunks(METADATA_BATCH) {
             let requests: Vec<(u8, Vec<u8>)> = (paths.iter())
-                .map(|path| (kind::METADATA, Writer::default().bytes(path).finish()))
+                .map(|path| (kind, Writer::default().bytes(path).finish()))
                 .collect();
             let replies = self.batch(&requests)?;
             found.extend(replies.into_iter().map(|reply| reply.and_then(decode)));
@@ -30,37 +39,19 @@ impl Connection {
         Ok(found)
     }
 
-    /// 取远端文件 `path` 的文件信息，并读出其开头至多 `len` 字节，一次往返；返回文件信息、
-    /// 数据和是否已到文件末尾。`path` 是目录等不能读取的对象时数据是相应的错误。
-    pub(crate) fn open(&self, path: &[u8], len: u32) -> io::Result<(Metadata, io::Result<Chunk>)> {
-        let read = Writer::default().bytes(path).u64(0).u32(len).finish();
-        let requests = [
-            (kind::METADATA, Writer::default().bytes(path).finish()),
-            (kind::READ, read),
-        ];
-        let mut replies = self.batch(&requests)?.into_iter();
-        let (Some(metadata), Some(data)) = (replies.next(), replies.next()) else {
-            return Err(wire::invalid("short batch reply"));
-        };
-        let mut reply_metadata = metadata?;
-        let metadata = {
-            let mut reply = Reader::new(&reply_metadata);
-            let metadata = wire::read_metadata(&mut reply)?;
-            reply.finish()?;
-            reply_metadata.clear();
-            metadata
-        };
-        let data = data.and_then(|reply| {
-            let mut reply = Reader::new(&reply);
-            let data = reply.bytes()?.to_vec();
-            let end = reply.u8()? != 0;
-            reply.finish()?;
-            if data.len() > len as usize {
-                return Err(wire::invalid("read returned more than requested"));
-            }
-            Ok((data, end))
-        });
-        Ok((metadata, data))
+    /// 在同一文件句柄上取得文件信息与首段内容，后续读取沿用解析后的路径。
+    pub(crate) fn open(&self, path: &[u8], len: u32) -> io::Result<(Metadata, Vec<u8>, Vec<u8>)> {
+        let payload = Writer::default().bytes(path).u32(len).finish();
+        let reply = self.request(kind::OPEN, &payload)?;
+        let mut input = Reader::new(&reply);
+        let metadata = wire::read_metadata(&mut input)?;
+        let real = input.bytes()?.to_vec();
+        let data = input.bytes()?.to_vec();
+        input.finish()?;
+        if !real.starts_with(b"/") || real.contains(&0) || data.len() > len as usize {
+            return Err(wire::invalid("invalid open reply"));
+        }
+        Ok((metadata, real, data))
     }
 
     /// 取远端路径 `path` 的文件信息；`follow` 为真时跟随符号链接。
@@ -212,6 +203,9 @@ impl Connection {
 
     /// 把远端文件 `path` 的权限位设为 `mode`。
     pub(crate) fn set_mode(&self, path: &[u8], mode: u32) -> io::Result<()> {
+        if self.host.is_windows() {
+            return Ok(());
+        }
         let payload = Writer::default().bytes(path).u32(mode).finish();
         self.command(kind::SET_MODE, payload)
     }
@@ -239,37 +233,66 @@ impl Connection {
     pub(crate) fn save(
         &self,
         path: &[u8],
-        bom: bool,
-        in_memory: bool,
+        options: &crate::fs::SaveOptions<'_>,
         write: impl FnOnce(&mut dyn Write) -> io::Result<()>,
-    ) -> Result<Metadata, SaveError> {
+    ) -> Result<(Metadata, Option<Vec<u8>>), SaveError> {
         let begin = Writer::default()
             .bytes(path)
-            .flag(bom)
-            .flag(in_memory)
+            .flag(options.bom)
+            .flag(options.in_memory)
             .finish();
         let (id, replies) = self.link.send(kind::SAVE_BEGIN, &begin)?;
         let mut upload = Upload {
             link: &self.link,
             id,
             pending: Vec::new(),
+            replies: &replies,
+            bytes: 0,
+            outstanding: 0,
         };
-        let written = write(&mut upload).and_then(|()| upload.flush());
-        let end = Writer::default().flag(written.is_ok()).finish();
-        self.link.write(kind::SAVE_END, id, &end)?;
-        let reply = match replies.recv() {
-            Ok(frame) => finish(frame),
-            Err(_) => Err(unavailable(Unavailable::Lost)),
+        if let Err(error) = write(&mut upload).and_then(|()| upload.flush()) {
+            self.link.forget(id);
+            self.link.cancel(id);
+            return Err(error.into());
+        }
+        let mut end = Writer::default().u8(kind::SAVE_RESOLVED);
+        if let Some(expected) = options.expected {
+            end = end.flag(expected.is_some());
+            if let Some(metadata) = expected {
+                end = wire::write_metadata(end, metadata);
+            }
+        }
+        self.link.write(kind::SAVE_END, id, &end.finish())?;
+        let reply = match replies.recv_timeout(STALL) {
+            Err(mpsc::RecvTimeoutError::Timeout) => {
+                let waiting = || (self.link.waiting.lock()).unwrap_or_else(PoisonError::into_inner);
+                waiting().overdue += 1;
+                let reply = replies.recv();
+                waiting().overdue -= 1;
+                reply.ok()
+            }
+            reply => reply.ok(),
         };
-        // 本机一侧的错误（例如内容无法按所选的编码写出）优先于对端对「放弃」的应答。
-        written?;
+        let reply = match reply {
+            Some(frame) => finish(frame),
+            None => Err(unavailable(Unavailable::Lost)),
+        };
         let reply = reply?;
         let mut reply = Reader::new(&reply);
         match reply.u8()? {
             kind::SAVED => {
                 let metadata = wire::read_metadata(&mut reply)?;
+                let real = if reply.has_more() {
+                    let path = reply.bytes()?;
+                    if !path.starts_with(b"/") || path.contains(&0) {
+                        return Err(wire::invalid("invalid saved path").into());
+                    }
+                    Some(path.to_vec())
+                } else {
+                    None
+                };
                 reply.finish()?;
-                Ok(metadata)
+                Ok((metadata, real))
             }
             kind::SAVE_READ_ONLY => Err(SaveError::ReadOnly),
             kind::SAVE_IDENTITY => Err(SaveError::IdentityWouldChange),

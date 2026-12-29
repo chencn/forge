@@ -123,7 +123,7 @@ impl App {
         set_scroll_line(doc, row as f64);
     }
 
-    /// 启动时调用：命令行上给出的文件已经读好，各自回到上次的位置；指定了行号的不动。
+    /// 启动时调用：已经读好的文件各自回到上次的位置，其余的在读取后恢复。指定了行号的随后跳转。
     pub(crate) fn restore_text_places(&mut self) {
         for index in 0..self.editor.documents.len() {
             self.restore_text_place(index);

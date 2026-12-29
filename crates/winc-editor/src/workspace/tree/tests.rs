@@ -147,6 +147,18 @@ fn renaming_onto_a_different_file_that_differs_only_in_case_is_refused() {
 }
 
 #[test]
+fn a_case_only_rename_does_not_replace_another_entry() {
+    let root = crate::test_util::scratch("ws-case-other");
+    let (from, other) = (root.join("a"), root.join("b"));
+    fs::write(&from, "from").unwrap();
+    fs::write(&other, "other").unwrap();
+    assert!(rename_case(&from, other.clone(), false).is_err());
+    assert_eq!(fs::read_to_string(&from).unwrap(), "from");
+    assert_eq!(fs::read_to_string(&other).unwrap(), "other");
+    let _ = fs::remove_dir_all(&root);
+}
+
+#[test]
 fn lazy_expand_cache_and_reveal() {
     let root = crate::test_util::scratch("ws");
     fs::create_dir_all(root.join("src/deep")).unwrap();
@@ -229,24 +241,4 @@ fn lazy_expand_cache_and_reveal() {
     fs::remove_dir_all(&extra).unwrap();
 
     fs::remove_dir_all(&root).unwrap();
-}
-
-/// 返回各行显示的名字和缩进层级。
-#[cfg(unix)]
-fn labels(ws: &Workspace) -> Vec<(String, usize)> {
-    ws.rows()
-        .iter()
-        .map(|e| (e.label().into_owned(), e.depth))
-        .collect()
-}
-
-#[cfg(unix)]
-#[test]
-fn a_symlink_cycle_does_not_expand_forever() {
-    let root = crate::test_util::scratch("ws-compact-link");
-    fs::create_dir_all(root.join("a")).unwrap();
-    std::os::unix::fs::symlink(root.join("a"), root.join("a/again")).unwrap();
-    let mut ws = Workspace::open(&root).unwrap();
-    ws.toggle(0);
-    assert_eq!(labels(&ws), [("a".to_owned(), 0), ("again".to_owned(), 1)]);
 }

@@ -38,8 +38,10 @@ pub(super) const VEIL_NIGHT_TOKENS: Tokens = Tokens {
         hex(0xC99A6B),
     ],
     diff: [None; 3],
+    overrides: custom::Overrides::NONE,
     syntax_extra: [None; EXTRA_SYNTAX_COUNT],
     tinted_tab: true,
+    tinted_rows: true,
     syntax: [
         hex(0xF4F5F8),
         hex(0xF5C5A1),
@@ -98,8 +100,10 @@ pub(super) const VEIL_UMBER_TOKENS: Tokens = Tokens {
         hex(0xC79A68),
     ],
     diff: [None; 3],
+    overrides: custom::Overrides::NONE,
     syntax_extra: [None; EXTRA_SYNTAX_COUNT],
     tinted_tab: true,
+    tinted_rows: true,
     syntax: [
         hex(0xF8F5EF),
         hex(0xF6C4A6),
@@ -158,8 +162,10 @@ pub(super) const VEIL_SNOW_TOKENS: Tokens = Tokens {
         hex(0x7A4A1F),
     ],
     diff: [None; 3],
+    overrides: custom::Overrides::NONE,
     syntax_extra: [None; EXTRA_SYNTAX_COUNT],
     tinted_tab: true,
+    tinted_rows: true,
     syntax: [
         hex(0x14171C),
         hex(0x70310A),
@@ -218,8 +224,10 @@ pub(super) const VEIL_LINEN_TOKENS: Tokens = Tokens {
         hex(0x7C4A1E),
     ],
     diff: [None; 3],
+    overrides: custom::Overrides::NONE,
     syntax_extra: [None; EXTRA_SYNTAX_COUNT],
     tinted_tab: true,
+    tinted_rows: true,
     syntax: [
         hex(0x1C1814),
         hex(0x742D0B),

@@ -37,17 +37,7 @@ impl App {
     pub(in crate::app) fn terminal_at_prompt(&self) -> bool {
         self.config.terminal_shell_integration != Some(false)
             && self.terminal.tab().is_some_and(|tab| {
-                tab.ended.is_none()
-                    && tab.run.is_none()
-                    && tab.keyboard == 0
-                    && ![
-                        Modes::ALT_SCREEN,
-                        Modes::MOUSE_PRESS,
-                        Modes::MOUSE_DRAG,
-                        Modes::MOUSE_MOTION,
-                    ]
-                    .into_iter()
-                    .any(|mode| tab.modes.has(mode))
+                tab.is_plain_shell()
                     && tab
                         .blocks
                         .last()

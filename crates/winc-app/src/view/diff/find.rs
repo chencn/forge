@@ -2,7 +2,7 @@
 
 use super::*;
 
-/// 按是否为当前匹配选择颜色，空匹配保留两个逻辑像素的宽度。
+/// 绘制一处匹配，空匹配保留两个逻辑像素的宽度。
 pub(super) fn mark(
     app: &App,
     frame: &mut Frame<'_>,
@@ -10,13 +10,9 @@ pub(super) fn mark(
     (x0, x1, y): (f32, f32, f32),
     clip: Rect,
 ) {
-    let color = if app.bars.search.current_match() == Some(range) {
-        app.palette.search_current
-    } else {
-        app.palette.search_match
-    };
+    let current = app.bars.search.current_match() == Some(range);
     let rect = Rect::new(x0, y + 1.0, (x1 - x0).max(2.0), app.fonts.line_height - 2.0);
-    frame.rect_clipped(rect, 3.0, color, clip);
+    draw_match(frame, &app.palette, rect, 3.0, current, clip);
 }
 
 /// 差异没有为末尾空行分配显示行，该处的空匹配与光标一样绘制在最后一行下方。

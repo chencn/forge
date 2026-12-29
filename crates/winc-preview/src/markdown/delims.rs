@@ -74,8 +74,9 @@ pub(super) fn restore<'a>(source: &str, text: &'a str) -> (bool, Cow<'a, str>) {
 }
 
 /// 单独成行的公式中，行首会被当作新块开头的字符（标题下划线、分隔线、标题、引用、列表、
-/// 围栏、HTML），和解析前替换它们的控制字符。控制字符在 Markdown 中不是空白，不开始任何块。
-const PROTECTED: [(u8, u8); 11] = [
+/// 围栏、HTML），以及行内货币 `$` 的占位控制字符。控制字符在 Markdown 中不是空白，不开始
+/// 任何块，也不作为公式定界符。
+const PROTECTED: [(u8, u8); 12] = [
     (b'=', 0x01),
     (b'-', 0x02),
     (b'+', 0x03),
@@ -87,7 +88,52 @@ const PROTECTED: [(u8, u8); 11] = [
     (b'`', 0x0e),
     (b'~', 0x0f),
     (b'1', 0x10),
+    (b'$', 0x11),
 ];
+
+/// `text` 中 `at` 处是否紧跟 ASCII 数字（用于识别如 `+$221`、`-$50` 这类货币写法）。
+pub(super) fn followed_by_digit(text: &str, at: usize) -> bool {
+    text.as_bytes().get(at).is_some_and(u8::is_ascii_digit)
+}
+
+/// 保护被误判为行内公式定界符的货币 `$`（闭合 `$` 后紧跟 ASCII 数字，如 `+$221`、`$10~$20`）。
+///
+/// 依 Pandoc / GFM 数学公式规则，闭合 `$` 后紧跟数字时不应结束公式。把这类误配公式两端的
+/// `$` 临时换成控制字符并记入 `protected`（保持升序），解析后由 [`unprotect`] 换回。
+pub(super) fn protect_currency<'a>(text: &'a str, protected: &mut Vec<usize>) -> Cow<'a, str> {
+    let bytes = text.as_bytes();
+    let has_candidate = bytes.windows(3).any(|w| {
+        w[1] == b'$' && !w[0].is_ascii_whitespace() && w[0] != b'$' && w[2].is_ascii_digit()
+    });
+    if !has_candidate {
+        return Cow::Borrowed(text);
+    }
+    let mut out: Option<Vec<u8>> = None;
+    let mut added = false;
+    for (event, range) in super::syntax::parse(text) {
+        if matches!(event, Event::InlineMath(_))
+            && range.len() >= 2
+            && bytes.get(range.start) == Some(&b'$')
+            && bytes.get(range.end - 1) == Some(&b'$')
+            && followed_by_digit(text, range.end)
+        {
+            let buf = out.get_or_insert_with(|| bytes.to_vec());
+            for pos in [range.start, range.end - 1] {
+                buf[pos] = 0x11;
+                protected.push(pos);
+            }
+            added = true;
+        }
+    }
+    if added {
+        protected.sort_unstable();
+        protected.dedup();
+    }
+    match out {
+        Some(out) => Cow::Owned(String::from_utf8(out).unwrap_or_else(|_| text.to_owned())),
+        None => Cow::Borrowed(text),
+    }
+}
 
 /// 把单独成行的公式中间各行的行首字符换成控制字符（见 [`PROTECTED`]），返回换过的文本和
 /// 换掉的位置（升序）；没有要换的时原样借用。解析后由 [`unprotect`] 换回。
@@ -155,7 +201,7 @@ pub(super) fn protect(text: &str) -> (Cow<'_, str>, Vec<usize>) {
 /// 原文中本来就有的控制字符不动。
 pub(super) fn unprotect(text: &str) -> Option<String> {
     // 替换用的控制字符都在这两段里；先按范围判断。
-    let protected = |b: u8| matches!(b, 0x01..=0x08 | 0x0e..=0x10);
+    let protected = |b: u8| matches!(b, 0x01..=0x08 | 0x0e..=0x11);
     if !text.bytes().any(protected) {
         return None;
     }

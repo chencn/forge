@@ -29,17 +29,9 @@ const SETTINGS_MANIFEST: &str = r#"{
         ]
     }
 }"#;
-const TEXT: Setting = Setting::PluginValue(1, 0, SettingType::String);
-const SWITCH: Setting = Setting::PluginValue(1, 1, SettingType::Boolean);
-const NUMBER: Setting = Setting::PluginValue(1, 2, SettingType::Number);
-
-fn reload(app: &mut App, dir: &Path) {
-    app.receive_plugins(Some(Arc::new(PluginCatalog::load(
-        dir.join("plugins"),
-        &[],
-        || true,
-    ))));
-}
+const TEXT: Setting = Setting::PluginValue(1, 0, SettingType::String, SettingsPage::Plugins);
+const SWITCH: Setting = Setting::PluginValue(1, 1, SettingType::Boolean, SettingsPage::Plugins);
+const NUMBER: Setting = Setting::PluginValue(1, 2, SettingType::Number, SettingsPage::Plugins);
 
 fn plugin_settings_app(dir: &Path, dark: bool) -> App {
     let plugins = dir.join("plugins");
@@ -54,7 +46,7 @@ fn plugin_settings_app(dir: &Path, dark: bool) -> App {
     app.config.plugins_enabled = Some(true);
     app.config.plugins_active.insert("acme.visual".into(), true);
     app.state.approve_plugin("acme.visual", "1.0.0", &[]);
-    reload(&mut app, dir);
+    reload_plugins(&mut app, &plugins);
     app.open_settings();
     app.settings_show_page(SettingsPage::Plugins);
     app
@@ -123,5 +115,70 @@ fn plugin_settings_edit_and_reset_preserve_project_inputs() {
         app.state.plugin_inputs(Some(&project), PLUGIN_ID),
         Some(&state_values)
     );
+    delete_for_test(&dir).unwrap();
+}
+
+#[test]
+fn language_server_page_follows_the_plugins() {
+    let dir = search_folder("plugin-settings-lsp-page");
+    let plugins = dir.join("plugins");
+    manifest(
+        &plugins,
+        "go",
+        r#"{"id":"acme.go","name":"Go Tools","version":"1.0.0","winc":">=0.2.0",
+            "permissions":["process"],
+            "contributes":{
+                "languageServers":[{"language":"go","command":"gopls"}],
+                "debuggers":[{"type":"go","language":"go","command":"dlv dap"}],
+                "settings":[
+                    {"key":"flags","title":"Test flags","type":"string","default":""},
+                    {"key":"checks","title":"Run static checks","type":"boolean",
+                     "description":"Report more problems.","default":false,
+                     "page":"languageServers"}
+                ]}}"#,
+    );
+    let mut app = app_with(&dir, true);
+    let config_path = dir.join("config.json");
+    app.store.config_path = Some(config_path.clone());
+    app.config.terminal_enabled = Some(true);
+    app.config.plugins_enabled = Some(true);
+    let (state, permissions) = (&mut app.state, [winc_config::plugin::Permission::Process]);
+    state.approve_plugin("acme.go", "1.0.0", &permissions);
+    let listed = |app: &App| -> Vec<_> {
+        SettingsPage::listed(app.settings_modules())
+            .filter(|page| matches!(page, SettingsPage::LanguageServices | SettingsPage::Debug))
+            .collect()
+    };
+    app.config.plugins_active.insert("acme.go".into(), false);
+    reload_plugins(&mut app, &plugins);
+    app.open_settings();
+    assert_eq!(listed(&app), []);
+
+    app.config.plugins_active.insert("acme.go".into(), true);
+    app.refresh_plugins();
+    assert_eq!(
+        listed(&app),
+        [SettingsPage::LanguageServices, SettingsPage::Debug]
+    );
+    app.settings_show_page(SettingsPage::Debug);
+    shoot_if_asked(&mut app, "settings-debug-plugin");
+    app.settings_show_page(SettingsPage::LanguageServices);
+    shoot_if_asked(&mut app, "settings-lsp-plugin");
+    let page = SettingsPage::LanguageServices;
+    let row = |index, kind| Setting::PluginValue(0, index, kind, page);
+    let items: Vec<_> = (page.sections(&app.settings.listed).into_iter())
+        .flat_map(|section| section.items)
+        .collect();
+    assert!(items.contains(&row(1, SettingType::Boolean)));
+    assert!(!items.contains(&row(0, SettingType::String)));
+    click_part(&mut app, SettingsPart::Switch(row(1, SettingType::Boolean)));
+    let (saved, _) = Config::load_from(&config_path);
+    let checks = BTreeMap::from([("checks".into(), Json::Bool(true))]);
+    assert_eq!(saved.plugins_settings["acme.go"], checks);
+
+    app.config.plugins_active.insert("acme.go".into(), false);
+    app.refresh_plugins();
+    assert_eq!(listed(&app), []);
+    assert_eq!(app.settings.selected.page(), SettingsPage::Modules);
     delete_for_test(&dir).unwrap();
 }

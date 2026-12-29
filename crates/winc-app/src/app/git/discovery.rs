@@ -23,6 +23,7 @@ impl App {
     /// 仓库由后台查找（[`App::git_scan_repositories`]）加入。
     pub(in crate::app) fn git_folder_changed(&mut self) {
         self.git.scan_again = None;
+        self.git.summaries_due = None;
         self.git.repositories.clear();
         self.load_repository_edits();
         self.git.followed = None;
@@ -219,7 +220,7 @@ impl App {
     /// 仓库切换后一并关闭打开着的分支选择器与依赖当前仓库的 Git 表单对话框。
     fn close_git_repository_overlays(&mut self) {
         self.close_git_context_menu();
-        if self.overlays.picker.open && self.overlays.picker.branch_rows.is_some() {
+        if self.overlays.picker.open && self.overlays.picker.branch_rows().is_some() {
             self.close_picker();
         }
         if self
@@ -238,6 +239,7 @@ impl App {
         self.hits.commit.clear();
         if let Some(cancel) = self.git.summaries_running.take() {
             cancel.cancel();
+            self.git.summaries_stale = true;
         }
         let mut evicted: Vec<PathBuf> = missing.to_vec();
         {
@@ -280,16 +282,25 @@ impl App {
         self.git.summaries_changed();
     }
 
-    /// 重新查找打开的目录中的仓库，返回被移除的已知仓库列表。
-    pub(in crate::app) fn git_discover(&mut self) -> Vec<PathBuf> {
+    /// 重新查找打开的目录中的仓库，并读取各仓库的状态。
+    pub(in crate::app) fn git_discover(&mut self) {
+        if self.git_update_repositories().is_some() {
+            self.git_read_summaries();
+        }
+    }
+
+    /// 重新查找打开的目录中的仓库，返回被移除的已知仓库，以及列表中是否有新的仓库。
+    ///
+    /// Git 未启用或目录在远端时不查找，返回 `None`。
+    fn git_update_repositories(&mut self) -> Option<(Vec<PathBuf>, bool)> {
         let Some(dir) = self.editor.root().filter(|_| self.git_enabled()) else {
             self.git.repositories.clear();
-            return Vec::new();
+            return None;
         };
         // 远端的目录不在界面线程上查找：仓库由后台的查找加入（`git_scan_repositories`），
         // 已有的列表保留。
         if winc_backend::is_remote(dir) {
-            return Vec::new();
+            return None;
         }
         // 有窗口时界面线程只查打开的目录本身（极少次 `stat`），第一层子目录和手动添加仓库交由
         // 后台 `git_scan_repositories` 异步扫描，避免大目录（或刚 clone 完的仓库）阻塞渲染线程。
@@ -329,26 +340,28 @@ impl App {
         }
         found.retain(|repo| !self.git_repository_removed(repo));
         let mut removed = std::mem::replace(&mut self.git.repositories, found);
+        let added = self.git.repositories.iter().any(|r| !removed.contains(r));
         removed.retain(|r| !self.git.repositories.contains(r));
         if !removed.is_empty() {
             self.git_forget_repositories(&removed);
             self.location_picker_refreshed();
         }
-        self.git_read_summaries();
-        removed
+        Some((removed, added))
     }
 
     /// 重新查找仓库并校正当前仓库：没有当前仓库或当前仓库已删除时换到找到的第一个仓库，
     /// 一个都没有时不再位于仓库中。
     ///
     /// 其他程序在打开的目录中新建或删除仓库后，提交视图随之出现或消失，不需要重新打开目录。
-    pub(in crate::app) fn git_rediscover(&mut self) {
-        self.git_rediscover_with(false);
+    ///
+    /// 返回是否已开始重读全部仓库的状态。
+    pub(in crate::app) fn git_rediscover(&mut self) -> bool {
+        self.git_rediscover_with(false)
     }
 
     /// 同 [`Self::git_rediscover`]；`full_remote_scan` 为真时远端不因已知仓库仍在而提前短路，
     /// 以便发现新建或移入的子仓库。
-    pub(super) fn git_rediscover_with(&mut self, full_remote_scan: bool) {
+    pub(super) fn git_rediscover_with(&mut self, full_remote_scan: bool) -> bool {
         if self.editor.root().is_some_and(winc_backend::is_remote) {
             if self.git_scanning() {
                 self.git.scan_again =
@@ -365,11 +378,19 @@ impl App {
             {
                 self.git_start_scan(false);
             }
-            return;
+            return false;
         }
         let old_root = self.git.root.clone();
         let stale = self.git_root_stale();
-        let removed = self.git_discover();
+        let updated = self.git_update_repositories();
+        // 仓库列表没有变化时不重读：受监视的仓库有变化时已经重读，其余的由获焦时补查。
+        let read = (updated.as_ref()).is_some_and(|(removed, added)| {
+            stale || *added || !removed.is_empty() || self.git.summaries_stale
+        });
+        if read {
+            self.git_read_summaries();
+        }
+        let removed = updated.map_or_else(Vec::new, |(removed, _)| removed);
         if stale {
             let root = self.git.repositories.first().cloned();
             self.git_set_root(root);
@@ -381,20 +402,29 @@ impl App {
         if (stale && old_root.is_some()) || !removed.is_empty() {
             self.git_scan_repositories();
         }
+        // 清除失效仓库时会取消刚开始的读取。
+        read && !self.git.summaries_stale
     }
 
     /// 是否需要重新核对仓库：变化涉及的本机仓库已消失，或变化涉及远端仓库（由后台核对）。
-    pub(super) fn git_repositories_changed(&self, changes: &winc_editor::Changes) -> bool {
+    pub(super) fn git_repositories_changed(
+        &self,
+        changes: &winc_editor::Changes,
+        origin: Option<&Path>,
+    ) -> bool {
+        let in_scope =
+            |repo: &Path| origin.is_none_or(|dir| repo.starts_with(dir) || dir.starts_with(repo));
         let affected = |repo: &Path| {
-            changes.rescan
-                || changes.repository
-                || changes.paths.iter().any(|p| repo.starts_with(p))
+            in_scope(repo)
+                && (changes.rescan
+                    || changes.repository
+                    || changes.paths.iter().any(|p| repo.starts_with(p)))
         };
         if let Some(root) = self.git.root.as_deref() {
             if winc_backend::is_remote(root) {
                 return affected(root) || self.git.repositories.iter().any(|r| affected(r));
             }
-            if (changes.git || affected(root)) && self.git_root_stale() {
+            if ((changes.git && in_scope(root)) || affected(root)) && self.git_root_stale() {
                 return true;
             }
         }
@@ -433,6 +463,7 @@ impl App {
     /// 提交视图可见时不切换，以免列表突然换成另一个仓库的改动而提交到错误的仓库；正在提交、
     /// 拉取或推送，或提交信息已有内容时同样不切换，以免丢失这些内容。以上情况只加入列表。
     pub(in crate::app) fn git_follow_active(&mut self) {
+        self.flush_dirty_log();
         let Some(doc) = self.editor.active() else {
             return;
         };
@@ -440,19 +471,26 @@ impl App {
             return;
         }
         self.git.followed = Some(doc.id);
-        // 文件历史跟随它所在的仓库。
+        if let Some(dir) = self.active_git_dir() {
+            self.git_follow_dir(&dir);
+        }
+    }
+
+    /// 当前标签据以选择仓库的目录：文件所在的目录，文件历史则是它所在的仓库。
+    fn active_git_dir(&self) -> Option<PathBuf> {
+        let doc = self.editor.active()?;
         let history = doc.log.as_deref().filter(|v| v.query.path.is_some());
         let dir = match history {
             Some(view) => view.root.as_deref(),
             None => doc.path.as_deref().and_then(Path::parent),
         };
-        if let Some(dir) = dir.map(Path::to_path_buf) {
-            self.git_follow_dir(&dir);
-        }
+        dir.map(Path::to_path_buf)
     }
 
     /// 文档所在的目录 `dir` 在打开的目录（或附加的目录）中的仓库里时，把当前仓库换成它；提交
     /// 视图开着、正在提交或有没写完的提交信息时不换，只把仓库加入列表。
+    ///
+    /// 远端的目录在后台查找所在的仓库，结果由 [`App::git_take_followed`] 处理。
     pub(in crate::app) fn git_follow_dir(&mut self, dir: &Path) {
         let Some(folder) = self.editor.root().filter(|_| self.git_enabled()) else {
             return;
@@ -466,9 +504,40 @@ impl App {
         if !inside {
             return;
         }
-        let Some(root) = git::find_root(dir) else {
+        if winc_backend::is_remote(dir) {
+            let (folder, dir) = (folder.to_path_buf(), dir.to_path_buf());
+            // 各次查找单独接收结果，较早的查找无法覆盖新结果。
+            let slot = Arc::default();
+            self.git.follow_found = Arc::clone(&slot);
+            self.spawn_blocking_then(UserEvent::GitStatus, move || {
+                let root = git::find_root(&dir);
+                *slot.lock().unwrap_or_else(PoisonError::into_inner) = Some((folder, dir, root));
+            });
+            return;
+        }
+        if let Some(root) = git::find_root(dir) {
+            self.git_follow_root(root);
+        }
+    }
+
+    /// 收下 [`App::git_follow_dir`] 在后台查找的结果。期间换了目录，或当前标签、面板中的文件
+    /// 历史已不在查找的位置时丢弃。
+    pub(super) fn git_take_followed(&mut self) {
+        let taken = (self.git.follow_found.lock())
+            .unwrap_or_else(PoisonError::into_inner)
+            .take();
+        let Some((folder, dir, Some(root))) = taken else {
             return;
         };
+        let current = self.active_git_dir().as_ref() == Some(&dir)
+            || self.panel_history_root().as_ref() == Some(&dir);
+        if current && self.editor.root() == Some(folder.as_path()) {
+            self.git_follow_root(root);
+        }
+    }
+
+    /// 把 `root` 加入列表并换成当前仓库，规则见 [`App::git_follow_dir`]。
+    fn git_follow_root(&mut self, root: PathBuf) {
         // 用户从列表中移除的仓库不因打开其中的文件而回来。
         if self.git_repository_removed(&root) {
             return;
@@ -491,16 +560,50 @@ impl App {
     /// 打开的目录里有几个仓库时不一定是当前仓库，取包含该文件的最里层那个。原路径不在已知仓库中时
     /// 换成文档路径的写法再找一次（见 [`winc_editor::Editor::document_path`]）。
     pub(in crate::app) fn repo_of(&self, path: &Path) -> Option<(PathBuf, PathBuf)> {
-        let owner = |path: &Path| {
-            let repos = self.git.repositories.iter().chain(&self.git.root);
-            let inside = repos.filter(|repo| path.starts_with(repo));
-            inside.max_by_key(|repo| repo.as_os_str().len()).cloned()
-        };
-        if let Some(root) = owner(path) {
+        if let Some(root) = self.known_owner(path) {
             return Some((root, path.to_path_buf()));
         }
         let path = self.editor.document_path(path);
-        Some((owner(&path)?, path))
+        Some((self.known_owner(&path)?, path))
+    }
+
+    /// 同 [`App::repo_of`]，`path` 是已打开文档的路径：只比较路径，不访问文件系统，可以在绘制时
+    /// 调用。
+    pub(in crate::app) fn repo_of_document(&self, path: &Path) -> Option<(PathBuf, PathBuf)> {
+        if let Some(root) = self.known_owner(path) {
+            return Some((root, path.to_path_buf()));
+        }
+        // 文档打开之后才经符号链接加入其所在的文件夹时，文档的路径仍是真实路径。
+        let path = self.editor.workspace.as_ref()?.links().logical(path)?;
+        Some((self.known_owner(&path)?, path))
+    }
+
+    /// 返回包含 `path` 的最里层已知仓库的根目录，只比较路径。
+    fn known_owner(&self, path: &Path) -> Option<PathBuf> {
+        let mut owners: Vec<&PathBuf> = (self.git.repositories.iter().chain(&self.git.root))
+            .filter(|repo| path.starts_with(repo))
+            .collect();
+        owners.sort_by_key(|repo| std::cmp::Reverse(repo.as_os_str().len()));
+        let root = owners.first().copied()?;
+        // 路径正好是一个仓库的根目录时，只有它在某个外层仓库的状态里是子模块，才归外层
+        // 仓库；当前仓库、普通嵌套仓库和同级仓库都保持原来的归属。
+        if root.as_path() != path || self.git.root.as_deref() == Some(path) {
+            return Some(root.clone());
+        }
+        let parent = owners
+            .iter()
+            .copied()
+            .filter(|repo| repo.as_path() != path)
+            .find(|repo| {
+                self.status_in(repo, |status| {
+                    status
+                        .entries
+                        .iter()
+                        .any(|entry| entry.path == path && entry.is_submodule)
+                })
+                .unwrap_or(false)
+            });
+        Some(parent.cloned().unwrap_or_else(|| root.clone()))
     }
 
     /// 如果 `path` 正好是已知仓库的根目录，返回仓库路径。
@@ -538,9 +641,10 @@ impl App {
         }
         // 保存即将离开的仓库的状态，切换回来时可立即显示。
         if let Some(old) = self.git.root.clone() {
-            // 分支和储藏随后清空，直接移走；工作树列表仍用于判断是否为同一仓库。
+            // 分支、标签和储藏随后清空，直接移走；工作树列表仍用于判断是否为同一仓库。
             let kept = location_picker::KeptRefs {
                 branches: std::mem::take(&mut self.git.branches),
+                tags: std::mem::take(&mut self.git.tags),
                 stashes: std::mem::take(&mut self.git.stashes),
                 worktrees: self.git.worktrees.clone(),
                 last: self.git.commit.last.clone(),

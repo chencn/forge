@@ -169,3 +169,21 @@ fn related_file_results_require_the_original_pane_and_document() {
     assert!(superseded.send(Some(path)).is_err());
     std::fs::remove_dir_all(dir).unwrap();
 }
+
+/// 启用预览标签时，文件树中按空格依次打开的文件共用预览标签，焦点留在文件树。
+#[test]
+fn preview_selected_reuses_the_preview_tab() {
+    let dir = sample_folder("tree-space-preview");
+    let mut app = app_with(&dir, true);
+    app.config.preview_on_click = Some(true);
+    app.focus = Focus::Tree;
+    for name in ["a.txt", "Cargo.toml"] {
+        let row = row_of(&app, name);
+        app.editor.workspace.as_mut().unwrap().select(Some(row));
+        assert!(app.run_action(winc_keymap::Action::PreviewSelected));
+    }
+    assert_eq!(app.editor.tab_count(), 1);
+    assert_eq!(app.preview_index(), app.editor.active);
+    assert_eq!(app.focus, Focus::Tree);
+    std::fs::remove_dir_all(dir).unwrap();
+}

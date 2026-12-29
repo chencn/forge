@@ -25,6 +25,7 @@ use winc_core::{Lines, Selection};
 
 use crate::document::Document;
 use crate::document::content::Content;
+use crate::document::large::sorted_ranges;
 use crate::document::lsp::Inlays;
 use crate::editing::long_lines::{Limits, WholeLines};
 use crate::editing::modal::Marks;
@@ -79,6 +80,9 @@ pub struct Folds {
     /// 多数按键只修改一行内的文字，该行的段数不变，`wrapped` 仍然可用。自动换行的大文件中被断开的
     /// 行可达数十万行，每次按键都重新计算会占用输入处理的大部分时间。
     wrapped_stale: bool,
+    /// 幽灵文本（行内补全建议）占据的额外显示行：锚点所在的文档行与额外行数（不含锚点行本身
+    /// 的显示行）。锚点行不显示时不计入。
+    ghost: Option<(usize, usize)>,
 }
 
 /// 自动换行的设置：断行宽度，以及被断成多段的行各自额外占用的显示行数。
@@ -92,6 +96,8 @@ pub(crate) struct Wrap {
     pub limit: usize,
     /// 被断开的行及各自额外占用的显示行数：（行号，额外显示行数），按行号排序。
     extra: Vec<(usize, usize)>,
+    /// 窗格停靠时保留的显示行索引，仅在没有隐藏行时复用。
+    parked_rows: Option<Vec<Wrapped>>,
     /// 长行的行内断点索引，按行号排序；只在整行断开（`limit` 不设上限）时建立。
     long: Vec<LongRows>,
     /// 是否只断开了屏幕附近的行（见 [`Document::preview_wrap`]）：其余行暂按一段显示，
@@ -149,6 +155,9 @@ impl Wrap {
         if self.extra[from..to] != fresh.extra[..] {
             self.extra.splice(from..to, fresh.extra);
             changed = true;
+        }
+        if changed {
+            self.parked_rows = None;
         }
         // 行内文字变化后断点随之移动，即使段数不变也要替换索引。
         self.long.splice(long_from..long_to, fresh.long);
@@ -250,6 +259,7 @@ impl Default for Folds {
             wrap: None,
             wrapped: Vec::new(),
             wrapped_stale: false,
+            ghost: None,
         }
     }
 }
@@ -301,11 +311,90 @@ impl Folds {
         line - self.before[self.hidden.partition_point(|&(a, _)| a < line)]
     }
 
+    /// 设置或清除幽灵文本占据的额外显示行：`(锚点行, 额外行数)`。
+    pub(crate) fn set_ghost(&mut self, ghost: Option<(usize, usize)>) {
+        self.ghost = ghost.filter(|&(_, extra)| extra > 0);
+    }
+
+    /// 返回幽灵文本续行占据的显示行范围（左闭右开）；没有时返回 `None`。
+    pub fn ghost_rows(&self) -> Option<std::ops::Range<usize>> {
+        let (anchor, extra) = self.ghost?;
+        if extra == 0 || self.is_hidden(anchor) {
+            return None;
+        }
+        let start = self.base_row_of(anchor) + self.base_rows_of(anchor);
+        Some(start..start + extra)
+    }
+
+    /// `row` 落在幽灵文本续行内时沿移动方向 `delta` 跳过这些虚拟行。
+    pub(crate) fn skip_ghost_row(&self, row: isize, delta: isize) -> isize {
+        let Some(range) = self.ghost_rows() else {
+            return row;
+        };
+        if (range.start as isize..range.end as isize).contains(&row) {
+            if delta > 0 {
+                range.end as isize
+            } else {
+                range.start as isize - 1
+            }
+        } else {
+            row
+        }
+    }
+
     /// 返回第 `line` 行之前处于显示状态、被断开的行共额外占用的显示行数。
     fn extra_before_line(&self, line: usize) -> usize {
         let i = self.wrapped.partition_point(|w| w.line < line);
         i.checked_sub(1)
             .map_or(0, |j| self.wrapped[j].before + self.wrapped[j].extra)
+    }
+
+    /// 幽灵文本在第 `line` 行之前计入的额外显示行数。
+    fn ghost_before_line(&self, line: usize) -> usize {
+        self.ghost
+            .filter(|&(anchor, _)| anchor < line && !self.is_hidden(anchor))
+            .map_or(0, |(_, extra)| extra)
+    }
+
+    /// 幽灵文本在第 `line` 行自身额外占用的显示行数。
+    fn ghost_rows_of(&self, line: usize) -> usize {
+        self.ghost
+            .filter(|&(anchor, _)| anchor == line && !self.is_hidden(anchor))
+            .map_or(0, |(_, extra)| extra)
+    }
+
+    /// 返回第 `line` 行的第一段所在的显示行号（从 0 起），不计幽灵文本。
+    fn base_row_of(&self, line: usize) -> usize {
+        let shown = match self.hidden_span(line) {
+            Some((0, _)) => return 0,
+            Some((a, _)) => a - 1,
+            None => line,
+        };
+        self.visible_index(shown) + self.extra_before_line(shown)
+    }
+
+    /// 返回第 `line` 行（应为处于显示状态的行）占用的显示行数，不计幽灵文本。
+    fn base_rows_of(&self, line: usize) -> usize {
+        let i = self.wrapped.partition_point(|w| w.line < line);
+        1 + self
+            .wrapped
+            .get(i)
+            .filter(|w| w.line == line)
+            .map_or(0, |w| w.extra)
+    }
+
+    /// 返回第 `row` 个显示行对应的（行号，段号），均从 0 起，不计幽灵文本。
+    fn base_line_and_part(&self, row: usize) -> (usize, usize) {
+        // 最后一处起点不晚于 `row` 的被断开的行。
+        let i = self.wrapped.partition_point(|w| w.vis + w.before <= row);
+        if let Some(w) = i.checked_sub(1).map(|j| self.wrapped[j]) {
+            let start = w.vis + w.before;
+            if row <= start + w.extra {
+                return (w.line, row - start);
+            }
+            return (self.line_of_visible(row - w.before - w.extra), 0);
+        }
+        (self.line_of_visible(row), 0)
     }
 
     /// 返回第 `line` 行的第一段所在的显示行号（从 0 起）。
@@ -317,31 +406,29 @@ impl Folds {
             Some((a, _)) => a - 1,
             None => line,
         };
-        self.visible_index(shown) + self.extra_before_line(shown)
+        self.visible_index(shown) + self.extra_before_line(shown) + self.ghost_before_line(shown)
     }
 
     /// 返回第 `line` 行（应为处于显示状态的行）占用的显示行数。
     pub fn rows_of(&self, line: usize) -> usize {
-        let i = self.wrapped.partition_point(|w| w.line < line);
-        1 + self
-            .wrapped
-            .get(i)
-            .filter(|w| w.line == line)
-            .map_or(0, |w| w.extra)
+        self.base_rows_of(line) + self.ghost_rows_of(line)
     }
 
-    /// 返回第 `row` 个显示行对应的（行号，段号），均从 0 起。
+    /// 返回第 `row` 个显示行对应的（行号，段号），均从 0 起。幽灵文本的续行以锚点行号和不低于
+    /// 该行实际段数的段号表示。
     pub fn line_and_part(&self, row: usize) -> (usize, usize) {
-        // 最后一处起点不晚于 `row` 的被断开的行。
-        let i = self.wrapped.partition_point(|w| w.vis + w.before <= row);
-        if let Some(w) = i.checked_sub(1).map(|j| self.wrapped[j]) {
-            let start = w.vis + w.before;
-            if row <= start + w.extra {
-                return (w.line, row - start);
-            }
-            return (self.line_of_visible(row - w.before - w.extra), 0);
+        let Some((anchor, extra)) = self.ghost.filter(|&(anchor, _)| !self.is_hidden(anchor))
+        else {
+            return self.base_line_and_part(row);
+        };
+        let start = self.base_row_of(anchor) + self.base_rows_of(anchor);
+        if row >= start && row < start + extra {
+            return (anchor, self.base_rows_of(anchor) + (row - start));
         }
-        (self.line_of_visible(row), 0)
+        if row >= start + extra {
+            return self.base_line_and_part(row - extra);
+        }
+        self.base_line_and_part(row)
     }
 
     /// 返回第 `row` 个显示行对应的行号（从 0 起）。
@@ -368,7 +455,11 @@ impl Folds {
     pub fn row_count(&self, line_count: usize) -> usize {
         let hidden = self.before.last().copied().unwrap_or(0);
         let extra = self.wrapped.last().map_or(0, |w| w.before + w.extra);
-        line_count.saturating_sub(hidden).max(1) + extra
+        let ghost = self
+            .ghost
+            .filter(|&(anchor, _)| anchor < line_count && !self.is_hidden(anchor))
+            .map_or(0, |(_, extra)| extra);
+        line_count.saturating_sub(hidden).max(1) + extra + ghost
     }
 
     /// 是否已开启自动换行。
@@ -384,7 +475,10 @@ impl Folds {
     /// 返回从第 `first_row` 个显示行起向下 `rows` 个显示行对应的行：若干段连续的行（左闭右开，
     /// 行号从 0 起）；第一行可以只显示其后部的若干段。
     pub fn segments(&self, first_row: usize, rows: usize, line_count: usize) -> Vec<Range<usize>> {
-        if self.wrapped.is_empty() {
+        let ghost = self
+            .ghost
+            .is_some_and(|(anchor, extra)| extra > 0 && !self.is_hidden(anchor));
+        if self.wrapped.is_empty() && !ghost {
             return self.visible_segments(first_row, rows, line_count);
         }
         // 换算成不计换行的显示行：从第一行到最后一行（含）。
@@ -603,6 +697,7 @@ impl Folds {
                 rule,
                 limit: limits.base,
                 extra: rows.extra,
+                parked_rows: None,
                 long: rows.long,
                 partial: false,
                 revision,
@@ -620,15 +715,24 @@ impl Folds {
 
     /// 取走自动换行的结果，交给另一个窗格保管（见 [`Self::put_wrap`]）。
     pub(crate) fn take_wrap(&mut self) -> Option<Wrap> {
-        let wrap = self.wrap.take();
+        let mut wrap = self.wrap.take()?;
+        if self.hidden.is_empty() && !self.wrapped_stale {
+            wrap.parked_rows = Some(std::mem::take(&mut self.wrapped));
+        }
         self.rebuild_wrapped();
-        wrap
+        Some(wrap)
     }
 
     /// 换上另一个窗格保管的自动换行结果；结果过时时由下一次断行重算。
-    pub(crate) fn put_wrap(&mut self, wrap: Option<Wrap>) {
+    pub(crate) fn put_wrap(&mut self, mut wrap: Option<Wrap>) {
+        let rows = wrap.as_mut().and_then(|w| w.parked_rows.take());
         self.wrap = wrap;
-        self.rebuild_wrapped();
+        if let Some(rows) = rows.filter(|_| self.hidden.is_empty()) {
+            self.wrapped = rows;
+            self.wrapped_stale = false;
+        } else {
+            self.rebuild_wrapped();
+        }
     }
 
     /// 返回自动换行的设置；未开启时返回 `None`。
@@ -649,20 +753,29 @@ impl Folds {
         whole: &WholeLines,
         inlays: Option<&Inlays>,
     ) {
-        self.rewrap_lines(text, line..line + 1, whole, inlays);
+        self.edit_wrap(text, (line, line, line), (whole, inlays));
+        self.refresh();
     }
 
-    /// 内联提示或显示方式变化后，重新断开 `lines` 范围（行号从 0 起，末端不含）内的行。
-    pub(crate) fn rewrap_lines(
+    /// 按升序行号分段更新各窗格的断行，同一行的多处提示或色块只计算一次。
+    pub(crate) fn edit_inlays(
         &mut self,
         text: &impl Lines,
-        lines: std::ops::Range<usize>,
+        lines: &[usize],
         whole: &WholeLines,
-        inlays: Option<&Inlays>,
+        parked: &mut crate::document::Parked,
+        inlays: &Inlays,
     ) {
-        let last = lines.end.saturating_sub(1).max(lines.start);
-        self.edit_wrap(text, (lines.start, last, last), (whole, inlays));
-        self.refresh();
+        if !self.is_wrapping() && parked.is_empty() {
+            return;
+        }
+        let layout = (whole, Some(inlays));
+        for run in lines.chunk_by(|&a, &b| b <= a + 1) {
+            let last = run[run.len() - 1];
+            let span = (run[0], last, last);
+            self.edit_wrap(text, span, layout);
+            parked.edit_wraps(text, span, layout);
+        }
     }
 
     /// 按改动重新计算断行：`lines` 是（第一行，改动前的最后一行，改动后的最后一行）；`whole` 是
@@ -717,7 +830,7 @@ impl Folds {
     /// 折叠块可能在本次修改中全部被移除（修改跨越边界时移除），修改也会取消筛选，因此修改前存在
     /// 不显示的行时必须整体重算，否则 `hidden` 保留旧的范围，导致行被错误地隐藏。修改前后都没有
     /// 不显示的行时 `hidden` 不变，`wrapped` 只在被断开的行有变化时重算。
-    fn refresh(&mut self) {
+    pub(crate) fn refresh(&mut self) {
         if self.is_empty() && self.hidden.is_empty() {
             if self.wrapped_stale {
                 self.rebuild_wrapped();
@@ -750,32 +863,47 @@ pub(crate) struct Tracked<'a> {
     pub run: &'a mut Option<Box<crate::document::diagnostics::RunDiagnostics>>,
     /// 活动片段使用的修改记录。
     pub snippet: &'a mut Option<Vec<crate::snippet::Edit>>,
+    /// 其后还有同一批的修改：为真时不调用 [`settle`]，由调用方在整批结束后调用一次。
+    pub hold: bool,
 }
 
 impl Drop for Tracked<'_> {
-    /// 一批修改结束：重建内联提示和色块的索引，补断有提示或色块的行。修改期间索引待重建，各行
-    /// 按没有提示断开。
     fn drop(&mut self) {
-        if !self.inlays.stale() {
-            return;
+        if !self.hold {
+            settle(self.text, self.folds, self.whole, self.parked, self.inlays);
         }
-        let Some(rope) = self.text.rope() else { return };
-        self.inlays.reindex(rope);
-        let Some(lines) = self.inlays.lines(rope) else {
-            return;
+    }
+}
+
+/// 一批修改结束：重建内联提示和色块的索引，补断有提示或色块的行。修改期间索引待重建，各行按
+/// 没有提示断开。
+pub(crate) fn settle(
+    text: &Content,
+    folds: &mut Folds,
+    whole: &WholeLines,
+    parked: &mut crate::document::Parked,
+    inlays: &mut Inlays,
+) {
+    if !inlays.stale() {
+        return;
+    }
+    let Some(rope) = text.rope() else { return };
+    inlays.reindex(rope);
+    folds.edit_inlays(text, inlays.lines(), whole, parked, inlays);
+}
+
+impl Tracked<'_> {
+    /// 在整批修改 `changes` 之前移动标记，返回是否已移动。各处不按位置排列时不移动。
+    fn edit_marks(&mut self, changes: &[(usize, usize, &str)]) -> bool {
+        let Some(ranges) = sorted_ranges(changes) else {
+            return false;
         };
-        let last = lines.end - 1;
-        let inlays = Some(&*self.inlays);
-        (self.folds).edit_wrap(
-            &*self.text,
-            (lines.start, last, last),
-            (&*self.whole, inlays),
-        );
-        (self.parked).edit_wraps(
-            &*self.text,
-            (lines.start, last, last),
-            (&*self.whole, inlays),
-        );
+        // 从后往前处理，各处的位置都是整批修改之前的位置。
+        for &(from, to, inserted) in ranges.iter().rev() {
+            let (from, to) = (from as usize, to as usize);
+            self.marks.edit(&*self.text, from, to - from, inserted);
+        }
+        true
     }
 }
 
@@ -806,7 +934,7 @@ impl EditBuffer for Tracked<'_> {
             (
                 self.text.line_of(start),
                 self.text.line_of(end),
-                removed > 0
+                (removed > 0 || inserted.ends_with(['\n', '\r']))
                     && self.text.line_start(self.text.line_of(start)) == start
                     && self.text.line_start(self.text.line_of(end)) == end,
             )
@@ -817,17 +945,13 @@ impl EditBuffer for Tracked<'_> {
             (self.text.line_of(start), self.text.line_of(end))
         });
         if !self.marks.is_empty() {
-            self.marks
-                .edit(&*self.text, start, removed, inserted.chars().count());
+            self.marks.edit(&*self.text, start, removed, inserted);
         }
         let parked_lines = (!self.parked.is_empty()).then(|| {
             let first = self.text.line_of(start);
             let last = self
                 .text
                 .line_of((start + removed).min(self.text.end_pos()));
-            let delta = inserted.matches('\n').count() as isize - (last - first) as isize;
-            self.parked
-                .edit(start, removed, inserted.chars().count(), (first, delta));
             (first, last)
         });
         self.text.replace(start, removed, inserted);
@@ -850,6 +974,8 @@ impl EditBuffer for Tracked<'_> {
                 .edit_wrap(&*self.text, lines, (&*self.whole, inlays));
         }
         if let Some((first, old_last)) = parked_lines {
+            self.parked
+                .edit(start, removed, inserted.chars().count(), (first, delta));
             let lines = (first, old_last, old_last.saturating_add_signed(delta));
             let inlays = Some(&*self.inlays);
             self.parked
@@ -870,6 +996,7 @@ impl EditBuffer for Tracked<'_> {
             && self.folds.wrap.is_none()
             && !marked
             && !parked
+            && (self.marks.is_empty() || self.edit_marks(changes))
         {
             // 整批修改不逐处调整列索引，全部丢弃。
             self.whole.forget();

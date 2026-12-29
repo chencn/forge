@@ -219,7 +219,7 @@ pub(super) fn draw_peek_file(
     let size = app.fonts.ui_small;
     let cy = row.y + row.h / 2.0;
     let name = winc_editor::display_name(&file.path).into_owned();
-    draw_file_icon(frame, p, (x, cy), &name, clip);
+    draw_file_icon(frame, app, (x, cy), &name, clip);
     let letter = file.change.letter().to_string();
     let letter_w = frame.measure(Font::ui(size), &letter);
     let right = row.right() - END_PAD;
@@ -233,8 +233,7 @@ pub(super) fn draw_peek_file(
     label(frame, app, app.fonts.ui, (text_x, row), &shown, ink, area);
     // 所在目录相对仓库根目录，写在名字后面，放不下时截短。
     let dir = app.editor.root().and_then(|root| {
-        let parent = file.path.parent()?.strip_prefix(root).ok()?;
-        let dir = parent.to_string_lossy().into_owned();
+        let dir = winc_backend::relative_lossy(file.path.parent()?, root)?;
         (!dir.is_empty()).then_some(dir)
     });
     if let Some(dir) = dir {

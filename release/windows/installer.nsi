@@ -110,7 +110,7 @@ LangString ForgeRunning ${LANG_TRADCHINESE} "Forge 正在執行。是否關閉 F
   !insertmacro ${Action} BZL python
   !insertmacro ${Action} C c
   !insertmacro ${Action} CADDYFILE config
-  !insertmacro ${Action} CC c
+  !insertmacro ${Action} CC cpp
   !insertmacro ${Action} CFG config
   !insertmacro ${Action} CJ code
   !insertmacro ${Action} CJS javascript
@@ -123,18 +123,18 @@ LangString ForgeRunning ${LANG_TRADCHINESE} "Forge 正在執行。是否關閉 F
   !insertmacro ${Action} CODE-WORKSPACE project
   !insertmacro ${Action} COMP code
   !insertmacro ${Action} CONF config
-  !insertmacro ${Action} CPP c
-  !insertmacro ${Action} CPPM c
-  !insertmacro ${Action} CS code
+  !insertmacro ${Action} CPP cpp
+  !insertmacro ${Action} CPPM cpp
+  !insertmacro ${Action} CS csharp
   !insertmacro ${Action} CSPROJ markup
   !insertmacro ${Action} CSS style
   !insertmacro ${Action} CSV table
-  !insertmacro ${Action} CSX code
+  !insertmacro ${Action} CSX csharp
   !insertmacro ${Action} CTS typescript
   !insertmacro ${Action} CU c
   !insertmacro ${Action} CUE code
   !insertmacro ${Action} CUH c
-  !insertmacro ${Action} CXX c
+  !insertmacro ${Action} CXX cpp
   !insertmacro ${Action} D code
   !insertmacro ${Action} DART code
   !insertmacro ${Action} DESKTOP config
@@ -175,7 +175,7 @@ LangString ForgeRunning ${LANG_TRADCHINESE} "Forge 正在執行。是否關閉 F
   !insertmacro ${Action} G4 code
   !insertmacro ${Action} GAWK script
   !insertmacro ${Action} GD code
-  !insertmacro ${Action} GEMSPEC code
+  !insertmacro ${Action} GEMSPEC ruby
   !insertmacro ${Action} GEOJSON json
   !insertmacro ${Action} GEOM code
   !insertmacro ${Action} GLEAM code
@@ -192,27 +192,27 @@ LangString ForgeRunning ${LANG_TRADCHINESE} "Forge 正在執行。是否關閉 F
   !insertmacro ${Action} HANDLEBARS markup
   !insertmacro ${Action} HBS markup
   !insertmacro ${Action} HCL code
-  !insertmacro ${Action} HH c
+  !insertmacro ${Action} HH cpp
   !insertmacro ${Action} HLSL code
   !insertmacro ${Action} HLSLI code
-  !insertmacro ${Action} HPP c
+  !insertmacro ${Action} HPP cpp
   !insertmacro ${Action} HRL code
   !insertmacro ${Action} HS code
   !insertmacro ${Action} HSC code
   !insertmacro ${Action} HTM markup
   !insertmacro ${Action} HTML markup
   !insertmacro ${Action} HTTP code
-  !insertmacro ${Action} HXX c
+  !insertmacro ${Action} HXX cpp
   !insertmacro ${Action} INF config
   !insertmacro ${Action} INI config
   !insertmacro ${Action} INL c
   !insertmacro ${Action} INO c
-  !insertmacro ${Action} IPP c
+  !insertmacro ${Action} IPP cpp
   !insertmacro ${Action} IPR project
-  !insertmacro ${Action} IXX c
+  !insertmacro ${Action} IXX cpp
   !insertmacro ${Action} J2 markup
   !insertmacro ${Action} JAI code
-  !insertmacro ${Action} JAVA code
+  !insertmacro ${Action} JAVA java
   !insertmacro ${Action} JBUILDER code
   !insertmacro ${Action} JINJA markup
   !insertmacro ${Action} JINJA2 markup
@@ -228,8 +228,8 @@ LangString ForgeRunning ${LANG_TRADCHINESE} "Forge 正在執行。是否關閉 F
   !insertmacro ${Action} KDL config
   !insertmacro ${Action} KML markup
   !insertmacro ${Action} KSH script
-  !insertmacro ${Action} KT code
-  !insertmacro ${Action} KTS code
+  !insertmacro ${Action} KT kotlin
+  !insertmacro ${Action} KTS kotlin
   !insertmacro ${Action} LEAN code
   !insertmacro ${Action} LESS style
   !insertmacro ${Action} LIQUID markup
@@ -239,8 +239,8 @@ LangString ForgeRunning ${LANG_TRADCHINESE} "Forge 正在執行。是否關閉 F
   !insertmacro ${Action} LPR code
   !insertmacro ${Action} LSP code
   !insertmacro ${Action} LTX markup
-  !insertmacro ${Action} LUA code
-  !insertmacro ${Action} LUAU code
+  !insertmacro ${Action} LUA lua
+  !insertmacro ${Action} LUAU lua
   !insertmacro ${Action} M code
   !insertmacro ${Action} MAK script
   !insertmacro ${Action} MARKDOWN markdown
@@ -278,13 +278,13 @@ LangString ForgeRunning ${LANG_TRADCHINESE} "Forge 正在執行。是否關閉 F
   !insertmacro ${Action} PAS code
   !insertmacro ${Action} PATCH text
   !insertmacro ${Action} PDF text
-  !insertmacro ${Action} PHP code
-  !insertmacro ${Action} PHP3 code
-  !insertmacro ${Action} PHP4 code
-  !insertmacro ${Action} PHP5 code
-  !insertmacro ${Action} PHP8 code
-  !insertmacro ${Action} PHPS code
-  !insertmacro ${Action} PHTML code
+  !insertmacro ${Action} PHP php
+  !insertmacro ${Action} PHP3 php
+  !insertmacro ${Action} PHP4 php
+  !insertmacro ${Action} PHP5 php
+  !insertmacro ${Action} PHP8 php
+  !insertmacro ${Action} PHPS php
+  !insertmacro ${Action} PHTML php
   !insertmacro ${Action} PL code
   !insertmacro ${Action} PLG code
   !insertmacro ${Action} PLIST markup
@@ -305,10 +305,12 @@ LangString ForgeRunning ${LANG_TRADCHINESE} "Forge 正在執行。是否關閉 F
   !insertmacro ${Action} PY python
   !insertmacro ${Action} PYI python
   !insertmacro ${Action} PYX python
+  !insertmacro ${Action} QML code
+  !insertmacro ${Action} QMLTYPES code
   !insertmacro ${Action} R code
-  !insertmacro ${Action} RAKE code
-  !insertmacro ${Action} RB code
-  !insertmacro ${Action} RBI code
+  !insertmacro ${Action} RAKE ruby
+  !insertmacro ${Action} RB ruby
+  !insertmacro ${Action} RBI ruby
   !insertmacro ${Action} REST code
   !insertmacro ${Action} RESX markup
   !insertmacro ${Action} RKT code
@@ -330,7 +332,7 @@ LangString ForgeRunning ${LANG_TRADCHINESE} "Forge 正在執行。是否關閉 F
   !insertmacro ${Action} SLD code
   !insertmacro ${Action} SOL code
   !insertmacro ${Action} SPARQL code
-  !insertmacro ${Action} SQL code
+  !insertmacro ${Action} SQL sql
   !insertmacro ${Action} SS code
   !insertmacro ${Action} STAR python
   !insertmacro ${Action} STORYBOARD markup
@@ -340,7 +342,7 @@ LangString ForgeRunning ${LANG_TRADCHINESE} "Forge 正在執行。是否關閉 F
   !insertmacro ${Action} SVELTE markup
   !insertmacro ${Action} SVG markup
   !insertmacro ${Action} SVH code
-  !insertmacro ${Action} SWIFT code
+  !insertmacro ${Action} SWIFT swift
   !insertmacro ${Action} T code
   !insertmacro ${Action} TAB table
   !insertmacro ${Action} TARGETS markup
@@ -355,7 +357,7 @@ LangString ForgeRunning ${LANG_TRADCHINESE} "Forge 正在執行。是否關閉 F
   !insertmacro ${Action} THRIFT code
   !insertmacro ${Action} TK code
   !insertmacro ${Action} TOML config
-  !insertmacro ${Action} TPP c
+  !insertmacro ${Action} TPP cpp
   !insertmacro ${Action} TRES config
   !insertmacro ${Action} TS typescript
   !insertmacro ${Action} TSCN config
@@ -374,7 +376,7 @@ LangString ForgeRunning ${LANG_TRADCHINESE} "Forge 正在執行。是否關閉 F
   !insertmacro ${Action} VHD code
   !insertmacro ${Action} VHDL code
   !insertmacro ${Action} VIM script
-  !insertmacro ${Action} VUE markup
+  !insertmacro ${Action} VUE vue
   !insertmacro ${Action} WAST code
   !insertmacro ${Action} WAT code
   !insertmacro ${Action} WEBMANIFEST json
@@ -392,10 +394,10 @@ LangString ForgeRunning ${LANG_TRADCHINESE} "Forge 正在執行。是否關閉 F
   !insertmacro ${Action} XSD markup
   !insertmacro ${Action} XSL markup
   !insertmacro ${Action} XSLT markup
-  !insertmacro ${Action} YAML config
-  !insertmacro ${Action} YML config
-  !insertmacro ${Action} ZIG code
-  !insertmacro ${Action} ZON code
+  !insertmacro ${Action} YAML yaml
+  !insertmacro ${Action} YML yaml
+  !insertmacro ${Action} ZIG zig
+  !insertmacro ${Action} ZON zig
   !insertmacro ${Action} ZSH script
 !macroend
 
@@ -593,7 +595,7 @@ LangString ForgeRunning ${LANG_TRADCHINESE} "Forge 正在執行。是否關閉 F
 !insertmacro WaitForForge "un."
 
 ; These files belong to processes that exit shortly after Forge does, so they can still be open:
-; winc-watch inside a WSL distribution, OpenConsole.exe and conpty.dll with a closing terminal.
+; winc-server being copied into a WSL distribution, OpenConsole.exe and conpty.dll with a closing terminal.
 ; Waits up to 5 s; a file that stays open keeps the existing copy until the next update.
 !macro InstallRetrying NAME
   !define /redef RETRY ${__COUNTER__}
@@ -657,16 +659,16 @@ Section "Forge" SEC_MAIN
   AllowSkipFiles on
   !insertmacro InstallRetrying "OpenConsole.exe"
   !insertmacro InstallRetrying "conpty.dll"
-!ifndef SKIP_WATCH
-  !insertmacro InstallRetrying "winc-watch"
-!endif
-  ; Remote servers are downloaded on demand; remove any copies in the installation folder.
+  ; Earlier versions installed winc-watch and all six remote servers here; remove them before
+  ; installing only the matching-architecture Linux server for offline WSL support.
+  Delete "$INSTDIR\winc-watch"
   Delete "$INSTDIR\winc-server-Linux-x86_64"
   Delete "$INSTDIR\winc-server-Linux-aarch64"
   Delete "$INSTDIR\winc-server-Darwin-arm64"
   Delete "$INSTDIR\winc-server-Darwin-x86_64"
   Delete "$INSTDIR\winc-server-Windows-x86_64"
   Delete "$INSTDIR\winc-server-Windows-aarch64"
+  !insertmacro InstallRetrying "${WSL_SERVER}"
   File "${SOURCE}\winc.ico"
   File "${SOURCE}\nsis\winc-installation"
   SetOutPath "$INSTDIR\bin"
@@ -847,7 +849,8 @@ Section "Uninstall"
   Delete "$INSTDIR\winc-pty.exe"
   !insertmacro DeleteRetrying "OpenConsole.exe"
   !insertmacro DeleteRetrying "conpty.dll"
-  !insertmacro DeleteRetrying "winc-watch"
+  !insertmacro DeleteRetrying "${WSL_SERVER}"
+  Delete "$INSTDIR\winc-watch"
   Delete "$INSTDIR\winc.ico"
   Delete "$INSTDIR\winc-installation"
   ; 清理不属于当前安装布局的组件。

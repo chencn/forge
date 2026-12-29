@@ -17,6 +17,9 @@ use super::*;
 /// 名字一般是分支名或提交号，长度有限；截断过长的名字，避免把整行复制进内存。
 const LABEL_LIMIT: usize = 192;
 
+/// 按文件开头这么多字节中有没有 NUL 判断是否为二进制，与 `git` 相同。
+const BINARY_PREFIX: u32 = 8000;
+
 impl Git {
     /// 以 `base` 为共同祖先合并 `ours` 和 `theirs`（`git merge-file`），返回合并结果。
     ///
@@ -48,6 +51,75 @@ impl Git {
             Ok(output) => Err(failure(&output.stderr)),
             Err(e) => Err(describe(&e)),
         }
+    }
+}
+
+impl Git {
+    /// 把两侧都有版本、而 `git` 没有写入冲突标记的文件加入 [`Status::unmarked`]：二进制文件、
+    /// `merge` 属性关闭了内容合并的文件、符号链接和子模块。
+    ///
+    /// `AUTO_MERGE` 是 `git` 自动合并的结果，其中的文件带有写入的标记。没有这个引用时（旧版本的
+    /// `git`）把二进制文件和无法读取的文件算作没有标记。标记长于 7 个字符时（两侧把同一个文件改成
+    /// 不同名字，或设置了 `conflict-marker-size`）[`file_has_conflicts`] 不识别，标记仍在的文件也
+    /// 加入。工作区里不存在的文件没有可丢失的版本，不加入。
+    pub(super) fn find_unmarked(&self, root: &Path, status: &mut Status, cancel: &Cancel) {
+        let known: HashSet<&PathBuf> = (status.unresolved.iter()).chain(&status.unmarked).collect();
+        let paths: Vec<PathBuf> = (status.entries.iter())
+            .filter(|e| e.conflicted() && !known.contains(&e.path))
+            .map(|e| e.path.clone())
+            .collect();
+        if paths.is_empty() {
+            return;
+        }
+        let marked = self.with_markers(root, &["AUTO_MERGE"], &paths, cancel);
+        let left = self.with_markers(root, &[], &paths, cancel);
+        let left = left.unwrap_or_default();
+        status.unmarked.extend(paths.into_iter().filter(|path| {
+            let unmarked = match &marked {
+                Some(marked) => !marked.contains(path),
+                None => winc_backend::fs::read_range(path, 0, BINARY_PREFIX)
+                    .map_or(true, |(start, _)| start.contains(&0)),
+            };
+            (unmarked || left.contains(path))
+                && !winc_backend::fs::symlink_metadata(path)
+                    .is_err_and(|e| winc_backend::fs::is_absent(&e))
+        }));
+    }
+
+    /// 返回 `paths` 中含冲突标记开头的文件，在 `tree` 所列的树中查找，为空时在工作区中查找。`git`
+    /// 报错时返回 `None`。
+    fn with_markers(
+        &self,
+        root: &Path,
+        tree: &[&str],
+        paths: &[PathBuf],
+        cancel: &Cancel,
+    ) -> Option<HashSet<PathBuf>> {
+        let mut found = HashSet::new();
+        for batch in path_batches(root, paths) {
+            let mut command = self.command(root);
+            command.args(["grep", "--no-color", "-l", "-z", "-F", "-e", "<<<<<<<"]);
+            command.args(tree).arg("--").args(batch);
+            command.stderr(Stdio::piped());
+            // 没有找到时以 1 退出，出错时大于 1。
+            match process::run(&mut command, Vec::new(), STATUS_TIMEOUT, cancel) {
+                Ok(output) if matches!(output.status.code(), Some(0 | 1)) => {
+                    found.extend(parse_grep_names(&output.stdout, root));
+                }
+                _ => return None,
+            }
+        }
+        Some(found)
+    }
+}
+
+impl Status {
+    /// 仍有冲突、而 `git` 没有写入冲突标记的文件：只有一侧修改或保留的文件、二进制文件等，以及
+    /// 标记仍在但不能识别的文件。
+    ///
+    /// 工作区里通常只有其中一侧的版本，暂存它们即采用现有的内容，另一侧的更改随之丢弃。
+    pub fn unmarked_conflicts(&self) -> impl Iterator<Item = &Entry> {
+        (self.entries.iter()).filter(|e| e.conflicted() && self.unmarked.contains(&e.path))
     }
 }
 
@@ -112,6 +184,20 @@ impl Pick {
     }
 }
 
+/// 从仓库 `root` 的文件 `paths` 中挑出仍有成对冲突标记的，顺序不变（见 [`file_has_conflicts`]）。
+///
+/// 远端的各个文件同时读取，在后台线程上调用。
+pub fn unresolved_files(root: &Path, paths: Vec<PathBuf>) -> Vec<PathBuf> {
+    let limit = match winc_backend::is_remote(root) {
+        true => crate::background::REMOTE_TOGETHER,
+        false => 1,
+    };
+    let found = crate::background::together(paths.len(), limit, |i| file_has_conflicts(&paths[i]));
+    (paths.into_iter().zip(found))
+        .filter_map(|(path, found)| found.then_some(path))
+        .collect()
+}
+
 /// 文件 `path` 中是否仍有成对的冲突标记；无法读取（已删除、是目录）时视为没有。
 ///
 /// 先按块读取查找 `<<<<<<<`，找到时才读成 rope 逐段确认，合法的 UTF-8 不保留整个文件的
@@ -125,7 +211,12 @@ pub fn file_has_conflicts(path: &Path) -> bool {
         return false;
     };
     let finder = memchr::memmem::Finder::new(OPEN);
-    let mut block = vec![0; 64 << 10];
+    // 远端的每次读取是一次往返，块取一次往返的上限。
+    let size = match winc_backend::is_remote(path) {
+        true => winc_backend::fs::MAX_READ as usize,
+        false => 64 << 10,
+    };
+    let mut block = vec![0; size];
     // 块开头留着上一块末尾的 `OPEN.len() - 1` 个字节，跨块的标记也能找到。
     let mut kept = 0;
     let found = loop {
@@ -150,7 +241,8 @@ pub fn file_has_conflicts(path: &Path) -> bool {
     let Ok(file) = opened.reader() else {
         return false;
     };
-    let text = match Rope::from_reader(std::io::BufReader::new(file)) {
+    drop(block);
+    let text = match Rope::from_reader(std::io::BufReader::with_capacity(size, file)) {
         Ok(text) => text,
         Err(_) => {
             let Ok(bytes) = winc_backend::fs::read(path) else {
@@ -411,9 +503,11 @@ impl SideAlign {
             at = conflict.end + 1;
         }
         copy(at..text.len_lines(), &mut resolved);
+        // 第一行有冲突时 BOM 留在冲突的内容里，两侧的文字不含 BOM，比较时忽略。
+        let resolved = resolved.strip_prefix('\u{feff}').unwrap_or(&resolved);
         let mut align = SideAlign {
             conflicts: aligned,
-            hunks: line_hunks_with(&resolved, side, indent_heuristic),
+            hunks: line_hunks_with(resolved, side, indent_heuristic),
             blocks: Vec::new(),
             segments: Vec::new(),
         };

@@ -6,6 +6,12 @@ use pulldown_cmark::TagEnd;
 use super::{Align, Block, Builder, Container, Image, Inline, Leaf, Length, SourceMap, Style};
 
 impl Builder<'_> {
+    /// 最里面未结束的容器。它是 Markdown 写的容器时为 `None`，HTML 的结束标签不结束它。
+    fn html_container(&self) -> Option<&Container> {
+        let marked = self.marked.last().copied().unwrap_or(0);
+        self.stack.get(marked..)?.last()
+    }
+
     /// `</details>`：最里面未关闭的容器是 `<details>` 时结束它，生成一块。
     pub(super) fn end_details(&mut self) {
         if !matches!(self.stack.last(), Some(Container::Details(..))) {
@@ -52,8 +58,16 @@ impl Builder<'_> {
             let first = rest.chars().next().map_or(1, char::len_utf8);
             let end = rest[first..].find('<').map_or(rest.len(), |i| i + first);
             let text = collapse(&decode_entities(&rest[..end]));
-            if !text.trim().is_empty() || self.inline.is_some() {
-                self.text(&text, 0);
+            let in_code = self.style().has(Style::CODE);
+            // 单元格里行首的空白不显示（行内代码除外）。
+            let text = match &self.inline {
+                Some((Leaf::Cell, inline)) if inline.text.ends_with('\n') && !in_code => {
+                    text.trim_start()
+                }
+                _ => &text,
+            };
+            if !text.trim().is_empty() || self.inline.is_some() || in_code {
+                self.text(text, 0);
             }
             rest = &rest[end..];
         }
@@ -166,12 +180,21 @@ impl Builder<'_> {
                 self.styles.pop();
             }
             (heading, false) if block && is_heading(heading) => {
-                let level = heading.as_bytes()[1] - b'0';
-                self.start_leaf(Leaf::Heading(level));
+                if self.in_cell() {
+                    self.start_cell_heading();
+                } else {
+                    let level = heading.as_bytes()[1] - b'0';
+                    self.start_leaf(Leaf::Heading(level));
+                }
                 self.push_align(tag, false);
             }
             (heading, true) if block && is_heading(heading) => {
-                self.finish_html_leaf();
+                if self.in_cell() {
+                    self.end_cell_heading();
+                    self.cell_line();
+                } else {
+                    self.finish_html_leaf();
+                }
                 self.aligns.pop();
             }
             ("summary", false) if block => self.start_leaf(Leaf::Summary),
@@ -188,8 +211,8 @@ impl Builder<'_> {
             ("p" | "div" | "center", closing) if block => {
                 // 单元格里分段：另起一行，单元格不结束。
                 if self.in_cell() {
-                    if !closing && !self.inline().text.trim().is_empty() {
-                        self.text("\n", 0);
+                    if !closing {
+                        self.cell_line();
                     }
                 } else {
                     self.finish_html_leaf();
@@ -250,7 +273,7 @@ impl Builder<'_> {
             }
             ("ul" | "ol", true) if block => {
                 self.end_html_item();
-                if matches!(self.stack.last(), Some(Container::List(..))) {
+                if matches!(self.html_container(), Some(Container::List(..))) {
                     self.end(TagEnd::List(false));
                 }
             }
@@ -267,7 +290,7 @@ impl Builder<'_> {
             }
             ("blockquote", true) if block => {
                 self.finish_html_leaf();
-                if matches!(self.stack.last(), Some(Container::Quote(..))) {
+                if matches!(self.html_container(), Some(Container::Quote(..))) {
                     self.end(TagEnd::BlockQuote(None));
                 }
             }
@@ -354,12 +377,17 @@ impl Builder<'_> {
                     .map(str::to_owned)
             })
             .unwrap_or_default();
-        self.finish_html_leaf();
-        self.push_block(Block::Code {
-            lang,
-            text: code.trim_end_matches('\n').to_owned(),
-            map: SourceMap::default(),
-        });
+        let code = code.trim_end_matches('\n');
+        if self.in_cell() {
+            self.cell_code(&lang, code, SourceMap::default());
+        } else {
+            self.finish_html_leaf();
+            self.push_block(Block::Code {
+                lang,
+                text: code.to_owned(),
+                map: SourceMap::default(),
+            });
+        }
         Some(rest.get(close + "</pre>".len()..).unwrap_or_default())
     }
 
@@ -374,7 +402,7 @@ impl Builder<'_> {
     }
 
     /// HTML 表格的一行结束（`</tr>`、下一个 `<tr>`、`</table>`）。
-    fn end_html_row(&mut self) {
+    pub(super) fn end_html_row(&mut self) {
         self.end_html_cell();
         self.finish_html_leaf();
         if let Some(Container::Table(_, rows, row, _)) = self.stack.last_mut()
@@ -387,7 +415,7 @@ impl Builder<'_> {
     /// HTML 列表的一项结束（`</li>`，或者没写 `</li>` 就开始了下一项、列表结束）。
     fn end_html_item(&mut self) {
         self.finish_html_leaf();
-        if matches!(self.stack.last(), Some(Container::Item(..))) {
+        if matches!(self.html_container(), Some(Container::Item(..))) {
             self.end(TagEnd::Item);
         }
     }
@@ -464,10 +492,11 @@ pub(super) fn attribute(tag: &str, key: &str) -> Option<String> {
         let value = value.trim_start();
         let value = match value.chars().next() {
             Some(quote @ ('"' | '\'')) => value[1..].split(quote).next().unwrap_or_default(),
-            _ => value
-                .split(|c: char| c.is_whitespace() || c == '/')
-                .next()
-                .unwrap_or_default(),
+            // 不加引号的值到空白为止，紧接在标签末尾的 `/` 是自闭合的记号。
+            _ => match value.split_once(char::is_whitespace) {
+                Some((value, _)) => value,
+                None => value.strip_suffix('/').unwrap_or(value),
+            },
         };
         return Some(decode_entities(value));
     }

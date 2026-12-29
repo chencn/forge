@@ -5,6 +5,7 @@ use winc_config::plugin::{
 };
 use winc_i18n::t;
 
+use super::validate::path_value;
 use super::{PluginInputDialog, PluginInputField, PluginInputMode, validate_raw};
 use crate::app::plugins::contributions::command_references;
 use crate::app::plugins::program_platform;
@@ -42,7 +43,11 @@ fn quoted(argument: String) -> String {
 impl PluginCommand {
     /// 取得命令引用的当前文件与项目变量的值，供输入对话框的预览代入。选中的文字与多个文件的
     /// 变量可能很长或含有换行，不代入。
-    pub(in crate::app) fn with_context(mut self, context: &PluginCommandContext<'_>) -> Self {
+    pub(super) fn preview_values(
+        &self,
+        context: &PluginCommandContext<'_>,
+    ) -> Vec<(ContextVariable, String)> {
+        let mut values = Vec::new();
         for reference in command_references(&self.command) {
             let Reference::Context(variable) = reference else {
                 continue;
@@ -53,31 +58,35 @@ impl PluginCommand {
                     | ContextVariable::FilesPaths
                     | ContextVariable::FilesNames
             );
-            if long || self.context.iter().any(|(seen, _)| *seen == variable) {
+            if long || values.iter().any(|(seen, _)| *seen == variable) {
                 continue;
             }
             if let Some(value) = context.value(variable) {
-                self.context.push((variable, value));
+                values.push((variable, value));
             }
         }
-        self
+        values
     }
 }
 
 impl PluginInputDialog {
-    /// 返回字段 `key` 及按其当前值校验的结果。
+    /// 返回字段 `key` 及按其当前值校验的结果。预览随每次绘制生成，路径只检查形式，不访问文件系统。
     fn current(&self, key: &str) -> Option<(&PluginInputField, Result<ResolvedInput, String>)> {
         let field = self.fields.iter().find(|field| field.spec.key == key)?;
         let (text, checked) = (field.text.text(), field.checked);
         let base = self.base_dir.as_deref();
-        let resolved = validate_raw(
-            &field.spec,
-            text,
-            checked,
-            &field.choice,
-            &field.picked,
-            base,
-        );
+        let resolved = if field.spec.is_path() {
+            path_value(&field.spec, text, base, false)
+        } else {
+            validate_raw(
+                &field.spec,
+                text,
+                checked,
+                &field.choice,
+                &field.picked,
+                base,
+            )
+        };
         Some((field, resolved))
     }
 
@@ -112,9 +121,14 @@ impl PluginInputDialog {
             Reference::Context(ContextVariable::PluginDir) => {
                 (command.plugin_dir.as_deref()).map(|dir| dir.display().to_string())
             }
-            Reference::Context(variable) => (command.context.iter())
-                .find(|(seen, _)| *seen == variable)
-                .map(|(_, value)| value.clone()),
+            Reference::Context(variable) => {
+                let PluginInputMode::Run { context, .. } = &self.mode else {
+                    return None;
+                };
+                (context.iter())
+                    .find(|(seen, _)| *seen == variable)
+                    .map(|(_, value)| value.clone())
+            }
             Reference::Nearest(_) | Reference::Unknown(_) => None,
         }
     }

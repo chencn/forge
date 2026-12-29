@@ -6,7 +6,7 @@ impl App {
     /// 返回右键点击的最近列表条目。
     pub(super) fn recent_context_target(&self, x: f32, y: f32) -> Option<MenuTarget> {
         let entry = if self.overlays.picker.open {
-            if !self.overlays.picker.folders {
+            if !self.overlays.picker.folders() {
                 return self.snippet_context_target(x, y);
             }
             let parts = crate::app::workspace::picker::picker_parts(self, self.layout.picker);
@@ -65,6 +65,7 @@ impl App {
         if self.search_dialog.stale {
             return None;
         }
+        self.search_dialog.picked = true;
         self.search_dialog_select(index);
         self.set_focus(Focus::SearchDock);
         Some(index)
@@ -222,7 +223,8 @@ impl App {
         if !doc.shows_text() {
             return None;
         }
-        if !(doc.selection.from()..=doc.selection.to()).contains(&pos) {
+        let inside = (doc.selections().0.iter()).any(|s| (s.from()..=s.to()).contains(&pos));
+        if !inside {
             doc.selection = Selection::point(pos);
             doc.goal_cell = None;
         }
@@ -248,24 +250,32 @@ impl App {
             && winc_layout::hit(&self.hits.outline, x, y) == Some(crate::app::OutlineTarget::Header)
     }
 
-    pub(super) fn terminal_tab_context_target(&mut self, x: f32, y: f32) -> Option<u16> {
+    /// 右键点在终端标签栏的标签上：切换到它，返回它的编号和是否为拆分出的终端那一行。
+    pub(super) fn terminal_tab_context_target(&mut self, x: f32, y: f32) -> Option<(u16, bool)> {
         use crate::app::terminal::HeaderHit;
         // 右键点在正在改名的输入框上：焦点和输入框都不动，也没有标签菜单。
         if self.field_at(x, y) == Some(Focus::TerminalRename) {
             return None;
         }
-        let index = match winc_layout::hit(self.terminal_hits_at(x, y), x, y)? {
-            HeaderHit::Tab(i) | HeaderHit::Close(i) => i,
+        let (index, pane) = match winc_layout::hit(self.terminal_hits_at(x, y), x, y)? {
+            HeaderHit::Tab(i) | HeaderHit::Close(i) => (i, false),
             // 拆分出的终端：先换到前台，菜单作用于它。
             HeaderHit::Pane(i, at) | HeaderHit::ClosePane(i, at) => {
                 self.select_terminal_pane(i, at);
-                i
+                (i, true)
             }
             _ => return None,
         };
         self.activate_terminal_tab(index);
         self.set_focus(Focus::Terminal);
-        self.terminal.tabs.get(index).map(|t| t.id)
+        self.terminal.tabs.get(index).map(|t| (t.id, pane))
+    }
+
+    /// 右键点在终端工具栏的「+」按钮上且存在可选 Shell / SSH 时，弹出 Shell 菜单。
+    pub(super) fn terminal_new_context_target(&mut self, x: f32, y: f32) -> bool {
+        use crate::app::terminal::HeaderHit;
+        winc_layout::hit(self.terminal_hits_at(x, y), x, y) == Some(HeaderHit::New)
+            && self.terminal_menu_shown()
     }
 
     /// 右键点在终端面板的网格上（标签栏以下）：焦点给终端，弹终端的菜单；返回点着的命令块。
@@ -281,4 +291,45 @@ impl App {
         self.set_focus(Focus::Terminal);
         Some((self.terminal.tab()?.id, self.terminal_block_under(x, y)))
     }
+}
+
+/// 页面下拉框和预览提供者菜单的 `count` 个选项。
+pub(super) fn page_options(count: usize) -> Vec<MenuEntry> {
+    (0..count)
+        .map(|i| MenuEntry::Item(MenuCommand::PageOption(i), true))
+        .collect()
+}
+
+/// 按分组组织页面下拉框选项：同组归并到同一分组标题下（按首次出现顺序），保留原始选项序号。
+pub(super) fn page_grouped_options(
+    count: usize,
+    groups: Option<&[Option<String>]>,
+) -> Vec<MenuEntry> {
+    let Some(groups) = groups.filter(|g| g.len() == count && g.iter().any(Option::is_some)) else {
+        return page_options(count);
+    };
+    let mut order: Vec<Option<&str>> = Vec::new();
+    let mut buckets: Vec<Vec<usize>> = Vec::new();
+    for (i, group) in groups.iter().enumerate() {
+        let key = group.as_deref().filter(|s| !s.trim().is_empty());
+        if let Some(pos) = order.iter().position(|&k| k == key) {
+            buckets[pos].push(i);
+        } else {
+            order.push(key);
+            buckets.push(vec![i]);
+        }
+    }
+    let mut entries = Vec::with_capacity(count + order.len() * 2);
+    for (at, (group, indices)) in order.into_iter().zip(buckets).enumerate() {
+        if at > 0 {
+            entries.push(MenuEntry::Separator);
+        }
+        if let Some(title) = group {
+            entries.push(MenuEntry::Header(title.to_owned()));
+        }
+        for i in indices {
+            entries.push(MenuEntry::Item(MenuCommand::PageOption(i), true));
+        }
+    }
+    entries
 }

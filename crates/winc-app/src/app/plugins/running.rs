@@ -45,6 +45,12 @@ pub(crate) struct Running {
 }
 
 impl Running {
+    /// 返回一个新的运行编号，用于不经 [`Self::start`] 登记的运行，如代码插件的进程。
+    pub(in crate::app) fn next_run(&mut self) -> u64 {
+        self.next += 1;
+        self.next
+    }
+
     /// 登记插件 `plugin` 的命令 `command`（标题为 `title`）开始运行，运行途中的输出存入
     /// `live`，返回运行编号和取消句柄。`terminal` 为命令是否声明在终端中运行。
     pub(in crate::app) fn start(
@@ -137,6 +143,17 @@ impl App {
     pub(in crate::app) fn plugin_id_at(&self, index: usize) -> Option<String> {
         let catalog = self.plugins.as_ref()?.catalog.as_ref()?;
         installed_id(catalog.plugins.get(index)?).map(str::to_owned)
+    }
+
+    /// 返回插件列表中第 `index` 个插件的标识，被同标识的其他插件取代的插件为 `None`。
+    pub(in crate::app) fn own_plugin_id(&self, index: usize) -> Option<&str> {
+        let catalog = self.plugins.as_ref()?.catalog.as_ref()?;
+        installed_id(
+            catalog
+                .plugins
+                .get(index)
+                .filter(|each| each.owns_values())?,
+        )
     }
 
     /// 按正在运行的命令和输出记录重新列出各插件设置页「后台命令」一组的内容。

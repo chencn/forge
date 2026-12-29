@@ -1,4 +1,4 @@
-//! 输出随到随读的远端命令：标准输出按需发送，标准错误累积或随到随交，标准输入可以保持打开。
+//! 输出随到随读的远端命令：输出按需发送，标准错误累积或随到随交，标准输入可以保持打开。
 
 use std::io;
 use std::path::Path;
@@ -7,13 +7,14 @@ use std::time::Instant;
 
 use super::wire::{self, Frame, Reader, Writer, kind};
 use super::{Connection, Exec, Unavailable, connection, finish, unavailable};
+use crate::Target;
 
 /// 在远端运行、输出随到随读的命令，由 [`spawn`] 启动。
 ///
 /// 实现了 [`io::Read`]：读到的是标准输出，命令结束且输出读完时返回 0。标准错误另行累积，
 /// 见 [`Running::stderr`]。丢弃时命令若仍在运行，通知对端强制结束它。
 ///
-/// 标准输出按需发送：对端发出 256 KiB（`wire::WINDOW`）之后等这里读走再发，尚未读取的部分不会
+/// 输出按需发送：对端发出 256 KiB（`wire::WINDOW`）之后等这里读走再发，尚未读取的部分不会
 /// 在本机的内存中越积越多。全部输出合计不超过 [`Exec::limit`] 设置的上限。
 pub struct Running {
     connection: Arc<Connection>,
@@ -26,15 +27,39 @@ pub struct Running {
     errors: Option<ErrorSink>,
     received: usize,
     limit: Option<usize>,
-    /// 已读走、还没有告诉对端的标准输出字节数。
+    /// 已读走、还没有告诉对端的输出字节数。
     taken: usize,
     /// 命令已结束时为其退出码（被信号结束时是 `None`）。
     code: Option<Option<i32>>,
     /// 读取等待的最后期限，见 [`Running::read_until`]。
     deadline: Option<Instant>,
+    submission: Option<Instant>,
 }
 
 impl Running {
+    pub(super) fn new(
+        connection: Arc<Connection>,
+        id: u32,
+        replies: mpsc::Receiver<Frame>,
+        limit: Option<usize>,
+        submission: Option<Instant>,
+    ) -> Self {
+        Self {
+            connection,
+            id,
+            replies,
+            stdout: (Vec::new(), 0),
+            stderr: Vec::new(),
+            errors: None,
+            received: 0,
+            limit,
+            taken: 0,
+            code: None,
+            deadline: submission,
+            submission,
+        }
+    }
+
     /// 设置此后读取的最后期限：到时仍没有输出时读取返回 [`io::ErrorKind::TimedOut`]。
     pub fn read_until(&mut self, deadline: Option<Instant>) {
         self.deadline = deadline;
@@ -72,21 +97,23 @@ impl Running {
         }
     }
 
-    /// 读走了 `count` 字节的标准输出：累计到半个 [`wire::WINDOW`] 时告诉对端可以再发同样多的字节。
+    /// 读走了 `count` 字节的输出：累计到半个 [`wire::WINDOW`] 时告诉对端可以再发同样多的字节。
     ///
     /// 攒到一半再发：如果每读一次就发一帧，帧数与读取的次数一样多。
-    fn release(&mut self, count: usize) {
+    fn release(&mut self, count: usize) -> io::Result<()> {
         self.taken += count;
         if self.taken < wire::WINDOW / 2 || self.code.is_some() {
-            return;
+            return Ok(());
         }
         let credit = Writer::default().u32(self.taken as u32).finish();
-        if (self.connection.link)
-            .write(kind::CREDIT, self.id, &credit)
-            .is_ok()
-        {
-            self.taken = 0;
+        let link = &self.connection.link;
+        if let Some(deadline) = self.submission {
+            link.enqueue(kind::CREDIT, self.id, credit, deadline, &|| false)?;
+        } else {
+            link.write(kind::CREDIT, self.id, &credit)?;
         }
+        self.taken = 0;
+        Ok(())
     }
 
     /// 收下一帧：输出累积起来，最后一帧记下退出码。
@@ -118,10 +145,13 @@ impl Running {
         }
         match stream {
             kind::STDOUT => self.stdout.0.extend_from_slice(data),
-            kind::STDERR => match &mut self.errors {
-                Some(sink) => sink(data),
-                None => self.stderr.extend_from_slice(data),
-            },
+            kind::STDERR => {
+                self.release(data.len())?;
+                match &mut self.errors {
+                    Some(sink) => sink(data),
+                    None => self.stderr.extend_from_slice(data),
+                }
+            }
             _ => return Err(wire::invalid("unknown output stream")),
         }
         Ok(())
@@ -190,7 +220,28 @@ impl Stopper {
 
 impl io::Read for Running {
     fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        self.read_cancellable(buf, &|| false)
+    }
+}
+
+impl Running {
+    /// 在每帧之间检查取消状态。
+    ///
+    /// # Errors
+    ///
+    /// 取消时返回中断，超过时限或连接失败时返回相应错误。
+    pub fn read_cancellable(
+        &mut self,
+        buf: &mut [u8],
+        cancelled: &dyn Fn() -> bool,
+    ) -> io::Result<usize> {
         loop {
+            if cancelled() {
+                return Err(io::ErrorKind::Interrupted.into());
+            }
+            if self.deadline.is_some_and(|at| Instant::now() >= at) {
+                return Err(io::ErrorKind::TimedOut.into());
+            }
             let (data, taken) = &mut self.stdout;
             if *taken < data.len() {
                 let count = buf.len().min(data.len() - *taken);
@@ -200,7 +251,7 @@ impl io::Read for Running {
                     data.clear();
                     *taken = 0;
                 }
-                self.release(count);
+                self.release(count)?;
                 return Ok(count);
             }
             if self.code.is_some() || buf.is_empty() {
@@ -211,18 +262,7 @@ impl io::Read for Running {
                     .replies
                     .recv()
                     .map_err(|_| unavailable(Unavailable::Lost))?,
-                Some(deadline) => {
-                    let left = deadline.saturating_duration_since(Instant::now());
-                    match self.replies.recv_timeout(left) {
-                        Ok(frame) => frame,
-                        Err(mpsc::RecvTimeoutError::Timeout) => {
-                            return Err(io::ErrorKind::TimedOut.into());
-                        }
-                        Err(mpsc::RecvTimeoutError::Disconnected) => {
-                            return Err(unavailable(Unavailable::Lost));
-                        }
-                    }
-                }
+                Some(deadline) => super::session::receive(&self.replies, deadline, cancelled)?,
             };
             self.accept(frame)?;
         }
@@ -249,22 +289,17 @@ pub fn spawn(dir: &Path, exec: &Exec) -> io::Result<Running> {
     };
     let mut exec = exec.clone();
     exec.cwd = at.path;
+    start(&at.target, exec)
+}
+
+/// 在 `target` 上启动 `exec`，见 [`spawn`]。
+pub(super) fn start(target: &Target, mut exec: Exec) -> io::Result<Running> {
+    let connection = connection(target)?;
+    let cwd = std::mem::take(&mut exec.cwd);
+    exec.set_directory(connection.host(), cwd);
     // 输出随到随读的命令没有答复输入请求的一方。
     exec.ask = false;
     exec.paced = true;
-    let connection = connection(&at.target)?;
     let (id, replies) = connection.link.send(kind::EXEC, &exec.encode())?;
-    Ok(Running {
-        connection,
-        id,
-        replies,
-        stdout: (Vec::new(), 0),
-        stderr: Vec::new(),
-        errors: None,
-        received: 0,
-        limit: exec.limit,
-        taken: 0,
-        code: None,
-        deadline: None,
-    })
+    Ok(Running::new(connection, id, replies, exec.limit, None))
 }

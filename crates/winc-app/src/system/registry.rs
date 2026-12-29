@@ -56,9 +56,10 @@ fn string_at(
     if status != ERROR_SUCCESS {
         return None;
     }
-    // `bytes` 含结尾的 NUL。
-    let len = (bytes as usize / 2).saturating_sub(1);
-    let value = String::from_utf16(&text[..len]).ok()?;
+    // `bytes` 含结尾的 NUL，注册表中的值可以带有多个。
+    let text = &text[..bytes as usize / 2];
+    let len = text.iter().position(|&unit| unit == 0);
+    let value = String::from_utf16(&text[..len.unwrap_or(text.len())]).ok()?;
     (!value.is_empty()).then_some(value)
 }
 

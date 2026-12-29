@@ -4,7 +4,7 @@ use std::collections::{HashMap, HashSet};
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 
-use super::slashed;
+use super::slash_path;
 
 /// 一次 `git` 调用中路径参数的总长度上限（字节）。
 ///
@@ -12,7 +12,7 @@ use super::slashed;
 pub(super) const PATHS_PER_CALL: usize = 24_000;
 
 /// 返回 `paths` 对应的 `git` 路径参数（用于 `--` 之后）：位于 `root` 之下的路径换算为相对路径，
-/// 各段以 `/` 连接（[`slashed`]）。
+/// 各段以 `/` 连接（[`slash_path`]）。
 ///
 /// 每个都加上 `:(literal)`，按字面匹配：`app/[slug]/page.tsx` 里的 `[`、`*`、`?` 不当通配符，
 /// 回滚、提交时不会连带改动名字碰巧匹配上的其他文件。不用 `GIT_LITERAL_PATHSPECS`：
@@ -23,8 +23,8 @@ pub(super) fn relative_all<'a>(
 ) -> impl Iterator<Item = OsString> + 'a {
     paths.iter().map(move |p| {
         let mut spec = OsString::from(":(literal)");
-        match p.strip_prefix(root) {
-            Ok(relative) => spec.push(slashed(relative)),
+        match slash_path(root, p) {
+            Ok(relative) => spec.push(relative),
             Err(_) => spec.push(p),
         }
         spec

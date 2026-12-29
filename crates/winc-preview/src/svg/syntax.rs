@@ -525,6 +525,10 @@ pub(super) fn opacity(text: &str) -> f32 {
 ///
 /// 无法解析时返回 `None`。
 pub(super) fn paint(text: &str) -> Option<PaintSpec> {
+    paint_at(text, super::MAX_DEPTH)
+}
+
+fn paint_at(text: &str, remaining: usize) -> Option<PaintSpec> {
     let text = text.trim();
     if text == "none" {
         return Some(PaintSpec::None);
@@ -541,7 +545,7 @@ pub(super) fn paint(text: &str) -> Option<PaintSpec> {
             .to_owned();
         let fallback = match after.trim() {
             "" => PaintSpec::None,
-            f => paint(f).unwrap_or(PaintSpec::None),
+            f => paint_at(f, remaining.checked_sub(1)?).unwrap_or(PaintSpec::None),
         };
         return Some(PaintSpec::Url(id, Box::new(fallback)));
     }
@@ -553,12 +557,18 @@ pub(super) fn paint(text: &str) -> Option<PaintSpec> {
 /// 支持 `#rgb`、`#rgba`、`#rrggbb`、`#rrggbbaa`、`rgb()`、`rgba()`、`hsl()`、`hsla()`、
 /// `transparent` 和颜色名（见 [`NAMED`]）。`light-dark()` 取浅色的一项，`var()` 取回退值。
 pub(crate) fn color(text: &str) -> Option<[u8; 4]> {
+    color_at(text, super::MAX_DEPTH)
+}
+
+fn color_at(text: &str, remaining: usize) -> Option<[u8; 4]> {
     let text = text.trim();
     for (function, item) in [("light-dark(", 0), ("var(", 1)] {
-        let lower = text.get(..function.len()).map(str::to_ascii_lowercase);
-        if lower.as_deref() == Some(function) {
+        if text
+            .get(..function.len())
+            .is_some_and(|s| s.eq_ignore_ascii_case(function))
+        {
             let inside = text[function.len()..].strip_suffix(')')?;
-            return color(arguments(inside).nth(item)?);
+            return color_at(arguments(inside).nth(item)?, remaining.checked_sub(1)?);
         }
     }
     if let Some(hex) = text.strip_prefix('#') {

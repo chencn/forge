@@ -37,6 +37,8 @@ pub enum NoticeKey {
     ProjectFile,
     /// 隐藏状态栏时改为提示的状态栏消息：与状态栏中一样只有一条，新消息替换旧消息。
     Flash,
+    /// 正在为本地仓库建立 Git `commit-graph` 索引。
+    GitCommitGraph,
 }
 
 /// 当前宽度和字号下各行在说明中的字节范围。
@@ -122,6 +124,7 @@ pub(in crate::app) struct Posted {
 /// 历史中的一条提示。
 #[derive(Debug, Clone)]
 pub struct Logged {
+    pub(super) id: usize,
     /// 提示的种类。
     pub kind: NoticeKind,
     /// 提示的消息。
@@ -141,6 +144,7 @@ pub struct Notices {
     next_id: u64,
     /// 显示过的没有来源的提示，较新的在前。
     history: VecDeque<Logged>,
+    next_logged: usize,
     /// 未经查看即收起的提示中最严重的种类（警告或出错）；查看历史后清除。
     missed: Option<NoticeKind>,
 }
@@ -158,7 +162,7 @@ impl Notices {
         leave: Option<Clock>,
     ) -> u64 {
         let until = posted.life.map(|life| now + life);
-        let same = |card: &&mut Notice| {
+        let same = |card: &Notice| {
             card.live()
                 && match posted.key {
                     Some(key) => card.key == Some(key),
@@ -174,8 +178,38 @@ impl Notices {
                     }
                 }
         };
+        let existing = self.cards.iter().position(same);
+        // 同一文本可以原地更新，但新一轮授权需要新的按钮身份和历史记录。
+        let new_request = existing.is_some_and(|i| match (&self.cards[i].action, &posted.action) {
+            (
+                Some(NoticeAction::AllowProjectPlugin(old)),
+                Some(NoticeAction::AllowProjectPlugin(new)),
+            ) => !std::sync::Arc::ptr_eq(old, new),
+            (
+                Some(NoticeAction::GrantPluginPermissions(old)),
+                Some(NoticeAction::GrantPluginPermissions(new)),
+            ) => !std::sync::Arc::ptr_eq(old, new),
+            _ => false,
+        });
+        if (existing.is_none() || new_request) && posted.key.is_none() && posted.life.is_some() {
+            self.history.push_front(Logged {
+                id: self.next_logged,
+                kind: posted.kind,
+                text: posted.text.clone(),
+                action: posted.action.clone(),
+                at: now,
+            });
+            self.next_logged += 1;
+            self.history.truncate(HISTORY_LEN);
+        }
         // 同一来源或内容相同：原地更新，不重新播放出现的动画。
-        if let Some(card) = self.cards.iter_mut().find(same) {
+        if let Some(i) = existing {
+            if new_request {
+                self.cards[i].id = self.next_id;
+                self.cards[i].seen = false;
+                self.next_id += 1;
+            }
+            let card = &mut self.cards[i];
             card.kind = posted.kind;
             card.text = posted.text;
             if card.detail != posted.detail {
@@ -185,15 +219,6 @@ impl Notices {
             card.action = posted.action;
             card.until = until;
             return card.id;
-        }
-        if posted.key.is_none() && posted.life.is_some() {
-            self.history.push_front(Logged {
-                kind: posted.kind,
-                text: posted.text.clone(),
-                action: posted.action.clone(),
-                at: now,
-            });
-            self.history.truncate(HISTORY_LEN);
         }
         let id = self.next_id;
         self.next_id += 1;
@@ -314,9 +339,14 @@ impl Notices {
         self.animating()
     }
 
-    /// 是否有动画在进行：提示出现、淡出，或显示转动图标的提示。
+    /// 是否有动画在进行：提示出现或淡出。
     pub(in crate::app) fn animating(&self) -> bool {
-        (self.cards.iter()).any(|card| card.entering.is_some() || !card.live() || card.busy())
+        (self.cards.iter()).any(|card| card.entering.is_some() || !card.live())
+    }
+
+    /// 是否有显示转动图标的提示。
+    pub(in crate::app) fn spinning(&self) -> bool {
+        self.cards.iter().any(Notice::busy)
     }
 
     /// 返回下一条提示到期的时刻；没有有期限的提示时返回 `None`。

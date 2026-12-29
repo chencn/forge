@@ -30,6 +30,7 @@ fn staging_groups_partition_index_and_worktree_changes() {
             staged,
             unstaged,
             is_dir: false,
+            is_submodule: false,
         })
         .collect(),
         ..Status::default()

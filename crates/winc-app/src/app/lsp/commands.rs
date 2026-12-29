@@ -39,7 +39,7 @@ pub(super) struct Problem {
 }
 
 impl App {
-    /// 语言服务器模块开启，并且有适用于该语言的内置命令或配置覆盖。
+    /// 语言服务器模块开启，并且插件或配置提供了该语言的服务器，或官方插件仍在安装。
     fn lsp_language(&self, doc: &Document) -> bool {
         let language = doc.highlighter.language().id;
         self.lsp_enabled()
@@ -47,7 +47,19 @@ impl App {
             && (self
                 .lsp_commands_at(language, doc.path.as_deref())
                 .is_some()
-                || winc_lsp::servers_for(language).next().is_some())
+                || self.lsp_servers().for_language(language).next().is_some()
+                || self.official_pending_language(language))
+    }
+
+    /// 文档 `doc` 的语言没有服务器，要先安装官方插件时返回插件的标识。
+    fn lsp_plugin_missing(&self, doc: &Document) -> Option<&'static str> {
+        let language = doc.highlighter.language().id;
+        let wanted = self.lsp_enabled()
+            && self.link.proxy.is_some()
+            && doc.supports_lsp()
+            && !self.lsp_off(language)
+            && (self.lsp_commands_at(language, doc.path.as_deref())).is_none();
+        wanted.then(|| self.missing_language_plugin(language))?
     }
 
     /// 说明当前文档不适合交给服务器的原因。
@@ -144,6 +156,9 @@ impl App {
     /// 错误和警告条数为各服务器之和。
     fn lsp_state(&self) -> Option<(LspState<'_>, usize)> {
         let doc = self.editor.active()?;
+        if self.lsp_plugin_missing(doc).is_some() {
+            return Some((LspState::NotInstalled, 0));
+        }
         if !self.lsp_language(doc) {
             return None;
         }
@@ -227,6 +242,10 @@ impl App {
     /// 状态栏菜单末尾一组是对本项目的选择：服务器在运行或项目已启用时列出「停用此项目的语言
     /// 服务器」，以及「不再为此项目询问」。文档使用多个服务器时，日志按服务器列在子菜单中。
     pub(in crate::app) fn lsp_menu(&self, id: DocumentId, full: bool) -> Vec<MenuEntry> {
+        let doc = self.editor.document(id).filter(|_| full);
+        if doc.is_some_and(|doc| self.lsp_plugin_missing(doc).is_some()) {
+            return vec![MenuEntry::Item(MenuCommand::LspInstallPlugin, true)];
+        }
         let Some(doc) = self
             .editor
             .document(id)
@@ -332,6 +351,13 @@ impl App {
         let keys: Vec<ServerKey> = self.lsp.keys(id).cloned().collect();
         match command {
             MenuCommand::LspStart => self.probe_lsp(id, true),
+            MenuCommand::LspInstallPlugin => {
+                let doc = self.editor.document(id);
+                if let Some(plugin) = doc.and_then(|doc| self.lsp_plugin_missing(doc)) {
+                    self.install_language_plugin(plugin, true);
+                    self.probe_lsp(id, false);
+                }
+            }
             MenuCommand::LspStop | MenuCommand::LspRestart => {
                 for key in &keys {
                     self.stop_lsp(key, command == MenuCommand::LspRestart);
@@ -548,7 +574,9 @@ impl App {
                 });
             }
         }
-        for (path, item) in self.plugin_problem_items() {
+        let commands = (self.plugin_problem_items()).map(|found| (found, PositionEncoding::Utf8));
+        let processes = (self.code_problem_items()).map(|found| (found, PositionEncoding::Utf32));
+        for ((path, item), encoding) in commands.chain(processes) {
             if !open_paths.contains(path) {
                 visit(item.severity, &|| Problem {
                     source: None,
@@ -556,7 +584,7 @@ impl App {
                     position: item.range.start,
                     offset: None,
                     revision: None,
-                    encoding: PositionEncoding::Utf8,
+                    encoding,
                     message: item.message.clone(),
                     severity: item.severity,
                 });
@@ -698,6 +726,8 @@ enum LspState<'a> {
     Searching,
     /// 未找到服务器。
     Missing,
+    /// 提供服务器的官方插件没有安装。
+    NotInstalled,
     /// 服务器未启动；尚未确定服务器时为 `None`。
     Idle(Option<&'a ServerKey>),
     /// 服务器启动失败或异常退出，附带原因。
@@ -725,7 +755,7 @@ impl LspState<'_> {
             Self::Elsewhere(_) => 4,
             Self::Idle(_) => 5,
             Self::Ready(..) => 6,
-            Self::Unavailable | Self::Searching | Self::Missing => 7,
+            Self::Unavailable | Self::Searching | Self::Missing | Self::NotInstalled => 7,
         }
     }
 }
@@ -736,6 +766,7 @@ fn state_text(state: &LspState<'_>) -> String {
         LspState::Unavailable => t!("lsp-unavailable-short").to_owned(),
         LspState::Searching => t!("lsp-status-searching").to_owned(),
         LspState::Missing => t!("lsp-status-missing").to_owned(),
+        LspState::NotInstalled => t!("lsp-status-not-installed").to_owned(),
         LspState::Idle(None) => t!("lsp-idle").to_owned(),
         LspState::Idle(Some(key)) => t!("lsp-idle-name", server = key.name()),
         LspState::Failed(key, true) => t!("lsp-status-crashed", server = key.name()),

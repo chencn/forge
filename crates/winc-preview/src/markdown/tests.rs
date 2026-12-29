@@ -78,6 +78,87 @@ fn pipes_in_table_formulas_stay_in_the_cell() {
     assert!(table_math::formulas(r"| `$|x|$` | \$ | unmatched $ |").is_empty());
 }
 
+/// 回归：不同单元格中的 `$` 不应跨列配对并吞掉列分隔符 `|`。后紧跟数字的闭合 `$`（货币写法，
+/// 如 `+$20`、`$10~$20`）在表格和正文中都不应误判为行内公式。
+#[test]
+fn currency_and_cross_cell_dollars_do_not_merge_cells_or_form_math() {
+    // 货币 `$` 跨列：相邻两格分别含 `$80` 与 `+$20` 时不应合并，格内代码保持完整。
+    let text = "| Item | Base | Discount | Note |\n\
+                | :--- | :---: | :---: | :--- |\n\
+                | A | $100 | $80 | use `opt` (+$20) |\n";
+    let doc = parse(text);
+    let Block::Table(_, rows, _) = &doc.blocks[0] else {
+        panic!("expected a table");
+    };
+    assert_eq!(rows.len(), 2);
+    assert_eq!(rows[1].len(), 4);
+    assert_eq!(rows[1][1].text, "$100");
+    assert_eq!(rows[1][2].text, "$80");
+    assert_eq!(rows[1][3].text, "use opt (+$20)");
+    assert!(
+        rows[1]
+            .iter()
+            .flat_map(|cell| &cell.runs)
+            .all(|run| run.style.flags & Style::MATH == 0)
+    );
+    assert!(
+        rows[1][3]
+            .runs
+            .iter()
+            .any(|run| run.style.flags & Style::CODE != 0)
+    );
+    let next = cells::step(text, text.find("80").unwrap(), cells::Step::Next).unwrap();
+    assert_eq!(&text[next.select], "use `opt` (+$20)");
+
+    // 非数字结尾的 `$` 跨列：受表格列数约束，同样不吞掉列分隔符，Tab 正常切到下一格。
+    let cross = "| A | B |\n| --- | --- |\n| $10 | 20$ |\n";
+    let doc = parse(cross);
+    let Block::Table(_, rows, _) = &doc.blocks[0] else {
+        panic!("expected a table");
+    };
+    assert_eq!(rows[1].len(), 2);
+    assert_eq!(rows[1][0].text, "$10");
+    assert_eq!(rows[1][1].text, "20$");
+    assert!(
+        rows[1]
+            .iter()
+            .flat_map(|cell| &cell.runs)
+            .all(|run| run.style.flags & Style::MATH == 0)
+    );
+    let next = cells::step(cross, cross.find("10").unwrap(), cells::Step::Next).unwrap();
+    assert_eq!(&cross[next.select], "20$");
+
+    // 单元格少于表头的行：公式中的 `|` 仍不分隔单元格，Tab 在公式之后补齐缺少的一格。
+    let short = "| A | B |\n| --- | --- |\n| $|x|$ |\n";
+    let doc = parse(short);
+    let Block::Table(_, rows, _) = &doc.blocks[0] else {
+        panic!("expected a table");
+    };
+    assert_eq!(rows[1][0].text, "|x|");
+    assert_ne!(rows[1][0].runs[0].style.flags & Style::MATH, 0);
+    let next = cells::step(short, short.find('x').unwrap(), cells::Step::Next).unwrap();
+    assert_eq!(next.insert, Some((short.len() - 1, "  |".to_owned())));
+
+    // 同一段落里的货币写法不形成公式，且不干扰同行内代码和真正的行内公式。
+    let prose = "Range $10~$20, code `foo +$20`, math $x + 1$, and +$20$.\n";
+    let doc = parse(prose);
+    let p = paragraph(&doc.blocks[0]);
+    assert_eq!(p.text, "Range $10~$20, code foo +$20, math x + 1, and +20.");
+    let spans = |flag: u16| -> Vec<&str> {
+        let mut start = 0;
+        let mut out = Vec::new();
+        for run in &p.runs {
+            if run.style.flags & flag != 0 {
+                out.push(&p.text[start..run.end]);
+            }
+            start = run.end;
+        }
+        out
+    };
+    assert_eq!(spans(Style::MATH), ["x + 1", "20"]);
+    assert_eq!(spans(Style::CODE), ["foo +$20"]);
+}
+
 /// 回归：自动链接对每个候选都从头扫到这一段文字的末尾，去末尾的 `)` 时每去一个都重数括号，
 /// `(www.(www.…` 和一长串 `)` 都是平方级，数十 KB 的一段文字能让预览长时间无响应。
 #[test]
@@ -221,4 +302,28 @@ fn inline_html_colors_support_font_span_nesting_and_do_not_leak() {
     let p2 = paragraph(&doc.blocks[2]);
     assert!(p2.colors.is_empty());
     assert_eq!(p2.runs[0].style.color, 0);
+}
+
+#[test]
+fn html_table_cells_keep_mermaid_blocks_and_code_runs() {
+    let doc = parse(
+        "<table><tr><th><h3>Head\n\n```mermaid\ngraph LR\n  A --> B\n```\n\nAfter\n\n</th><td><code> </code></td><td>Plain</td></tr></table>",
+    );
+    assert_eq!(doc.blocks.len(), 2, "{:?}", doc.blocks);
+    assert!(matches!(&doc.blocks[0], Block::Code { lang, .. } if lang == "mermaid"));
+    let Block::Table(_, rows, head) = &doc.blocks[1] else {
+        panic!("{:?}", doc.blocks[1]);
+    };
+    assert!(head);
+    assert_eq!(rows[0][0].text, "Head \nAfter");
+    assert_eq!(rows[0][0].ids, vec!["head"]);
+    assert_eq!(rows[0][1].text, " ");
+    assert!(rows[0][1].runs.iter().any(|r| r.style.has(Style::CODE)));
+    assert_eq!(rows[0][2].text, "Plain");
+    assert!(rows[0][2].runs.iter().all(|r| !r.style.has(Style::STRONG)));
+    assert!(
+        doc.leaves
+            .windows(2)
+            .all(|w| w[0].range.end <= w[1].range.start)
+    );
 }

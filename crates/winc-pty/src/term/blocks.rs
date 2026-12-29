@@ -13,7 +13,7 @@ use crate::protocol::{Block, Marks};
 /// 一条命令行记录的最大长度（字节，64 KiB）。
 ///
 /// 块每次变化时所有块连同命令行整体发给主程序，数兆字节的命令留在回滚缓冲里会让消息超过协议
-/// 上限、连接断开，超出该长度的部分截断。
+/// 上限、连接断开。超长命令不记录，避免重新运行时执行不完整的命令。
 const MAX_TEXT: usize = 64 * 1024;
 
 /// 一次发送的块编码后的总大小上限（字节，[`Block::encoded_len`] 之和，8 MiB）。
@@ -93,19 +93,15 @@ impl Blocks {
 
     /// 记录命令开始运行（`C`）。
     ///
-    /// `text` 是 shell 报告的命令行，超过 [`MAX_TEXT`] 的部分截断；为 `None`（没有报告或不可信）
-    /// 时保留已记录的命令行。
+    /// `text` 是 shell 报告的命令行，为 `None`（没有报告或不可信）时保留已记录的命令行。
     pub fn output(&mut self, text: Option<String>) {
         if let Some(info) = self.current.and_then(|id| self.infos.get_mut(&id)) {
-            if let Some(mut text) = text {
-                if text.len() > MAX_TEXT {
-                    let mut end = MAX_TEXT;
-                    while !text.is_char_boundary(end) {
-                        end -= 1;
-                    }
-                    text.truncate(end);
-                }
-                info.text = text;
+            if let Some(text) = text {
+                info.text = if text.len() <= MAX_TEXT {
+                    text
+                } else {
+                    String::new()
+                };
             }
             info.cwd = Rc::clone(&self.cwd);
             info.started = Some(Instant::now());

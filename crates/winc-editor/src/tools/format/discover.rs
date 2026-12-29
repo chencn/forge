@@ -43,7 +43,7 @@ impl Places {
         let host = Host::new(place, root.unwrap_or(Path::new("")));
         let home = match place {
             ToolPlace::Local => std::env::home_dir().and_then(|home| host.native(&home)),
-            ToolPlace::Wsl(_) | ToolPlace::Remote(_) => None,
+            ToolPlace::Remote(_) => None,
         };
         Self {
             root: root.and_then(|root| host.native(root)),
@@ -168,7 +168,6 @@ impl<'a> Host<'a> {
     fn home(&self) -> Option<PathBuf> {
         match self.place {
             ToolPlace::Local => std::env::home_dir(),
-            ToolPlace::Wsl(_) => crate::wsl::home_dir(self.dir),
             ToolPlace::Remote(_) if self.windows => {
                 let env = crate::remote_env::windows_env(self.dir)?;
                 self.access(env.get("USERPROFILE")?)
@@ -183,10 +182,6 @@ impl<'a> Host<'a> {
             ToolPlace::Local => Path::new(native)
                 .is_absolute()
                 .then(|| PathBuf::from(native)),
-            ToolPlace::Wsl(_) => {
-                let at = crate::wsl::locate_here(self.dir)?;
-                native.starts_with('/').then(|| at.windows_path(native))
-            }
             ToolPlace::Remote(target) => {
                 let wire = if self.windows {
                     host_path::from_windows_text(native)?
@@ -204,7 +199,6 @@ impl<'a> Host<'a> {
     fn native(&self, path: &Path) -> Option<String> {
         match self.place {
             ToolPlace::Local => path.to_str().map(str::to_owned),
-            ToolPlace::Wsl(_) => Some(crate::wsl::locate_here(path)?.path),
             ToolPlace::Remote(_) => {
                 let wire = winc_backend::locate(path)?.path;
                 if self.windows {
@@ -224,10 +218,6 @@ impl<'a> Host<'a> {
                 shell.resolve();
                 let path = shell.path_now().unwrap_or_default();
                 std::env::split_paths(&path).collect()
-            }
-            ToolPlace::Wsl(distro) => {
-                let path = crate::wsl::login_path(distro).unwrap_or_default();
-                path.split(':').filter_map(|dir| self.access(dir)).collect()
             }
             ToolPlace::Remote(_) if self.windows => {
                 let env = crate::remote_env::windows_env(self.dir).unwrap_or_default();

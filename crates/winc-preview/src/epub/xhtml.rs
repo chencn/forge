@@ -1,8 +1,8 @@
-//! EPUB 各章的 XHTML 转换成 Markdown：按元素的语义转换，不应用样式表。
+//! EPUB 各章的 XHTML 转换成 Markdown：按语义与常用轻量排版属性转换。
 //!
-//! 标题、段落、引用、列表、表格、预排版文字、图片和行内样式对应到 Markdown 的块与行内 HTML；
-//! 其余元素只保留其中的文字。目录和书中的链接指向的元素在所在段落前写一个锚点（`<a id>`），
-//! 链接改写为 `#锚点`。每章开头另有一个锚点，指向一章（不带片段标识）的链接转到这里。
+//! 标题、段落、居中/右对齐、图注、引用、列表、表格、预排版文字、图片（保留声明宽度）和行内
+//! 样式对应到 Markdown 的块与行内 HTML；目录和书中的链接指向的元素在所在段落前写一个锚点
+//! （`<a id>`），链接改写为 `#锚点`。采用两趟流式处理，避免把全书所有章的 DOM 树同时驻留内存。
 
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
@@ -11,7 +11,9 @@ use roxmltree::Node;
 use winc_i18n::t;
 
 use super::{Book, Contents, LocalName, Package, TocEntry, locate, parse_text};
-use crate::convert::{escape, html_attr, link_target, previewable_image};
+use crate::convert::{
+    aligned_block, escape, format_table, html_attr, link_target, previewable_image,
+};
 use crate::markdown::{is_cjk, named_entity};
 use crate::zip::Archive;
 
@@ -21,32 +23,73 @@ const MAX_DEPTH: usize = 64;
 
 /// 转换书脊中的各章，按阅读顺序连成一份 Markdown，并把目录指向的位置换成锚点。
 pub(super) fn convert(archive: &Archive<'_>, package: &Package, contents: &Contents) -> Book {
-    let texts: Vec<Option<String>> = (package.spine.iter())
-        .map(|path| archive.read(path)?.ok().and_then(|bytes| readable(&bytes)))
-        .collect();
-    let docs: Vec<_> = (texts.iter())
-        .map(|text| text.as_deref().and_then(parse_text))
-        .collect();
-    let mut targets = Targets::new(&package.spine, &docs);
+    // 第一趟：流式扫描各章收集元素 id 与内部链接引用，读完即释放 DOM，不将整书 DOM 同时驻留内存。
+    let mut ids: Vec<HashSet<String>> = Vec::with_capacity(package.spine.len());
+    let mut referenced: Vec<(String, Option<String>)> = Vec::new();
+    let mut first_chapter_has_cover = false;
+    for (index, file) in package.spine.iter().enumerate() {
+        let mut chapter_ids = HashSet::new();
+        if let Some(text) = archive
+            .read(file)
+            .and_then(Result::ok)
+            .and_then(|bytes| readable(&bytes))
+            && let Some(doc) = parse_text(&text)
+        {
+            for node in doc.descendants().filter(Node::is_element) {
+                if let Some(id) = element_id(node) {
+                    chapter_ids.insert(id.to_owned());
+                }
+                if let Some(href) = node.attribute("href") {
+                    referenced.push(locate(file, href));
+                }
+                if index == 0
+                    && let Some(cover) = package.cover.as_deref()
+                    && (node.has_tag_name_local("img") || node.has_tag_name_local("image"))
+                {
+                    let src = node.attribute("src").or_else(|| {
+                        node.attributes()
+                            .find(|a| a.name() == "href")
+                            .map(|a| a.value())
+                    });
+                    if let Some(src) = src
+                        && locate(file, src).0 == cover
+                    {
+                        first_chapter_has_cover = true;
+                    }
+                }
+            }
+        }
+        ids.push(chapter_ids);
+    }
+
+    let mut targets = Targets::new(&package.spine, ids);
     for (_, _, target) in contents {
         if let Some((path, fragment)) = target {
             targets.mark(path, fragment.as_deref());
         }
     }
-    for (file, doc) in package.spine.iter().zip(&docs) {
-        let links = doc.iter().flat_map(|d| d.descendants());
-        for href in links
-            .filter(|n| n.is_element())
-            .filter_map(|n| n.attribute("href"))
-        {
-            let (path, fragment) = locate(file, href);
-            targets.mark(&path, fragment.as_deref());
-        }
+    for (path, fragment) in &referenced {
+        targets.mark(path, fragment.as_deref());
     }
-    let mut writer = Writer::new(archive, &targets);
-    for (index, (file, doc)) in package.spine.iter().zip(&docs).enumerate() {
+
+    // 第二趟：逐章流式转换为 Markdown，并按需在开头补充 OPF 封面与书名/作者头信息。
+    let mut writer = Writer::new(archive, &targets, package.cover.as_deref());
+    if !first_chapter_has_cover {
+        writer.emit_cover(
+            package.cover.as_deref(),
+            package.title.as_deref(),
+            package.author.as_deref(),
+        );
+    }
+    for (index, file) in package.spine.iter().enumerate() {
+        let text = archive
+            .read(file)
+            .and_then(Result::ok)
+            .and_then(|bytes| readable(&bytes));
+        let doc = text.as_deref().and_then(parse_text);
         writer.chapter(index, file, doc.as_ref());
     }
+
     let contents = (contents.iter())
         .map(|(title, level, target)| TocEntry {
             title: title.clone(),
@@ -63,9 +106,9 @@ pub(super) fn convert(archive: &Archive<'_>, package: &Package, contents: &Conte
     }
 }
 
-/// 把 XHTML 文件 `bytes` 转成可以解析的文字：按 UTF-8（或带字节序标记的 UTF-16）解码，XML
-/// 未定义的 HTML 命名实体（`&nbsp;` 等）换成数字字符引用，单独的 `&` 写成 `&amp;`；无法解码时
-/// 返回 `None`。
+/// 把 XHTML 文件 `bytes` 转成可以解析的文字：优先按 UTF-8 / UTF-16 BOM 解码，否则用
+/// `chardetng` 自动探测编码（兼容 GBK/GB18030 等旧中文电子书）；并把 XML 未定义的 HTML 命名实体
+/// （`&nbsp;` 等）换成数字字符引用、单独的 `&` 写成 `&amp;`。
 pub(super) fn readable(bytes: &[u8]) -> Option<String> {
     let text = if let Some(rest) = bytes.strip_prefix(&[0xFF, 0xFE]) {
         let units = rest
@@ -85,9 +128,14 @@ pub(super) fn readable(bytes: &[u8]) -> Option<String> {
         char::decode_utf16(units)
             .collect::<Result<String, _>>()
             .ok()?
-    } else {
-        let text = std::str::from_utf8(bytes).ok()?;
+    } else if let Ok(text) = std::str::from_utf8(bytes) {
         text.strip_prefix('\u{feff}').unwrap_or(text).to_owned()
+    } else {
+        let mut detector = chardetng::EncodingDetector::new();
+        detector.feed(bytes, true);
+        let encoding = detector.guess(None, true);
+        let (decoded, _, _) = encoding.decode(bytes);
+        decoded.into_owned()
     };
     if !text.contains('&') {
         return Some(text);
@@ -132,17 +180,11 @@ struct Targets {
 }
 
 impl Targets {
-    fn new(spine: &[String], docs: &[Option<roxmltree::Document<'_>>]) -> Targets {
+    fn new(spine: &[String], ids: Vec<HashSet<String>>) -> Targets {
         let mut chapters = HashMap::new();
         for (index, path) in spine.iter().enumerate() {
             chapters.entry(path.clone()).or_insert(index);
         }
-        let ids = (docs.iter())
-            .map(|doc| {
-                let nodes = doc.iter().flat_map(|d| d.descendants());
-                nodes.filter_map(element_id).map(str::to_owned).collect()
-            })
-            .collect();
         Targets {
             chapters,
             ids,
@@ -202,6 +244,8 @@ struct Writer<'b, 'a> {
     inline: String,
     /// 这一段中是否已有可显示的内容（文字或图片）。
     visible: bool,
+    /// 这一段中是否包含可见文字（用于区分纯图片标题 `<h2><img/></h2>` 与真正的文字标题）。
+    has_text: bool,
     /// 这一段中最后写下的字，决定之后的空白是否写成空格；段首为 `None`。
     last: Option<char>,
     /// 前面有尚未写下的空白。
@@ -210,16 +254,24 @@ struct Writer<'b, 'a> {
     newline: bool,
     /// 正在写标题：标题只能占一行，其中不分段。
     heading: bool,
+    /// 当前继承的块级对齐栈（`center` / `right` / `left`）。
+    aligns: Vec<&'static str>,
+    /// 当前容器声明的像素宽度栈（如 `<div class="figcenter" style="width: 470px;">`），供内嵌 `<img>` 复用。
+    box_widths: Vec<u32>,
     /// 这一段中尚未结束的行内标签：段落在标签中间结束时先关闭，下一段开头重新打开。
     open: Vec<&'static str>,
     /// 尚未落到段落或标题上的锚点。
     anchors: Vec<String>,
+    /// 封面图在包中的路径（用于限制竖版封面在首屏合理居中展示）。
+    cover: Option<&'b str>,
     /// 图片：Markdown 中引用的地址（包中的路径）和图片文件的内容。
     media: Vec<(String, Arc<[u8]>)>,
+    /// 已加入 `media` 的图片路径集合（O(1) 去重）。
+    media_seen: HashSet<String>,
 }
 
 impl<'b, 'a> Writer<'b, 'a> {
-    fn new(archive: &'b Archive<'a>, targets: &'b Targets) -> Self {
+    fn new(archive: &'b Archive<'a>, targets: &'b Targets, cover: Option<&'b str>) -> Self {
         Writer {
             archive,
             targets,
@@ -228,18 +280,50 @@ impl<'b, 'a> Writer<'b, 'a> {
             blocks: Vec::new(),
             inline: String::new(),
             visible: false,
+            has_text: false,
             last: None,
             space: false,
             newline: false,
             heading: false,
+            aligns: Vec::new(),
+            box_widths: Vec::new(),
             open: Vec::new(),
             anchors: Vec::new(),
+            cover,
             media: Vec::new(),
+            media_seen: HashSet::new(),
         }
+    }
+
+    /// 若 OPF 声明了封面图且第一章未包含它，在开头输出居中封面图与书名/作者头信息。
+    fn emit_cover(&mut self, cover: Option<&str>, title: Option<&str>, author: Option<&str>) {
+        let Some(cover_path) = cover else {
+            return;
+        };
+        if !self.load_media(cover_path) {
+            return;
+        }
+        let src = html_attr(&link_target(cover_path));
+        let alt = html_attr(title.unwrap_or_default());
+        let mut inner = format!("<img src=\"{src}\" alt=\"{alt}\" width=\"320\">");
+        if let Some(title) = title {
+            inner.push_str("\n\n# ");
+            escape(title, &mut inner);
+        }
+        if let Some(author) = author {
+            inner.push_str("\n\n<i>");
+            escape(author, &mut inner);
+            inner.push_str("</i>");
+        }
+        self.blocks.push(aligned_block(Some("center"), inner));
+        self.blocks.push("---".to_owned());
     }
 
     /// 写出第 `index` 章（包中的路径为 `file`）；`doc` 为 `None` 时该章无法读取，写一句说明。
     fn chapter(&mut self, index: usize, file: &str, doc: Option<&roxmltree::Document<'_>>) {
+        if index > 0 && self.blocks.last().is_some_and(|b| b != "---") {
+            self.blocks.push("---".to_owned());
+        }
         self.chapter = index;
         self.file = file.to_owned();
         self.anchors.push(format!("c{index}"));
@@ -249,6 +333,7 @@ impl<'b, 'a> Writer<'b, 'a> {
             escape(&t!("preview-epub-chapter-damaged", name = name), &mut text);
             self.raw(&format!("<i>{text}</i>"));
             self.visible = true;
+            self.has_text = true;
             self.flush("");
             return;
         };
@@ -276,8 +361,23 @@ impl<'b, 'a> Writer<'b, 'a> {
         }
     }
 
+    /// 收集隐藏元素内部被指向的锚点，避免跳过 `display: none` 节点后破坏目录跳转。
+    fn collect_anchors(&mut self, node: Node<'_, '_>) {
+        for desc in node.descendants().filter(Node::is_element) {
+            if let Some(id) = element_id(desc)
+                && let Some(anchor) = self.targets.named[self.chapter].get(id)
+            {
+                self.anchors.push(anchor.clone());
+            }
+        }
+    }
+
     /// 转换元素 `node`。
     fn element(&mut self, node: Node<'_, '_>, depth: usize) {
+        if is_hidden(node) {
+            self.collect_anchors(node);
+            return;
+        }
         if let Some(id) = element_id(node)
             && let Some(anchor) = self.targets.named[self.chapter].get(id)
         {
@@ -290,6 +390,8 @@ impl<'b, 'a> Writer<'b, 'a> {
             return;
         }
         let name = node.tag_name().name().to_ascii_lowercase();
+        let inline_style = node.attribute("style").unwrap_or_default();
+        let class = node.attribute("class").unwrap_or_default();
         match name.as_str() {
             "head" | "script" | "style" | "title" | "template" | "rt" | "rp" => {}
             "br" => {
@@ -298,27 +400,46 @@ impl<'b, 'a> Writer<'b, 'a> {
             }
             "hr" => {
                 self.flush("");
-                self.blocks.push("---".to_owned());
+                if self.blocks.last().is_none_or(|b| b != "---") {
+                    self.blocks.push("---".to_owned());
+                }
             }
             "img" => {
                 let alt = node.attribute("alt").unwrap_or_default();
+                let width = parse_px(node.attribute("width"))
+                    .or_else(|| parse_style_px(inline_style, "width"))
+                    .or_else(|| self.box_widths.last().copied());
                 if let Some(src) = node.attribute("src") {
-                    self.image(src, alt);
+                    self.image(src, alt, width);
                 }
             }
             // SVG 中的位图（常见于封面）：地址写在 `href` 或 `xlink:href`。
             "image" => {
                 if let Some(href) = node.attributes().find(|a| a.name() == "href") {
-                    self.image(href.value(), "");
+                    self.image(href.value(), "", self.box_widths.last().copied());
                 }
             }
             "h1" | "h2" | "h3" | "h4" | "h5" | "h6" => {
                 let level = usize::from(name.as_bytes()[1] - b'0');
+                let align = block_align(node, class, inline_style);
                 self.flush("");
+                if let Some(a) = align {
+                    self.aligns.push(a);
+                }
                 self.heading = true;
                 self.walk(node, depth);
                 self.heading = false;
-                self.flush(&format!("{} ", "#".repeat(level)));
+                if self.has_text {
+                    self.flush(&format!("{} ", "#".repeat(level)));
+                } else {
+                    // 纯图片标题（如 `<h2><img/></h2>`）：按居中图片段落输出，避免下面出现多余的标题横线。
+                    self.aligns.push("center");
+                    self.flush("");
+                    self.aligns.pop();
+                }
+                if align.is_some() {
+                    self.aligns.pop();
+                }
             }
             "blockquote" => self.quote(node, depth),
             "ul" | "ol" => self.list(node, depth, name == "ol"),
@@ -334,12 +455,69 @@ impl<'b, 'a> Writer<'b, 'a> {
             "code" | "kbd" | "samp" | "tt" => self.styled(node, depth, "code"),
             "small" => self.styled(node, depth, "small"),
             "mark" => self.styled(node, depth, "mark"),
-            other if is_block(other) => {
+            "figcaption" => {
                 self.flush("");
-                self.walk(node, depth);
+                self.aligns.push("center");
+                self.styled(node, depth, "i");
                 self.flush("");
+                self.aligns.pop();
             }
-            _ => self.walk(node, depth),
+            other if is_block(other) => {
+                if has_class(class, "blockquot") {
+                    self.quote(node, depth);
+                    return;
+                }
+                let align = block_align(node, class, inline_style);
+                let width = parse_style_px(inline_style, "width");
+                let caption = has_class(class, "caption");
+                self.flush("");
+                if let Some(a) = align {
+                    self.aligns.push(a);
+                }
+                if let Some(w) = width {
+                    self.box_widths.push(w);
+                }
+                if caption {
+                    self.styled(node, depth, "i");
+                } else {
+                    self.walk_with_inline_style(node, depth, inline_style);
+                }
+                self.flush("");
+                if width.is_some() {
+                    self.box_widths.pop();
+                }
+                if align.is_some() {
+                    self.aligns.pop();
+                }
+            }
+            _ => self.walk_with_inline_style(node, depth, inline_style),
+        }
+    }
+
+    /// 识别常见内联 CSS（粗体、斜体、删除线），未声明时直接遍历子节点。
+    fn walk_with_inline_style(&mut self, node: Node<'_, '_>, depth: usize, style: &str) {
+        let mut tags = Vec::new();
+        if style_has(style, "font-weight", &["bold", "700", "800", "900"]) {
+            tags.push("b");
+        }
+        if style_has(style, "font-style", &["italic", "oblique"]) {
+            tags.push("i");
+        }
+        if style_has(style, "text-decoration", &["line-through"]) {
+            tags.push("s");
+        }
+        if tags.is_empty() {
+            self.walk(node, depth);
+            return;
+        }
+        for &tag in &tags {
+            self.raw(&format!("<{tag}>"));
+            self.open.push(tag);
+        }
+        self.walk(node, depth);
+        for &tag in tags.iter().rev() {
+            self.open.pop();
+            self.inline.push_str(&format!("</{tag}>"));
         }
     }
 
@@ -368,6 +546,7 @@ impl<'b, 'a> Writer<'b, 'a> {
             escape(c.encode_utf8(&mut buf), &mut self.inline);
             self.last = Some(c);
             self.visible = true;
+            self.has_text = true;
         }
     }
 
@@ -381,11 +560,12 @@ impl<'b, 'a> Writer<'b, 'a> {
 
     /// 结束正在收集的一段，以 `prefix`（标题的 `# `，段落为空）开头写成一块，锚点写在最前面。
     ///
-    /// 没有可显示内容的段落不写，其中的锚点留给下一段。
+    /// 没有可显示内容的段落不写，其中的锚点留给下一段。居中/右对齐使用 [`aligned_block`] 包裹。
     fn flush(&mut self, prefix: &str) {
         let reopen: String = self.open.iter().map(|tag| format!("<{tag}>")).collect();
         let inline = std::mem::replace(&mut self.inline, reopen);
         let visible = std::mem::take(&mut self.visible);
+        self.has_text = false;
         (self.last, self.space, self.newline) = (None, false, false);
         if !visible {
             return;
@@ -405,7 +585,8 @@ impl<'b, 'a> Writer<'b, 'a> {
         for tag in self.open.iter().rev() {
             block.push_str(&format!("</{tag}>"));
         }
-        self.blocks.push(block);
+        let align = self.aligns.last().copied().filter(|&a| a != "left");
+        self.blocks.push(aligned_block(align, block));
     }
 
     /// 在 `node` 的内容两侧写行内标签 `tag`。
@@ -443,26 +624,56 @@ impl<'b, 'a> Writer<'b, 'a> {
         self.inline.push_str("</a>");
     }
 
-    /// 写包中 `src`（相对当前章）处的图片；书外的图片和无法预览的格式只写替代文字。
-    fn image(&mut self, src: &str, alt: &str) {
-        let (path, _) = locate(&self.file, src);
+    /// 按路径从包内加载可预览图片并去重缓存，成功时返回 `true`。
+    fn load_media(&mut self, path: &str) -> bool {
+        if path.is_empty() {
+            return false;
+        }
+        if self.media_seen.contains(path) {
+            return true;
+        }
         let ext = (path.rsplit_once('.'))
             .map(|(_, e)| e.to_ascii_lowercase())
             .unwrap_or_default();
-        let known = self.media.iter().any(|(url, _)| *url == path);
-        if !path.is_empty()
-            && previewable_image(&ext)
-            && !known
-            && let Some(Ok(bytes)) = self.archive.read(&path)
-        {
-            self.media.push((path.clone(), bytes.into()));
+        if !previewable_image(&ext) {
+            return false;
         }
-        if !self.media.iter().any(|(url, _)| *url == path) {
+        if let Some(Ok(bytes)) = self.archive.read(path) {
+            self.media.push((path.to_owned(), bytes.into()));
+            self.media_seen.insert(path.to_owned());
+            return true;
+        }
+        false
+    }
+
+    /// 写包中 `src`（相对当前章）处的图片；书外的图片和无法预览的格式只写替代文字。
+    fn image(&mut self, src: &str, alt: &str, width: Option<u32>) {
+        let (path, _) = locate(&self.file, src);
+        if !self.load_media(&path) {
             self.text(alt);
             return;
         }
+        let is_cover = self.cover == Some(path.as_str());
+        let width = width.or(is_cover.then_some(360));
         let src = html_attr(&link_target(&path));
-        self.raw(&format!("<img src=\"{src}\" alt=\"{}\">", html_attr(alt)));
+        let w = width
+            .filter(|&w| w > 0)
+            .map_or(String::new(), |w| format!(" width=\"{w}\""));
+        if is_cover && !self.visible {
+            self.aligns.push("center");
+            self.raw(&format!(
+                "<img src=\"{src}\" alt=\"{}\"{w}>",
+                html_attr(alt)
+            ));
+            self.visible = true;
+            self.flush("");
+            self.aligns.pop();
+            return;
+        }
+        self.raw(&format!(
+            "<img src=\"{src}\" alt=\"{}\"{w}>",
+            html_attr(alt)
+        ));
         self.visible = true;
     }
 
@@ -470,8 +681,10 @@ impl<'b, 'a> Writer<'b, 'a> {
     fn nested(&mut self, node: Node<'_, '_>, depth: usize) -> Vec<String> {
         self.flush("");
         let outer = std::mem::take(&mut self.blocks);
+        let outer_aligns = std::mem::take(&mut self.aligns);
         self.walk(node, depth);
         self.flush("");
+        self.aligns = outer_aligns;
         std::mem::replace(&mut self.blocks, outer)
     }
 
@@ -584,24 +797,107 @@ impl<'b, 'a> Writer<'b, 'a> {
             }
             return;
         }
-        let mut out = String::new();
-        for (k, row) in rows.iter().enumerate() {
-            out.push('|');
-            for c in 0..columns {
-                out.push(' ');
-                out.push_str(row.get(c).map_or("", String::as_str));
-                out.push_str(" |");
-            }
-            out.push('\n');
-            if k == 0 {
-                out.push('|');
-                out.push_str(&" --- |".repeat(columns));
-                out.push('\n');
-            }
+        let formatted = format_table(&rows);
+        if !formatted.is_empty() {
+            self.blocks.push(formatted);
         }
-        out.pop();
-        self.blocks.push(out);
     }
+}
+
+/// 元素是否显式隐藏（`hidden` 属性或内联 `display: none`）。
+fn is_hidden(node: Node<'_, '_>) -> bool {
+    if node.attribute("hidden").is_some() {
+        return true;
+    }
+    node.attribute("style")
+        .is_some_and(|s| style_has(s, "display", &["none"]))
+}
+
+/// 判断元素的块级对齐方式（`align` 属性、`style="text-align: ..."`、`<center>` 或居中类名）。
+fn block_align(node: Node<'_, '_>, class: &str, style: &str) -> Option<&'static str> {
+    if node.tag_name().name().eq_ignore_ascii_case("center") {
+        return Some("center");
+    }
+    if let Some(a) = node.attribute("align") {
+        if a.eq_ignore_ascii_case("center") {
+            return Some("center");
+        }
+        if a.eq_ignore_ascii_case("right") {
+            return Some("right");
+        }
+        if a.eq_ignore_ascii_case("left") {
+            return Some("left");
+        }
+    }
+    if style_has(style, "text-align", &["center"]) {
+        return Some("center");
+    }
+    if style_has(style, "text-align", &["right"]) {
+        return Some("right");
+    }
+    if style_has(style, "text-align", &["left"]) {
+        return Some("left");
+    }
+    if node.tag_name().name().eq_ignore_ascii_case("figure")
+        || has_class(class, "figcenter")
+        || has_class(class, "center")
+        || has_class(class, "caption")
+    {
+        return Some("center");
+    }
+    None
+}
+
+fn has_class(class_attr: &str, target: &str) -> bool {
+    class_attr
+        .split_whitespace()
+        .any(|c| c.eq_ignore_ascii_case(target))
+}
+
+fn style_has(style: &str, prop: &str, values: &[&str]) -> bool {
+    style.split(';').any(|decl| {
+        let Some((k, v)) = decl.split_once(':') else {
+            return false;
+        };
+        k.trim().eq_ignore_ascii_case(prop)
+            && values.iter().any(|want| {
+                v.split_whitespace()
+                    .any(|token| token.eq_ignore_ascii_case(want))
+            })
+    })
+}
+
+fn parse_px(value: Option<&str>) -> Option<u32> {
+    let raw = value?.trim();
+    let raw = raw
+        .strip_suffix("!important")
+        .or_else(|| raw.strip_suffix("!IMPORTANT"))
+        .unwrap_or(raw)
+        .trim();
+    if raw.ends_with('%') {
+        return None;
+    }
+    let num = raw
+        .strip_suffix("px")
+        .or_else(|| raw.strip_suffix("PX"))
+        .unwrap_or(raw)
+        .trim();
+    let parsed = num.parse::<f32>().ok()?;
+    (16.0..=2000.0)
+        .contains(&parsed)
+        .then_some(parsed.round() as u32)
+}
+
+fn parse_style_px(style: &str, prop: &str) -> Option<u32> {
+    for decl in style.split(';') {
+        let Some((k, v)) = decl.split_once(':') else {
+            continue;
+        };
+        if k.trim().eq_ignore_ascii_case(prop) {
+            return parse_px(Some(v));
+        }
+    }
+    None
 }
 
 /// 名为 `name`（小写）的 HTML 元素是否是块级元素：前后分段。

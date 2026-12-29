@@ -131,7 +131,8 @@ impl App {
     }
 
     /// 从窗口外打开 `path`（「打开」面板、拖入编辑区）：项目文件打开项目，其余同
-    /// [`Self::open_path`] 并记入最近打开的文件。
+    /// [`Self::open_path`] 并记入最近打开的文件。本窗口经连接打开的 WSL 目录中的文件按连接上的
+    /// 路径打开，见 [`crate::winc::Shared::wsl_project_file`]。
     ///
     /// 文件树、快速打开等窗口内的入口将项目文件作为文本打开。
     pub(in crate::app) fn open_from_outside(&mut self, path: &Path) {
@@ -139,6 +140,8 @@ impl App {
             self.open_folder(path);
             return;
         }
+        let mapped = (self.link.shared).wsl_project_file(path, self.link.key);
+        let path = mapped.as_deref().unwrap_or(path);
         self.open_path(path);
         self.note_opened_file(path);
     }
@@ -228,19 +231,25 @@ impl App {
             && workspace.extra_folders() == project.extra.as_slice()
             && workspace.project() == Some(project.file.as_path());
         if same {
+            // 文件列出的目录都已打开。
+            workspace.set_unavailable(Vec::new());
             return;
         }
         for extra in workspace.extra_folders().to_vec() {
             workspace.remove_folder(&extra);
         }
         let mut skipped = Vec::new();
-        for folder in &project.extra {
+        let mut unavailable = Vec::new();
+        for (index, folder) in project.extra.iter().enumerate() {
             if workspace.add_folder(folder).is_err() {
                 skipped.push(winc_editor::display_name(folder).into_owned());
+                // 第 0 项是打开的目录。
+                unavailable.push((index + 1, folder.clone()));
             }
         }
         if project.native {
             workspace.set_project(Some(project.file.clone()));
+            workspace.set_unavailable(unavailable);
         } else {
             let stem = project.file.file_stem().map(|stem| stem.to_string_lossy());
             workspace.set_project(None);
@@ -276,15 +285,23 @@ impl App {
         }
     }
 
-    /// 附加的目录变化后写回所属的项目文件；文件中已是这些目录时不改写。
+    /// 附加的目录变化后写回所属的项目文件。文件中已是这些目录时不改写，文件此刻仍列出而无法打开的
+    /// 目录留在文件中。
     pub(in crate::app) fn write_back_project(&mut self) {
-        let Some(workspace) = &self.editor.workspace else {
+        let Some(workspace) = &mut self.editor.workspace else {
             return;
         };
         let Some(file) = workspace.project().map(Path::to_path_buf) else {
             return;
         };
-        let folders: Vec<PathBuf> = workspace.folders().map(Path::to_path_buf).collect();
+        if workspace.has_unavailable()
+            && let Ok(project) = project_folders(&file)
+        {
+            workspace.retain_unavailable(|folder| {
+                (project.extra.iter()).any(|listed| winc_editor::same_folder(listed, folder))
+            });
+        }
+        let folders = workspace.listed_folders();
         if let Err(e) = write_project(&file, &folders) {
             self.project_write_failed(&file, &e);
         }
@@ -320,19 +337,41 @@ impl App {
             name.push(PROJECT_EXTENSION);
             PathBuf::from(name)
         };
-        let Some(workspace) = &mut self.editor.workspace else {
+        let Some(workspace) = &self.editor.workspace else {
             return;
         };
-        let folders: Vec<PathBuf> = workspace.folders().map(Path::to_path_buf).collect();
+        let folders = workspace.listed_folders();
         match write_project(&file, &folders) {
             Ok(_) => {
                 let name = winc_editor::display_name(&file).into_owned();
-                workspace.set_project(Some(file));
+                self.carry_choices_to(&file);
+                if let Some(workspace) = &mut self.editor.workspace {
+                    workspace.set_project(Some(file));
+                }
                 self.folders_changed();
                 self.flash(t!("workspace-project-saved", name = name));
             }
             Err(e) => self.project_write_failed(&file, &e),
         }
+    }
+
+    /// 把当前现场中选择的 Python 解释器和对仓库列表的改动写入项目文件 `file` 的现场，窗口改由
+    /// 该文件记录项目之后仍然有效。
+    fn carry_choices_to(&mut self, file: &Path) {
+        let Some(session) = self.current_session() else {
+            return;
+        };
+        let (python, repositories) = (session.python.clone(), session.repositories.clone());
+        let folder = file.to_path_buf();
+        self.update_state(move |state| {
+            let known = state.session_for(&folder).cloned().unwrap_or_default();
+            state.set_session(winc_config::Session {
+                folder,
+                python,
+                repositories,
+                ..known
+            });
+        });
     }
 
     /// 提示项目文件 `file` 写入失败的原因。

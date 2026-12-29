@@ -176,6 +176,7 @@ impl Screen<'_> {
             GUTTER_PADDING,
             self.lh,
         )
+        .intersect(self.gutter)
     }
 
     /// 返回本行书签的中心：行号左侧的空白处，开着逐行追溯时在那一栏右边。
@@ -204,6 +205,7 @@ impl Screen<'_> {
             GUTTER_PADDING,
             self.lh,
         )
+        .intersect(self.gutter)
     }
 
     /// `.http` 文件中请求行的发送按钮，位于书签的位置（该行有书签时不画），位置记入 `hits`。
@@ -252,7 +254,7 @@ impl Screen<'_> {
             }
             None => icons::play_solid(frame, center, p.git_added, gutter),
         }
-        hits.push((button, row.line));
+        hits.push((button.intersect(gutter), row.line));
     }
 
     /// 折叠箭头：已折叠的行、鼠标在行号栏上时可折叠的行，以及动画中转动的那一个。
@@ -312,15 +314,23 @@ pub(in crate::view) fn draw_blame_cell(
     } else {
         (commit.time - oldest) as f32 / (newest - oldest) as f32
     };
-    // 鼠标指着的那一次提交：它的每一行都铺一层底色。
-    if hover == Some(index) {
-        let band = Rect::new(x, bar_y, w, bar_h);
-        frame.rect_clipped(band, 0.0, p.hover, column);
-    }
-    let bar_color = if commit.uncommitted {
+    let hue = if commit.uncommitted {
         p.diff_modified.mark
     } else {
-        p.accent.alpha(p.accent.a * (0.12 + 0.7 * strength))
+        p.git_lane(blame_color_slot(&commit.oid))
+    };
+    let band = Rect::new(x, bar_y, w, bar_h);
+    // 按提交哈希分配克制的多色柔底与色条：不同提交一眼可区分，同时仍以明暗体现提交新旧。
+    let tint = if hover == Some(index) {
+        p.hover
+    } else {
+        hue.alpha(hue.a * (0.08 + 0.07 * strength))
+    };
+    frame.rect_clipped(band, 0.0, tint, column);
+    let bar_color = if commit.uncommitted {
+        hue
+    } else {
+        hue.alpha(hue.a * (0.45 + 0.5 * strength))
     };
     frame.rect_clipped(
         Rect::new(x + 6.0, bar_y, 3.0, bar_h),
@@ -332,6 +342,14 @@ pub(in crate::view) fn draw_blame_cell(
         return;
     };
     let follows = above.is_some_and(|above| blame.lines.get(above) == Some(&index));
+    if above.is_some() && !follows {
+        frame.rect_clipped(
+            Rect::new(x, bar_y, w, 1.0),
+            0.0,
+            p.separator.alpha(p.separator.a * 0.45),
+            column,
+        );
+    }
     let color = match (hover == Some(index), follows) {
         (true, _) => p.text,
         (false, false) => p.text_muted,
@@ -352,4 +370,14 @@ pub(in crate::view) fn draw_blame_cell(
     let room = (clip.right() - author_x).max(0.0);
     let author = crate::view::ellipsize(frame, &commit.author, app.fonts.ui_small, room);
     ui_text_small(frame, app, author_x, band, &author, color, clip);
+}
+
+/// 按提交哈希稳定映射到调色板序号，使同一提交在各栏保持同一色相。
+fn blame_color_slot(oid: &str) -> u8 {
+    let mut hash: u32 = 2_166_136_261;
+    for byte in oid.bytes() {
+        hash ^= u32::from(byte);
+        hash = hash.wrapping_mul(16_777_619);
+    }
+    hash as u8
 }

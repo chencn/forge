@@ -10,7 +10,7 @@ use winc_core::Lines;
 use winc_editor::Inlay;
 use winc_lsp::{InlayHint, InteractiveRequest, InteractiveResponse, Position, Request, Response};
 
-use super::features::{Feature, Lane, Part};
+use super::features::{Failures, Feature, Lane, Part};
 use super::*;
 use crate::app::Hover;
 use crate::app::hits::InlaySpot;
@@ -32,14 +32,17 @@ pub(super) struct InlayState {
     asked: HashMap<DocumentId, (u64, Range<usize>)>,
     /// 下一次请求的时间；没有待发的请求时为 `None`。
     due: Option<Instant>,
-    /// 最近一次获取详情的提示及当时的文档版本；同一提示只获取一次。
-    resolving: Option<(InlaySpot, u64)>,
+    /// 最近一次失败的请求。
+    failures: Failures,
+    /// 最近一次获取详情的提示及当时的文档版本和提示变化计数。
+    resolving: Option<(InlaySpot, u64, u64)>,
 }
 
 impl InlayState {
-    /// 作废文档 `id` 的请求记录，下一次检查时重新请求。
+    /// 作废文档 `id` 的请求记录和失败次数，下一次检查时重新请求。
     pub(super) fn forget(&mut self, id: DocumentId) {
         self.asked.remove(&id);
+        self.failures.forget(id);
     }
 }
 
@@ -76,10 +79,17 @@ impl App {
             .is_some_and(|(r, _)| *r != doc.revision);
         let delay = if edited { EDIT_DELAY } else { SCROLL_DELAY };
         let due = *state.due.get_or_insert(now + delay);
+        let due = (state.failures.until(id, doc.revision)).map_or(due, |until| until.max(due));
         if now < due {
             return Some(due);
         }
         state.due = None;
+        // 新请求取消其他文档尚未应答的请求，该文档再次显示时重新请求。
+        for session in self.lsp.sessions.values() {
+            if let Some(pending) = session.requests.get(&Lane::InlayHints) {
+                state.asked.remove(&pending.doc);
+            }
+        }
         state.asked.insert(id, (doc.revision, wanted.clone()));
         let lines = wanted.clone();
         self.request_lsp(Feature::InlayHints(wanted), move |doc, caps| {
@@ -107,6 +117,13 @@ impl App {
         let Some(doc) = self.editor.document_mut(pending.doc) else {
             return;
         };
+        let state = &mut self.lsp.inlays;
+        if parts.iter().any(|part| features::retryable(&part.result))
+            && doc.revision == pending.revision
+            && state.failures.retry(pending)
+        {
+            state.asked.remove(&pending.doc);
+        }
         for part in parts {
             let Ok(Response::Interactive(InteractiveResponse::InlayHints(hints))) = part.result
             else {
@@ -127,8 +144,8 @@ impl App {
 
     /// 服务器要求重新请求内联提示：作废其文档的请求记录，下一次检查时重新请求。
     pub(super) fn refresh_lsp_inlays(&mut self, docs: &[DocumentId]) {
-        for id in docs {
-            self.lsp.inlays.asked.remove(id);
+        for &id in docs {
+            self.lsp.inlays.forget(id);
         }
         self.request_redraw();
     }
@@ -208,7 +225,7 @@ impl App {
         let Some(rope) = doc.text().rope().cloned() else {
             return true;
         };
-        let Some(changes) = super::edits::changes(&rope, encoding, edits) else {
+        let Some(changes) = super::edits::changes(&rope, encoding, doc.line_ending, edits) else {
             self.hint_at_name(t!("lsp-edit-failed"));
             return true;
         };
@@ -243,8 +260,11 @@ impl App {
         let Some(doc) = self.editor.document(spot.doc) else {
             return true;
         };
-        let asked = (spot, doc.revision);
-        if !hint.resolvable() || self.lsp.inlays.resolving == Some(asked) {
+        let asked = (spot, doc.revision, doc.inlay_epoch());
+        if inlay.revision != doc.revision
+            || !hint.resolvable()
+            || self.lsp.inlays.resolving == Some(asked)
+        {
             return true;
         }
         let key = self
@@ -274,7 +294,9 @@ impl App {
         let Some(doc) = self.editor.document_mut(spot.doc) else {
             return;
         };
-        if doc.resolve_inlay(spot.line, spot.nth, hint) && self.pointer.hover == Hover::Inlay(spot)
+        if self.lsp.inlays.resolving == Some((spot, doc.revision, doc.inlay_epoch()))
+            && doc.resolve_inlay(spot.line, spot.nth, hint)
+            && self.pointer.hover == Hover::Inlay(spot)
         {
             let (x, y) = self.mouse();
             self.lsp_inlay_tip(x, y);

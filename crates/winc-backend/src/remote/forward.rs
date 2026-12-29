@@ -7,13 +7,13 @@
 //! 与句柄滞留，也不必另起 `ssh -N` 子进程）。
 
 use std::io::{self, Read, Write};
-use std::net::{Ipv4Addr, Ipv6Addr, Shutdown, SocketAddr, TcpListener, TcpStream};
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, Shutdown, SocketAddr, TcpListener, TcpStream};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Condvar, Mutex, PoisonError};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use super::wire::{self, Writer, kind};
+use super::wire::{self, Reader, Writer, kind};
 use super::{Connection, Exec, connection};
 use crate::Target;
 
@@ -22,6 +22,13 @@ const LISTENING: Duration = Duration::from_secs(10);
 
 /// 服务进程的 `listening` 查询在各地址上都没有程序监听时的退出码。
 const NOT_LISTENING: i32 = 3;
+
+/// 接受本机连接失败之后再试之前等待的时间（100 毫秒）。
+const ACCEPT_RETRY: Duration = Duration::from_millis(100);
+
+/// 查看本机端口是否已被占用时，连接每个地址等待的最长时间（50 毫秒）：有程序监听时立即连上，
+/// Windows 上没有程序监听时要等满。
+const PROBE: Duration = Duration::from_millis(50);
 
 /// 单次从本机连接读取的缓冲区大小（64 KiB）。
 const READ_CHUNK: usize = 64 << 10;
@@ -56,6 +63,10 @@ pub struct PortForward {
     pub origin: Origin,
 }
 
+/// 上传流控额度与关闭标志（同锁保护，避免条件变量丢唤醒）。
+type UploadCredit = Arc<(Mutex<(usize, bool)>, Condvar)>;
+type ActiveTunnels = Arc<Mutex<Vec<(u32, UploadCredit)>>>;
+
 /// 一个已建立的转发。
 struct Forward {
     target: Target,
@@ -71,7 +82,7 @@ struct Forward {
     addrs: Vec<SocketAddr>,
     /// 所属远端连接及当前活跃的隧道请求号：停止转发时立刻取消所有在途长连接。
     conn: Arc<Connection>,
-    active: Arc<Mutex<Vec<u32>>>,
+    active: ActiveTunnels,
 }
 
 /// 进程中已建立的转发。
@@ -119,8 +130,14 @@ fn forward(
     target: &Target,
     (host, port, wanted, origin): (&str, u16, Option<u16>, Origin),
 ) -> io::Result<u16> {
-    let conn = connection(target)?;
+    if !super::may_block() {
+        return Err(io::ErrorKind::WouldBlock.into());
+    }
     let _establishing = ESTABLISHING.lock().unwrap_or_else(PoisonError::into_inner);
+    let conn = connection(target)?;
+    if conn.link.closed() {
+        return Err(super::unavailable(super::Unavailable::Lost));
+    }
     let remote = (host.to_owned(), port);
     let replaced = {
         let mut forwards = lock();
@@ -149,8 +166,18 @@ fn forward(
         }),
     };
     let (local, listeners) = bind_listeners(wanted, port)?;
+    // 查询和绑定期间连接可能已被替换。按登记连接时的顺序加锁，核对后再发布转发。
+    let connections = super::CONNECTIONS
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner);
+    let current = connections.as_ref().and_then(|all| all.get(target));
+    if conn.link.closed() || !current.is_some_and(|now| Arc::ptr_eq(now, &conn)) {
+        return Err(super::unavailable(super::Unavailable::Lost));
+    }
+    let mut forwards = lock();
+    drop(connections);
     let (addrs, stopped, active) = spawn_listeners(listeners, &conn, &address, port);
-    lock().push(Forward {
+    forwards.push(Forward {
         target: target.clone(),
         remote,
         local,
@@ -228,7 +255,7 @@ fn spawn_listeners(
     conn: &Arc<Connection>,
     address: &str,
     port: u16,
-) -> (Vec<SocketAddr>, Arc<AtomicBool>, Arc<Mutex<Vec<u32>>>) {
+) -> (Vec<SocketAddr>, Arc<AtomicBool>, ActiveTunnels) {
     let addrs = listeners
         .iter()
         .filter_map(|l| l.local_addr().ok())
@@ -255,16 +282,21 @@ fn release(forward: Forward) {
     );
 }
 
-/// 置停止标志、取消全部活跃隧道并唤醒各监听线程。
+/// 置停止标志、取消全部活跃隧道并唤醒各监听线程与上传流控等待。
 fn stop_listeners(
     stopped: &AtomicBool,
-    active: &Mutex<Vec<u32>>,
+    active: &ActiveTunnels,
     conn: &Connection,
     addrs: &[SocketAddr],
 ) {
-    stopped.store(true, Ordering::Relaxed);
-    let ids = std::mem::take(&mut *active.lock().unwrap_or_else(PoisonError::into_inner));
-    for id in ids {
+    stopped.store(true, Ordering::Release);
+    let tunnels = std::mem::take(&mut *active.lock().unwrap_or_else(PoisonError::into_inner));
+    for (id, credit) in tunnels {
+        let (lock, cvar) = &*credit;
+        let mut state = lock.lock().unwrap_or_else(PoisonError::into_inner);
+        state.1 = true;
+        cvar.notify_all();
+        drop(state);
         let _ = conn.link.write(kind::CANCEL, id, &[]);
     }
     for &addr in addrs {
@@ -279,12 +311,18 @@ fn accept_loop(
     address: String,
     port: u16,
     stopped: Arc<AtomicBool>,
-    active: Arc<Mutex<Vec<u32>>>,
+    active: ActiveTunnels,
 ) {
-    while let Ok((stream, _)) = listener.accept() {
-        if stopped.load(Ordering::Relaxed) {
+    loop {
+        let accepted = listener.accept();
+        if stopped.load(Ordering::Acquire) {
             break;
         }
+        // 对端提前断开或描述符用尽时只有这一次失败，端口继续监听。稍等再试，避免连续失败时空转。
+        let Ok((stream, _)) = accepted else {
+            thread::sleep(ACCEPT_RETRY);
+            continue;
+        };
         let _ = stream.set_nodelay(true);
         let (conn, address, stopped, active) = (
             Arc::clone(&conn),
@@ -303,7 +341,7 @@ fn tunnel(
     address: &str,
     port: u16,
     stopped: Arc<AtomicBool>,
-    active: Arc<Mutex<Vec<u32>>>,
+    active: ActiveTunnels,
 ) {
     let payload = Writer::default()
         .bytes(address.as_bytes())
@@ -313,12 +351,13 @@ fn tunnel(
         let _ = stream.shutdown(Shutdown::Both);
         return;
     };
+    let upload_credit: UploadCredit = Arc::new((Mutex::new((wire::WINDOW, false)), Condvar::new()));
     active
         .lock()
         .unwrap_or_else(PoisonError::into_inner)
-        .push(id);
+        .push((id, Arc::clone(&upload_credit)));
     let mut run = || {
-        if stopped.load(Ordering::Relaxed) {
+        if stopped.load(Ordering::Acquire) {
             let _ = conn.link.write(kind::CANCEL, id, &[]);
             let _ = stream.shutdown(Shutdown::Both);
             return;
@@ -331,19 +370,43 @@ fn tunnel(
         let _ = local_read.set_read_timeout(Some(Duration::from_millis(200)));
         let up_conn = Arc::clone(&conn);
         let up_stopped = Arc::clone(&stopped);
-        let done = Arc::new(AtomicBool::new(false));
-        let up_done = Arc::clone(&done);
+        let up_credit = Arc::clone(&upload_credit);
         let uploader = thread::spawn(move || {
+            let closed = |credit: &UploadCredit| {
+                up_stopped.load(Ordering::Acquire)
+                    || credit.0.lock().unwrap_or_else(PoisonError::into_inner).1
+            };
             let mut buf = vec![0u8; READ_CHUNK];
             loop {
-                match local_read.read(&mut buf) {
+                let allowed = {
+                    let (lock, cvar) = &*up_credit;
+                    let mut state = lock.lock().unwrap_or_else(PoisonError::into_inner);
+                    while state.0 < wire::TUNNEL_UPLOAD_CHARGE
+                        && !up_stopped.load(Ordering::Acquire)
+                        && !state.1
+                    {
+                        state = cvar.wait(state).unwrap_or_else(PoisonError::into_inner);
+                    }
+                    if up_stopped.load(Ordering::Acquire) || state.1 {
+                        break;
+                    }
+                    READ_CHUNK.min(state.0)
+                };
+                match local_read.read(&mut buf[..allowed]) {
                     Ok(0) => {
                         let _ = up_conn.link.write(kind::INPUT_END, id, &[]);
                         break;
                     }
                     Ok(n) => {
-                        if up_stopped.load(Ordering::Relaxed)
-                            || up_done.load(Ordering::Relaxed)
+                        let cost = n.max(wire::TUNNEL_UPLOAD_CHARGE);
+                        let is_closed = {
+                            let mut state =
+                                up_credit.0.lock().unwrap_or_else(PoisonError::into_inner);
+                            state.0 = state.0.saturating_sub(cost);
+                            state.1
+                        };
+                        if up_stopped.load(Ordering::Acquire)
+                            || is_closed
                             || up_conn.link.write(kind::INPUT, id, &buf[..n]).is_err()
                         {
                             let _ = up_conn.link.write(kind::CANCEL, id, &[]);
@@ -357,7 +420,7 @@ fn tunnel(
                             io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut
                         ) =>
                     {
-                        if up_stopped.load(Ordering::Relaxed) || up_done.load(Ordering::Relaxed) {
+                        if closed(&up_credit) {
                             break;
                         }
                     }
@@ -372,10 +435,14 @@ fn tunnel(
         let mut taken = 0usize;
         let mut clean_eof = false;
         while let Ok(frame) = replies.recv() {
-            if stopped.load(Ordering::Relaxed) {
+            if stopped.load(Ordering::Acquire) {
                 break;
             }
             match frame.kind {
+                kind::CHUNK if frame.payload.is_empty() => {
+                    // 远端关闭写半部，保留回复循环继续接收后续上传流控额度直至终结帧。
+                    let _ = stream.shutdown(Shutdown::Write);
+                }
                 kind::CHUNK => {
                     if stream.write_all(&frame.payload).is_err() {
                         break;
@@ -389,6 +456,15 @@ fn tunnel(
                         taken = 0;
                     }
                 }
+                kind::CREDIT => {
+                    let Ok(more) = Reader::new(&frame.payload).u32() else {
+                        break;
+                    };
+                    let (lock, cvar) = &*upload_credit;
+                    let mut state = lock.lock().unwrap_or_else(PoisonError::into_inner);
+                    state.0 = state.0.saturating_add(more as usize);
+                    cvar.notify_all();
+                }
                 kind::OK => {
                     clean_eof = true;
                     let _ = stream.shutdown(Shutdown::Write);
@@ -400,8 +476,13 @@ fn tunnel(
                 }
             }
         }
+        {
+            let (lock, cvar) = &*upload_credit;
+            let mut state = lock.lock().unwrap_or_else(PoisonError::into_inner);
+            state.1 = true;
+            cvar.notify_all();
+        }
         if !clean_eof {
-            done.store(true, Ordering::Relaxed);
             let _ = conn.link.write(kind::CANCEL, id, &[]);
             let _ = stream.shutdown(Shutdown::Both);
         }
@@ -411,7 +492,7 @@ fn tunnel(
     active
         .lock()
         .unwrap_or_else(PoisonError::into_inner)
-        .retain(|&x| x != id);
+        .retain(|(x, _)| *x != id);
 }
 
 /// 在 `target` 上查出有程序在端口 `port` 上监听的回环地址：网址的主机 `host` 是 `localhost`
@@ -487,7 +568,14 @@ fn bind_listeners(wanted: Option<u16>, preferred: u16) -> io::Result<(u16, Vec<T
 }
 
 /// 同时在 IPv4 与（可用的）IPv6 回环地址上绑定同一端口；IPv6 该端口已被占用时返回 `AddrInUse`。
+///
+/// 有程序在全部地址上监听该端口时，绑定回环地址仍可成功，并会接走发往它的连接，因此先试着连接：
+/// 连得上就是已被占用。
 fn bind_pair(port: u16) -> io::Result<(u16, Vec<TcpListener>)> {
+    let used = |ip: IpAddr| TcpStream::connect_timeout(&(ip, port).into(), PROBE).is_ok();
+    if port != 0 && (used(Ipv4Addr::LOCALHOST.into()) || used(Ipv6Addr::LOCALHOST.into())) {
+        return Err(io::ErrorKind::AddrInUse.into());
+    }
     let v4 = TcpListener::bind((Ipv4Addr::LOCALHOST, port))?;
     let port = v4.local_addr()?.port();
     let mut listeners = vec![v4];

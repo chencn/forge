@@ -360,6 +360,11 @@ pub fn presets(task: Task, language: &str) -> impl Iterator<Item = &'static Pres
         .filter(move |p| p.task == task && p.languages.contains(&language))
 }
 
+/// 自动选择 `language` 的 `task` 类工具时，是否要查看项目中的迹象（如 `.prettierrc`）。
+pub fn has_signs(task: Task, language: &str) -> bool {
+    presets(task, language).any(|p| matches!(p.auto, Auto::When(_) | Auto::OnlyWhen(_)))
+}
+
 /// 自动选择工具的结果。
 #[derive(Debug, PartialEq)]
 pub(super) enum Detected {
@@ -477,7 +482,7 @@ impl Files {
     fn package(&mut self, dir: &Path) -> Option<&Json> {
         let package = self.packages.entry(dir.to_path_buf()).or_insert_with(|| {
             let text = winc_backend::fs::read_to_string(dir.join("package.json")).ok()?;
-            Json::parse(&text)
+            Json::parse(text.strip_prefix('\u{feff}').unwrap_or(&text))
         });
         package.as_ref()
     }
@@ -886,6 +891,7 @@ enum Edition {
 ///
 /// 没有该节时返回 `None`。
 fn edition_in(text: &str, section: &str) -> Option<Edition> {
+    let text = text.strip_prefix('\u{feff}').unwrap_or(text);
     let mut current = String::new();
     let mut found = section.is_empty();
     for line in text.lines() {

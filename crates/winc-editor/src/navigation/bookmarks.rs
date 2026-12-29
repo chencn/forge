@@ -82,7 +82,7 @@ impl Bookmarks {
     ///
     /// 被删除的行上的标记一并删除，编辑点之后的标记整体上移或下移，编辑落在其上的行保留标记。
     /// 行号均取编辑之前的值，从 0 起：`start_line`、`end_line` 是被替换范围的起止行，`delta`
-    /// 是文档总行数的变化，`whole_lines` 表示删除范围从行首到下一行行首（例如 ⇧⌘K 删除行）。
+    /// 是文档总行数的变化，`whole_lines` 表示从行首删除到另一行行首或在行首插入整行。
     pub(crate) fn edit(
         &mut self,
         start_line: usize,
@@ -93,24 +93,16 @@ impl Bookmarks {
         if self.is_empty() {
             return;
         }
-        // `first..=last` 是被删除的行。通常从 `start_line` 的下一行起；整行删除时从 `start_line`
-        // 起，因为 `start_line` 整行消失。
-        let first = if whole_lines {
-            start_line
+        // `first..end` 是被删除的行。插入整行时范围为空，原行的标记随原行下移。
+        let (first, end) = if whole_lines {
+            (start_line, end_line)
         } else {
-            start_line + 1
-        };
-        // 整行删除时 `end_line` 是范围之后的那一行（范围止于行首），该行本身仍然存在，其上的
-        // 标记必须保留，因此 `last` 取 `end_line - 1`。
-        let last = if whole_lines {
-            end_line.saturating_sub(1)
-        } else {
-            end_line
+            (start_line + 1, end_line + 1)
         };
         for lines in [&mut self.lines, &mut self.breakpoints] {
-            lines.retain(|&line| line < first || line > last);
+            lines.retain(|&line| line < first || line >= end);
             for line in lines.iter_mut() {
-                if *line > last {
+                if *line >= end {
                     *line = line.saturating_add_signed(delta);
                 }
             }

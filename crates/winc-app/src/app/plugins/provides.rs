@@ -9,26 +9,43 @@ use winc_layout::ProvidesLine;
 /// 确认框中一类贡献最多列出的名称数，其余只给出数目。
 const NAMES: usize = 6;
 
+/// 插件设置页中一类贡献最多列出的名称数，其余只给出数目。
+const PAGE_NAMES: usize = 200;
+
 /// 插件是否启动程序：声明了任何进程权限。没有权限的插件只提供主题、语言、快捷键、片段这类
 /// 声明式内容，命令与工具在读取清单时就因没有权限覆盖而无效。
 pub(in crate::app) fn runs_programs(permissions: &[Permission]) -> bool {
-    !permissions.is_empty()
+    permissions.iter().any(program_permission)
+}
+
+fn file_permission(permission: &Permission) -> bool {
+    matches!(
+        permission,
+        Permission::WorkspaceFiles | Permission::AllFiles | Permission::Edit
+    )
+}
+
+fn program_permission(permission: &Permission) -> bool {
+    !file_permission(permission)
+        && !editor_permission(permission)
+        && !matches!(permission, Permission::Projects | Permission::Terminals)
+}
+
+fn editor_permission(permission: &Permission) -> bool {
+    matches!(permission, Permission::Keys | Permission::Commands)
 }
 
 /// 返回 `names` 中不重复的非空项，保持原有顺序。
 fn unique<T: AsRef<str>>(names: impl IntoIterator<Item = T>) -> Vec<String> {
-    let mut unique: Vec<String> = Vec::new();
-    for name in names {
-        let name = name.as_ref();
-        if !name.is_empty() && !unique.iter().any(|seen| seen == name) {
-            unique.push(name.to_owned());
-        }
-    }
-    unique
+    let mut seen = std::collections::HashSet::new();
+    let names = names.into_iter().map(|name| name.as_ref().to_owned());
+    names
+        .filter(|name| !name.is_empty() && seen.insert(name.clone()))
+        .collect()
 }
 
 /// 把 `items` 连成一行，超过 [`NAMES`] 项时只列前几项并给出其余的数目。
-fn listed(items: &[String]) -> String {
+pub(super) fn listed(items: &[String]) -> String {
     let separator = t!("settings-list-separator");
     let shown = items[..items.len().min(NAMES)].join(separator);
     match items.len().checked_sub(NAMES).filter(|&rest| rest > 0) {
@@ -62,7 +79,10 @@ fn replaced_binding(binding: &plugin::Keybinding, user: &[Keys]) -> Option<(Stri
     }
     let (own, snippet) = match &binding.target {
         KeybindingTarget::Command(id) => (Action::from_id(id), false),
-        KeybindingTarget::Dialog(_) => (None, false),
+        KeybindingTarget::Dialog(_)
+        | KeybindingTarget::Page(_)
+        | KeybindingTarget::Main(_)
+        | KeybindingTarget::Picker(_) => (None, false),
         KeybindingTarget::NamedSnippet(_)
         | KeybindingTarget::InlineSnippet(_)
         | KeybindingTarget::Steps(_) => (None, true),
@@ -170,6 +190,24 @@ impl Names<'_> {
                 .unwrap_or_else(|| id.to_owned())
             })),
             KeybindingTarget::InlineSnippet(_) => None,
+            KeybindingTarget::Page(id) => {
+                let id = id.strip_prefix("page:")?;
+                self.owned(id, |plugin, _, own| {
+                    let page = plugin.pages.iter().find(|page| page.id == own)?;
+                    Some(page.title.clone())
+                })
+            }
+            KeybindingTarget::Main(id) => {
+                let id = id.strip_prefix("main:")?;
+                self.owned(id, |_, _, own| Some(own.to_owned()))
+            }
+            KeybindingTarget::Picker(id) => {
+                let id = id.strip_prefix("picker:")?;
+                self.owned(id, |plugin, _, own| {
+                    let picker = plugin.pickers.iter().find(|picker| picker.id == own)?;
+                    Some(picker.title.clone())
+                })
+            }
         }
     }
 
@@ -273,6 +311,18 @@ pub(in crate::app) fn provides(
     push(t!("settings-plugin-provides-snippets"), snippets.collect());
     let dialogs = plugin.dialogs.iter().map(|dialog| dialog.title.as_str());
     push(t!("settings-plugin-provides-dialogs"), unique(dialogs));
+    let pages = plugin.pages.iter().map(|page| page.title.as_str());
+    push(t!("settings-plugin-provides-pages"), unique(pages));
+    // 有前缀的来源在标题后写出前缀。
+    let pickers = plugin.pickers.iter().map(|picker| match &picker.trigger {
+        Some(trigger) => t!(
+            "settings-plugin-provides-trigger",
+            title = picker.title.as_str(),
+            trigger = trigger.trim_end()
+        ),
+        None => picker.title.clone(),
+    });
+    push(t!("settings-plugin-provides-pickers"), unique(pickers));
     let defined = (plugin.definitions.iter()).map(|spec| spec.definition.name.as_str());
     push(t!("settings-plugin-provides-languages"), unique(defined));
     let mut types = Vec::new();
@@ -284,6 +334,14 @@ pub(in crate::app) fn provides(
         types.extend(names.iter().cloned());
     }
     push(t!("settings-plugin-provides-types"), unique(types));
+    let icons = (plugin.file_icons.iter()).flat_map(|entry| {
+        let extensions = entry
+            .extensions
+            .iter()
+            .map(|extension| format!(".{extension}"));
+        extensions.chain(entry.file_names.iter().cloned())
+    });
+    push(t!("settings-plugin-provides-file-icons"), unique(icons));
     let themes = assets.themes.iter().map(|theme| theme.name());
     push(t!("settings-plugin-provides-themes"), unique(themes));
     let localizations = assets.localizations.iter().map(|loc| loc.name.as_str());
@@ -334,6 +392,27 @@ pub(in crate::app) fn provides(
                 .map(|input| input.title.as_str()),
         );
     push(t!("settings-plugin-provides-discover"), unique(discovered));
+    let files = plugin
+        .permissions
+        .iter()
+        .filter(|p| file_permission(p))
+        .map(Permission::label);
+    push(t!("settings-plugin-provides-files"), files.collect());
+    let keys = (plugin.permissions.iter())
+        .filter(|p| editor_permission(p))
+        .map(Permission::label);
+    push(t!("settings-plugin-provides-editor-keys"), keys.collect());
+    let projects = (plugin.permissions.iter())
+        .filter(|p| **p == Permission::Projects)
+        .map(Permission::label);
+    push(t!("settings-plugin-provides-projects"), projects.collect());
+    let terminals = (plugin.permissions.iter())
+        .filter(|p| **p == Permission::Terminals)
+        .map(Permission::label);
+    push(
+        t!("settings-plugin-provides-terminals"),
+        terminals.collect(),
+    );
     lines
 }
 
@@ -341,6 +420,7 @@ pub(in crate::app) fn provides(
 pub(in crate::app) fn programs(plugin: &Plugin) -> Vec<String> {
     match runs_programs(&plugin.permissions) {
         true => (plugin.permissions.iter())
+            .filter(|p| program_permission(p))
             .map(|permission| program_label(plugin, permission))
             .collect(),
         false => Vec::new(),
@@ -362,7 +442,7 @@ fn programs_line(programs: Vec<String>) -> ProvidesLine {
 fn covered_platforms(plugin: &Plugin, permission: &Permission) -> Platforms {
     let grants = std::slice::from_ref(permission);
     let mut found = Platforms::default();
-    for command in &plugin.commands {
+    for command in plugin.commands.iter().chain(plugin.picker_commands()) {
         for platform in command.platforms.iter() {
             let windows = platform == Platform::Windows;
             let (program, args) = (&command.run.command, &command.run.args);
@@ -406,22 +486,27 @@ fn program_label(plugin: &Plugin, permission: &Permission) -> String {
     )
 }
 
-/// 返回社区插件确认框的说明：风险提示、来源、插件可以启动的程序 `programs` 与插件提供的内容
+/// 返回插件确认框的说明：风险提示、来源、插件可以启动的程序 `programs` 与插件提供的内容
 /// `lines`。每个程序占一行，便于逐项查看，其余每类一行；不启动程序时由风险提示说明，不再列出。`runs` 为
-/// 插件是否启动程序，`source` 为安装来源的地址。
+/// 插件是否启动程序，`source` 为安装来源，官方插件不提示第三方风险。
 pub(in crate::app) fn consent_detail(
     runs: bool,
-    source: Option<&str>,
+    source: Option<&winc_config::PluginSource>,
     (programs, lines): (&[String], &[ProvidesLine]),
 ) -> String {
-    let mut detail = match runs {
-        true => t!("settings-plugin-consent-body"),
-        false => t!("settings-plugin-consent-declarative"),
+    let mut detail = match (source.is_some_and(official::is_ours), runs) {
+        (true, true) => t!("settings-plugin-consent-official-body"),
+        (true, false) => t!("settings-plugin-consent-official-declarative"),
+        (false, true) => t!("settings-plugin-consent-body"),
+        (false, false) => t!("settings-plugin-consent-declarative"),
     }
     .to_owned();
-    if let Some(url) = source {
+    if let Some(source) = source {
         detail.push_str("\n\n");
-        detail.push_str(&t!("settings-plugin-consent-source", url = url));
+        detail.push_str(&t!(
+            "settings-plugin-consent-source",
+            url = source.url.as_str()
+        ));
     }
     if !programs.is_empty() {
         detail.push_str("\n\n");
@@ -477,6 +562,18 @@ impl App {
             return Vec::new();
         }
         let (mut lines, programs) = self.plugin_provides_parts(installed);
+        for line in &mut lines {
+            let rest = line.items.len().saturating_sub(PAGE_NAMES);
+            if rest > 0 {
+                line.items.truncate(PAGE_NAMES);
+                let last = &mut line.items[PAGE_NAMES - 1];
+                *last = t!(
+                    "settings-plugin-provides-more",
+                    names = last.as_str(),
+                    count = rest
+                );
+            }
+        }
         lines.push(programs_line(programs));
         lines
     }

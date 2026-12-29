@@ -5,10 +5,12 @@
 use super::popover::{edge_above, edge_below, rule_y, text_box};
 use super::*;
 use crate::app::{
-    CHECK_COLUMN, GRID_COLS, ICON_COLUMN, MenuIcon, POPUP_PAD, PopupCell, PopupLevel, PopupMenu,
-    PopupRow, ProjectAction,
+    CHECK_COLUMN, FontSample, FontSamples, GRID_COLS, ICON_COLUMN, MenuIcon, POPUP_PAD, PopupCell,
+    PopupLevel, PopupMenu, PopupRow, ProjectAction,
 };
 use crate::icons::Direction;
+use cpui_render::{FillRule, Path};
+use zeno::Command;
 
 /// 一行的高度（逻辑像素）。
 pub(super) const ROW: f32 = 24.0;
@@ -175,9 +177,15 @@ pub(super) fn draw(app: &mut App, frame: &mut Frame<'_>) {
         }
         let (x, y) = if l == 0 {
             let mut y = popup.at.1;
-            // 附在一行上：放在这一行下方，放不下时放在上方；两边都放不下时放在空间较大的一边，
-            // 高度限在这一边内，其余的滚动。从状态栏弹出的菜单因此不遮挡状态栏。
-            if let Some((top, bottom)) = popup.line {
+            // 指定了下沿且上方放得下：菜单的下沿落在这条线上。
+            let lifted = popup
+                .above
+                .filter(|edge| content <= edge - window.y - MARGIN);
+            if let Some(edge) = lifted {
+                y = edge - h;
+            } else if let Some((top, bottom)) = popup.line {
+                // 附在一行上：放在这一行下方，放不下时放在上方；两边都放不下时放在空间较大的一边，
+                // 高度限在这一边内，其余的滚动。从状态栏弹出的菜单因此不遮挡状态栏。
                 let below = (window.bottom() - MARGIN - edge_below(bottom)).max(0.0);
                 let above = (edge_above(top) - window.y - MARGIN).max(0.0);
                 if h_all <= below || h_all > above && below >= above {
@@ -265,6 +273,7 @@ pub(super) fn draw(app: &mut App, frame: &mut Frame<'_>) {
             &footer,
             foot,
             popup.popover,
+            &popup.fonts,
         ) {
             grid_tip = Some(tip);
         }
@@ -272,6 +281,7 @@ pub(super) fn draw(app: &mut App, frame: &mut Frame<'_>) {
     if let Some((anchor, label)) = grid_tip {
         tooltip::draw_instant_tip(app, frame, anchor, &label);
     }
+    app.load_font_samples(&popup.fonts);
     if let Some(menu) = app.overlays.context_menu.as_mut() {
         menu.popup = Some(popup);
     }
@@ -309,6 +319,7 @@ fn can_check(row: &PopupRow) -> bool {
         PopupRow::Submenu { checked, .. } => *checked,
         PopupRow::Entry { .. } => true,
         PopupRow::Separator
+        | PopupRow::Header(_)
         | PopupRow::Query(_)
         | PopupRow::Grid(_)
         | PopupRow::Section(_)
@@ -355,6 +366,7 @@ fn measure(
         h += row_height(row);
         let (row_lead, text) = match row {
             PopupRow::Separator => continue,
+            PopupRow::Header(title) => (check, frame.measure(Font::ui(small).bold(), title)),
             PopupRow::Grid(_) => {
                 w = w.max(grid_width());
                 continue;
@@ -489,6 +501,7 @@ fn icon_column(rows: &[PopupRow]) -> f32 {
             PopupRow::Entry { .. } => has_item = true,
             PopupRow::Run(_) => has_item = true,
             PopupRow::Separator
+            | PopupRow::Header(_)
             | PopupRow::Query(_)
             | PopupRow::Grid(_)
             | PopupRow::Section(_)
@@ -505,6 +518,7 @@ fn icon_column(rows: &[PopupRow]) -> f32 {
 fn row_height(row: &PopupRow) -> f32 {
     match row {
         PopupRow::Separator => SEPARATOR,
+        PopupRow::Header(_) => 22.0,
         PopupRow::Grid(cells) => grid_height(cells),
         PopupRow::Section(_) => SECTION_ROW,
         PopupRow::Run(_) => RUN_ROW,
@@ -522,7 +536,10 @@ fn row_height(row: &PopupRow) -> f32 {
 fn text_line(app: &App, row: Option<(&PopupRow, &Rect)>, last: bool) -> Option<(Rect, Font)> {
     let (row, rect) = row?;
     match row {
-        PopupRow::Separator | PopupRow::Grid(_) | PopupRow::ProjectNote(_) => None,
+        PopupRow::Separator
+        | PopupRow::Header(_)
+        | PopupRow::Grid(_)
+        | PopupRow::ProjectNote(_) => None,
         PopupRow::Section(_) => Some((
             Rect::new(rect.x, rect.y + 8.0, rect.w, SECTION_ROW - 8.0),
             Font::ui(app.fonts.ui_small),
@@ -567,6 +584,7 @@ fn draw_level(
     footer: &[(u8, String)],
     foot: f32,
     popover: bool,
+    fonts: &FontSamples,
 ) -> Option<(Rect, String)> {
     let p = &*app.palette;
     let card = level.rect;
@@ -629,6 +647,13 @@ fn draw_level(
             continue;
         }
         let (title, subtitle, icon, checked, enabled, danger, key, submenu) = match row {
+            PopupRow::Header(title) => {
+                let font = Font::ui(app.fonts.ui_small).bold();
+                let x = rect.x + check;
+                let base = ui_baseline(app, *rect, app.fonts.ui_small);
+                frame.text(font, (x, base), title, p.text_dim, clip);
+                continue;
+            }
             PopupRow::Separator => {
                 let y = separator_y(app, frame, level, i, *rect);
                 // 弹层里的分隔线左右缩进 4；其余菜单缩进 10。
@@ -1018,8 +1043,7 @@ fn draw_level(
                 let icon = if *dir {
                     MenuIcon::Folder
                 } else {
-                    let (glyph, colors) = crate::theme::file_kind(name);
-                    MenuIcon::File(glyph, colors)
+                    app.file_menu_icon(name)
                 };
                 (
                     name.as_str(),
@@ -1090,8 +1114,19 @@ fn draw_level(
             icons::chevron(frame, (right - 3.0, cy), 6.0, Direction::Right, dim, clip);
             room -= KEY_GAP / 2.0;
         }
-        let title = ellipsize(frame, title, app.fonts.ui, room.max(0.0));
-        ui_text(frame, app, text_x, title_row, &title, ink, clip);
+        let sample = match row {
+            PopupRow::Item { font: true, .. } if hovered => fonts.get(title),
+            _ => None,
+        };
+        if let Some(sample) = sample {
+            let at = (text_x, ui_baseline(app, title_row, app.fonts.ui));
+            let path = sample_path(&sample, at, app.fonts.ui, room.max(0.0));
+            let row = title_row.intersect(clip);
+            frame.fill_path(&path, FillRule::NonZero, ink, row);
+        } else {
+            let title = ellipsize(frame, title, app.fonts.ui, room.max(0.0));
+            ui_text(frame, app, text_x, title_row, &title, ink, clip);
+        }
         if let Some(subtitle) = subtitle {
             let line = Rect::new(rect.x, rect.y + ROW - 6.0, rect.w, ROW - 4.0);
             let subtitle = ellipsize(frame, subtitle, app.fonts.ui_small, room.max(0.0));
@@ -1173,6 +1208,38 @@ fn draw_run_footer(
     rects
 }
 
+/// 字体名 `sample` 以字号 `size` 显示、基线左端在 `(x, y)` 处的轮廓。宽度超过 `room` 时缩小字号，
+/// 名称始终完整显示。
+fn sample_path(sample: &FontSample, (x, y): (f32, f32), size: f32, room: f32) -> Path {
+    let size = size.min(room / sample.width.max(f32::EPSILON));
+    let at = |p: zeno::Point| (x + p.x * size, y + p.y * size);
+    let mut path = Path::new();
+    for command in &sample.outline {
+        match *command {
+            Command::MoveTo(p) => {
+                let (x, y) = at(p);
+                path.move_to(x, y);
+            }
+            Command::LineTo(p) => {
+                let (x, y) = at(p);
+                path.line_to(x, y);
+            }
+            Command::QuadTo(a, p) => {
+                let ((cx, cy), (x, y)) = (at(a), at(p));
+                path.quad_to(cx, cy, x, y);
+            }
+            Command::CurveTo(a, b, p) => {
+                let (a, b, p) = (at(a), at(b), at(p));
+                path.cubic_to(a.0, a.1, b.0, b.1, p.0, p.1);
+            }
+            Command::Close => {
+                path.close();
+            }
+        }
+    }
+    path
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1192,6 +1259,7 @@ mod tests {
             checkable: false,
             danger: false,
             tag: 1,
+            font: false,
         }
     }
 

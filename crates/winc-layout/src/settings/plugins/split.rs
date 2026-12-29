@@ -1,5 +1,6 @@
 //! 插件市场 / 已安装页的「顶部分段标签 + 左列表 + 右详情」分栏布局。
 
+use winc_config::plugin::Category;
 use winc_i18n::t;
 
 use super::super::*;
@@ -165,15 +166,15 @@ impl PluginSplit {
     fn toolbar(
         &mut self,
         tabs: &[(&str, SettingsPart)],
-        primary: Option<(&str, SettingsPart)>,
+        primary: Option<(&str, f32, SettingsPart)>,
         menu: SettingsPart,
         measure: &mut dyn FnMut(&str, SettingsText) -> f32,
     ) {
         let x = self.detail.x + DETAIL_PAD_X;
         let room = (self.detail.w - 2.0 * DETAIL_PAD_X).max(0.0);
         let h = SETTINGS_CONTROL_H;
-        let button_w = primary.map_or(0.0, |(label, _)| {
-            (measure(label, SettingsText::Label).ceil() + 24.0)
+        let button_w = primary.map_or(0.0, |(label, icon_w, _)| {
+            (measure(label, SettingsText::Label).ceil() + 24.0 + icon_w)
                 .max(68.0)
                 .min((room - h - 6.0).max(0.0))
         });
@@ -215,7 +216,7 @@ impl PluginSplit {
         };
         let menu_rect = Rect::new(x + room - h, action_y, h, h);
         self.detail_actions.push((menu_rect, menu));
-        if let Some((_, part)) = primary {
+        if let Some((_, _, part)) = primary {
             self.detail_actions.push((
                 Rect::new(menu_rect.x - 6.0 - button_w, action_y, button_w, h),
                 part,
@@ -247,6 +248,11 @@ impl PluginTab {
             PluginTab::Settings => std::borrow::Cow::Borrowed(t!("settings-plugin-tab-settings")),
         }
     }
+}
+
+/// 返回分类筛选按钮和菜单中 `category` 的文字，`None` 表示不按分类筛选。
+pub fn plugin_category_label(category: Option<Category>) -> &'static str {
+    category.map_or(t!("settings-plugin-category-all"), Category::label)
 }
 
 /// 计算插件列表页的顶部标签栏与左右分栏几何。
@@ -304,6 +310,19 @@ pub fn compute_plugin_split(
         });
     }
 
+    if listed.has_plugin_categories() {
+        let right = rows.last().map_or(bar_right, |row| row.control.x - 8.0);
+        let label = plugin_category_label(listed.plugin_category);
+        let w = (measure(label, SettingsText::Description).ceil() + 34.0)
+            .min((right - tab_track.right() - 8.0).max(0.0));
+        let rect = Rect::new(right - w, btn_y, w, SETTINGS_CONTROL_H);
+        rows.push(SettingRow {
+            setting: Setting::PluginCategory,
+            row: rect,
+            control: rect,
+        });
+    }
+
     let content = Rect::new(
         body.x,
         tab_bar.bottom(),
@@ -351,7 +370,7 @@ fn layout_marketplace(
 ) -> SplitResult {
     let visible: Vec<usize> = match &listed.community {
         CommunityView::Loaded(items) => {
-            if listed.plugin_filter.is_empty() {
+            if !listed.plugins_filtered() {
                 (0..items.len()).collect()
             } else {
                 listed.community_matches.clone()
@@ -394,7 +413,15 @@ fn layout_marketplace(
                         SettingsPart::MarketDetailTab(MarketDetailTab::Contents),
                     ),
                 ],
-                Some((item.action.label(), action)),
+                Some((
+                    item.action.label(),
+                    if item.action == CommunityAction::Downloading {
+                        18.0
+                    } else {
+                        0.0
+                    },
+                    action,
+                )),
                 SettingsPart::CommunityMenu(selected),
                 measure,
             );
@@ -443,7 +470,7 @@ fn layout_empty(
     let cy = area.y + area.h / 2.0;
     let installed = split.tab == PluginTab::Installed;
     let button = if installed {
-        listed.plugin_filter.is_empty().then_some((
+        (!listed.plugins_filtered()).then_some((
             Setting::PluginStarter,
             t!("settings-plugin-tab-marketplace"),
             30.0,
@@ -503,7 +530,7 @@ fn layout_installed(
     mut rows: Vec<SettingRow>,
     measure: &mut dyn FnMut(&str, SettingsText) -> f32,
 ) -> SplitResult {
-    let visible = if listed.plugin_filter.is_empty() {
+    let visible = if !listed.plugins_filtered() {
         &listed.installed_order
     } else {
         &listed.installed_matches
@@ -567,6 +594,7 @@ fn layout_installed(
             &items,
             info.update.then_some((
                 t!("settings-plugin-update"),
+                0.0,
                 SettingsPart::PluginUpdate(selected),
             )),
             SettingsPart::PluginMenu(selected),

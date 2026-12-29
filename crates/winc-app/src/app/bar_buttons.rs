@@ -236,11 +236,6 @@ fn builtin(action: Action) -> Option<&'static BuiltinButton> {
 }
 
 impl App {
-    /// 工具栏上是否有内置按钮显示。
-    pub(in crate::app) fn toolbar_has_builtin(&self) -> bool {
-        (PLACED.iter()).any(|b| b.bar == ButtonLocation::Toolbar && b.present(self))
-    }
-
     /// 依次返回标签栏和工具栏上响应点击的内置按钮及其区域。
     fn placed_builtins(&self) -> impl Iterator<Item = (Rect, BarButtonId)> {
         (self.layout.bar_buttons.iter().zip(&PLACED))
@@ -256,10 +251,15 @@ impl App {
             .map(|&(rect, action)| (rect, BarButtonId::Builtin(action)))
     }
 
-    /// 返回标签栏上的按钮和工具栏上的内置按钮的区域。
+    /// 返回标签栏上的按钮区域（工具栏胶囊由 `Layout::plugin_toolbar` 整块覆盖）。
     pub(in crate::app) fn bar_button_rects(&self) -> impl Iterator<Item = Rect> {
+        let builtins = (self.layout.bar_buttons.iter().zip(&PLACED))
+            .filter(|(rect, button)| {
+                button.bar == ButtonLocation::TabBar && rect.w > 0.0 && button.present(self)
+            })
+            .map(|(&rect, _)| rect);
         let plugins = self.plugin_button_rects(ButtonLocation::TabBar).iter();
-        (self.placed_builtins().map(|(rect, _)| rect)).chain(plugins.map(|&(rect, _)| rect))
+        builtins.chain(plugins.map(|&(rect, _)| rect))
     }
 
     /// 返回 (`x`, `y`) 处的按钮。
@@ -283,8 +283,10 @@ impl App {
 
     /// 按钮 `id` 是否处于按下状态，等待松开后执行。
     pub(crate) fn bar_button_pressed(&self, id: BarButtonId) -> bool {
-        let press = self.pointer.deferred_press;
-        press.is_some_and(|(x, y)| self.bar_button_at(x, y) == Some(id))
+        let press = &self.pointer.deferred_press;
+        press
+            .as_ref()
+            .is_some_and(|p| self.bar_button_at(p.at.0, p.at.1) == Some(id))
     }
 
     /// 按钮 `id` 是否在松开时才执行。打开菜单的按钮按下时执行。
@@ -346,33 +348,62 @@ impl App {
         }
     }
 
-    /// 返回远程按钮的外观：打开着远端目录时图标使用正文色，连接断开或没有响应时使用提醒色。
+    /// 返回远程按钮的外观：连接着远端目录或文件时图标使用正文色，连接断开或没有响应时使用提醒色。
     fn remote_look(&self) -> ButtonLook {
-        let location = self.editor.root().and_then(winc_backend::locate);
-        let troubled = location.as_ref().is_some_and(|at| {
-            !winc_backend::remote::is_connected(&at.target)
-                || winc_backend::remote::is_stalled(&at.target)
-        });
         let p = &self.palette;
         let id = BarButtonId::Builtin(Action::RemoteConnect);
         ButtonLook {
-            color: match troubled {
-                true => Some(p.warning),
-                false => location.map(|_| p.text),
-            },
+            color: self.active_remote_target().map(|target| {
+                if Self::remote_troubled(&target) {
+                    p.warning
+                } else {
+                    p.text
+                }
+            }),
             pressed: self.overlays.menu_button == Some(MenuButton::Bar(id)),
             ..ButtonLook::plain(|f, at, _, color, clip| icons::remote(f, at, color, clip))
         }
     }
 
-    /// 返回远程按钮的提示：打开着远端目录时说明所在的主机和连接状态。
-    fn remote_tip(&self) -> Cow<'static, str> {
-        let Some(location) = self.editor.root().and_then(winc_backend::locate) else {
+    fn remote_troubled(target: &winc_backend::Target) -> bool {
+        !winc_backend::remote::is_connected(target) || winc_backend::remote::is_stalled(target)
+    }
+
+    /// 当前窗口连接的远端目标（优先打开的远端目录，其次当前活动远端文件）。
+    fn active_remote_target(&self) -> Option<winc_backend::Target> {
+        self.editor
+            .root()
+            .and_then(winc_backend::locate)
+            .or_else(|| {
+                self.editor
+                    .active()
+                    .and_then(|doc| doc.path.as_deref())
+                    .and_then(winc_backend::locate)
+            })
+            .map(|at| at.target)
+    }
+
+    /// 返回状态栏左侧远程主机胶囊的完整标记和异常状态（断开或无响应）。
+    pub(crate) fn remote_status_badge(&self) -> Option<(String, bool)> {
+        let target = self.active_remote_target()?;
+        Some((target.badge(), Self::remote_troubled(&target)))
+    }
+
+    /// 返回远程按钮的提示：打开着远端目录或文件时说明所在的主机和连接状态。
+    pub(crate) fn remote_tip(&self) -> Cow<'static, str> {
+        let Some(host) = self.active_remote_target() else {
             return t!("workspace-start-remote").into();
         };
-        let host = location.target;
         let disconnected = !winc_backend::remote::is_connected(&host);
         let stalled = !disconnected && winc_backend::remote::is_stalled(&host);
+        if let Some(distro) = host.distro() {
+            return match (disconnected, stalled) {
+                (true, _) => t!("workspace-remote-wsl-lost", distro = distro),
+                (_, true) => t!("workspace-remote-wsl-stalled", distro = distro),
+                _ => t!("workspace-remote-wsl-connected", distro = distro),
+            }
+            .into();
+        }
         let Some((container, ssh_host)) = host.container() else {
             let host = host.as_str();
             return match (disconnected, stalled) {

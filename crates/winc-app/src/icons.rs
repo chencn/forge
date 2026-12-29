@@ -157,6 +157,23 @@ pub fn external(frame: &mut Frame<'_>, center: (f32, f32), color: Color, clip: R
     draw(frame, icon, center, extent, CHEVRON_STROKE, color, clip);
 }
 
+/// 绘制标签栏的后退、前进水平箭头（`forward` 为 `true` 时朝右）。
+pub fn nav_arrow(
+    frame: &mut Frame<'_>,
+    center: (f32, f32),
+    forward: bool,
+    color: Color,
+    clip: Rect,
+) {
+    let icon = if forward {
+        Icon::ArrowRight
+    } else {
+        Icon::ArrowLeft
+    };
+    let extent = fit(10.0, 12.0);
+    draw(frame, icon, center, extent, STROKE, color, clip);
+}
+
 /// 绘制提醒图标，12×11：三角形内一个感叹号。
 pub fn warning(frame: &mut Frame<'_>, center: (f32, f32), color: Color, clip: Rect) {
     let (icon, extent) = (Icon::Warning, 2.0 * RING);
@@ -330,7 +347,7 @@ fn shape(
 }
 
 /// 绘制图标 `icon`：外形约 `extent` 逻辑像素见方，中心在 `center`，笔宽 `width`。
-fn draw(
+pub(crate) fn draw(
     frame: &mut Frame<'_>,
     icon: Icon,
     center: (f32, f32),
@@ -807,18 +824,6 @@ pub fn panel(frame: &mut Frame<'_>, center: (f32, f32), right: bool, color: Colo
     framed(frame, icon, center, color, clip);
 }
 
-/// 绘制「移到编辑器标签」图标：与 [`panel`] 相同的圆角框和隔出的面板，一个箭头从面板的分隔线
-/// 指向框中其余的部分，表示终端从面板移到编辑区。`right` 为 `true` 时面板在右侧，箭头朝左；
-/// 否则面板在下方，箭头朝上。
-pub fn to_editor(frame: &mut Frame<'_>, center: (f32, f32), right: bool, color: Color, clip: Rect) {
-    let icon = if right {
-        Icon::PanelRightToEditor
-    } else {
-        Icon::PanelBottomToEditor
-    };
-    framed(frame, icon, center, color, clip);
-}
-
 /// 绘制「分栏」图标：与侧栏开关尺寸相同的圆角框，中央一道竖线分成左右两半（左侧为代码，右侧
 /// 为预览）。
 pub fn split(frame: &mut Frame<'_>, center: (f32, f32), color: Color, clip: Rect) {
@@ -878,6 +883,11 @@ pub fn terminal(frame: &mut Frame<'_>, center: (f32, f32), color: Color, clip: R
 /// 用于状态栏，位于终端图标的左边，线宽和外框的宽度与它一致。
 pub fn remote(frame: &mut Frame<'_>, center: (f32, f32), color: Color, clip: Rect) {
     framed(frame, Icon::Server, center, color, clip);
+}
+
+/// 绘制状态栏左侧远程主机胶囊里的小号服务器图标。
+pub fn remote_small(frame: &mut Frame<'_>, center: (f32, f32), color: Color, clip: Rect) {
+    draw(frame, Icon::Server, center, 11.0, 1.3, color, clip);
 }
 
 /// 绘制书签图标，7×11：竖条，下端中央有一个缺口。

@@ -1,6 +1,7 @@
 //! 菜单项左边的图标：各命令使用的图标种类、图标位的尺寸，以及绘制为菜单使用的图像。
 
 use super::*;
+use crate::app::plugins::sidebar_pages::PageTabSymbol;
 
 /// 文件图标高 15 逻辑像素，描边图标的笔画也可能超过 12 逻辑像素。使用完整的方形图标位，
 /// 避免生成系统菜单图片时裁掉边缘。
@@ -20,11 +21,15 @@ pub(crate) enum MenuIcon {
     /// 目录菜单中的文件、语言菜单中的语言：文件类型的记号和它在深色、浅色配色下的颜色（同
     /// 文件树）。
     File(icons::FileGlyph, [u32; 2]),
+    /// 插件为其文件名提供了图标的文件：插件图标的序号，以及图标尚未栅格化时使用的记号和颜色。
+    PluginFile(usize, icons::FileGlyph, [u32; 2]),
     /// 插件工具栏「更多」菜单第几项所指按钮的图标。
     PluginButton(usize),
     /// 运行配置条目（`run.list` 的下标）：与运行下拉同一套类型图标，
     /// Java 配置同样优先画主类源文件图标。
     Run(usize),
+    /// 插件标注菜单第几项的图标。
+    PluginNote(usize),
     /// 描边图标：图标集里的一个图标。
     Stroke(icons::Icon),
     /// 写作命令的图形：与斜杠命令列表里的一样。
@@ -37,7 +42,9 @@ impl MenuIcon {
         match self {
             MenuIcon::Tab(_)
             | MenuIcon::File(..)
+            | MenuIcon::PluginFile(..)
             | MenuIcon::Stroke(_)
+            | MenuIcon::PluginNote(_)
             | MenuIcon::PluginButton(_) => SQUARE_ICON,
             MenuIcon::Folder
             | MenuIcon::Folders
@@ -82,8 +89,29 @@ impl App {
             MenuCommand::RunEdit => Some(MenuIcon::Stroke(icons::Icon::Wrench)),
             MenuCommand::RunRescan => Some(MenuIcon::Stroke(icons::Icon::Refresh)),
             MenuCommand::PluginButton(i) => self.plugin_button_icon(i),
+            MenuCommand::PageOption(i) => {
+                self.note_menu_icon(i)?;
+                Some(MenuIcon::PluginNote(i))
+            }
             // 块把手菜单里的各项：复制、剪切、粘贴、删除、插入块与转换的目标。
             MenuCommand::MarkdownBlock(op) => op.icon(),
+            _ => None,
+        }
+    }
+
+    /// 返回文件名 `name` 在菜单中的图标：插件提供了图标时带有插件图标的序号。
+    pub(crate) fn file_menu_icon(&self, name: &str) -> MenuIcon {
+        let (glyph, colors) = winc_theme::file_kind(name);
+        match self.plugin_file_icon(name) {
+            Some(index) => MenuIcon::PluginFile(index, glyph, colors),
+            None => MenuIcon::File(glyph, colors),
+        }
+    }
+
+    /// 打开着的插件标注菜单第 `index` 项的图标。
+    fn note_menu_icon(&self, index: usize) -> Option<PageTabSymbol> {
+        match &self.overlays.context_menu.as_ref()?.target {
+            MenuTarget::PluginNotes(menu) => menu.icon(index),
             _ => None,
         }
     }
@@ -137,12 +165,25 @@ impl App {
             MenuIcon::PluginButton(index) => {
                 self.draw_plugin_button_icon(frame, index, Rect::new(x, y, w, h), clip);
             }
+            MenuIcon::PluginNote(index) => {
+                if let Some(icon) = self.note_menu_icon(index) {
+                    let center = (x + w / 2.0, y + h / 2.0);
+                    self.draw_page_tab_symbol(frame, &icon, center, monochrome, clip);
+                }
+            }
             MenuIcon::Folder => icons::folder(frame, (x, y), false, self.palette.folder, clip),
             MenuIcon::Folders => icons::folders(frame, (x, y), self.palette.folder, clip),
             MenuIcon::File(glyph, [dark, light]) => {
                 let color = cpui_render::Color::hex(if self.palette.dark { dark } else { light });
                 // 文件图标 12 × 15。
                 icons::file(frame, (x + 2.0, y + 0.5), glyph, color, clip);
+            }
+            MenuIcon::PluginFile(index, glyph, [dark, light]) => {
+                if !self.draw_plugin_file_icon(frame, index, (x + w / 2.0, y + h / 2.0), clip) {
+                    let color =
+                        cpui_render::Color::hex(if self.palette.dark { dark } else { light });
+                    icons::file(frame, (x + 2.0, y + 0.5), glyph, color, clip);
+                }
             }
             MenuIcon::Stroke(icon) => {
                 icons::stroke(frame, icon, (x + w / 2.0, y + h / 2.0), monochrome, clip);
@@ -172,12 +213,18 @@ impl App {
                     );
                 } else if doc.terminal {
                     icons::terminal(frame, (x + w / 2.0, y + h / 2.0), monochrome, clip);
+                } else if crate::app::plugins::page_input::is_page(doc) {
+                    let center = (x + w / 2.0, y + h / 2.0);
+                    self.draw_page_tab_icon(frame, doc, center, monochrome, clip);
                 } else {
-                    let (glyph, color) = self
-                        .palette
-                        .file_icon(&crate::app::workspace::tab_names::tab_icon_name(doc));
-                    // 文件图标 12 × 15。
-                    icons::file(frame, (x + 2.0, y + 0.5), glyph, color, clip);
+                    let name = crate::app::workspace::tab_names::tab_icon_name(doc);
+                    let center = (x + 2.0 + icons::FILE_WIDTH / 2.0, y + 8.0);
+                    let plugin = self.plugin_file_icon(&name);
+                    if !plugin.is_some_and(|i| self.draw_plugin_file_icon(frame, i, center, clip)) {
+                        let (glyph, color) = self.palette.file_icon(&name);
+                        // 文件图标 12 × 15。
+                        icons::file(frame, (x + 2.0, y + 0.5), glyph, color, clip);
+                    }
                 }
             }
         }
@@ -195,7 +242,7 @@ impl App {
         if block::is_block_menu(items) {
             return Some(MenuIcon::Writing(crate::icons::WritingGlyph::Callout));
         }
-        super::present::submenu_lead(items).and_then(|c| self.menu_icon_kind(c))
+        super::submenu_lead(items).and_then(|c| self.menu_icon_kind(c))
     }
 
     /// 把菜单项 `command` 的图标画成图片，交给系统菜单；没有图标或没有渲染器时为 `None`。
@@ -211,7 +258,14 @@ impl App {
         let clip = Rect::new(0.0, 0.0, w, h);
         let mut renderer = self.frame.renderer.take()?;
         let image = renderer.draw_transparent(w, h, |frame| {
-            self.draw_menu_icon(frame, icon, (0.0, 0.0), clip);
+            if let MenuIcon::PluginNote(index) = icon {
+                if let Some(symbol) = self.note_menu_icon(index) {
+                    let center = (w / 2.0, h / 2.0);
+                    self.draw_menu_symbol(frame, &symbol, center, self.palette.text_muted, clip);
+                }
+            } else {
+                self.draw_menu_icon(frame, icon, (0.0, 0.0), clip);
+            }
         });
         self.frame.renderer = Some(renderer);
         Some(image)

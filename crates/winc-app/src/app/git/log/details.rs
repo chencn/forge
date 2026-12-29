@@ -7,12 +7,7 @@ use std::collections::BTreeMap;
 /// 文件 `file` 的完整路径（相对仓库根目录 `root`），改过名时写成「原来的 → 现在的」：截短的
 /// 文件行悬停时提示。
 pub(crate) fn file_tip(file: &CommitFile, root: &Path) -> String {
-    let rel = |p: &Path| {
-        p.strip_prefix(root)
-            .unwrap_or(p)
-            .to_string_lossy()
-            .into_owned()
-    };
+    let rel = |p: &Path| winc_editor::display_path(p, Some(root));
     match &file.from {
         Some(from) => format!("{} → {}", rel(from), rel(&file.path)),
         None => rel(&file.path),

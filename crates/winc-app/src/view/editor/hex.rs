@@ -68,9 +68,10 @@ pub(super) fn draw_hex(app: &mut App, frame: &mut Frame<'_>, index: usize) {
         }
 
         let offset = format!("{start:0width$X}", width = parts.digits);
-        frame.text(
+        frame.cell_ascii_run(
             Font::mono(size),
             (parts.offset_x, baseline),
+            parts.cell,
             &offset,
             p.gutter_text,
             body,
@@ -147,7 +148,15 @@ fn draw_row(
                 true => parts.ascii_at(start as u64),
                 false => parts.hex_at(start as u64),
             };
-            frame.text(Font::mono(size), (x, baseline), run, shade, clip);
+            // 逐格绘制：格宽按像素取整，与字体的字宽不同，按字宽排列会逐渐偏离底色。
+            frame.cell_ascii_run(
+                Font::mono(size),
+                (x, baseline),
+                parts.cell,
+                run,
+                shade,
+                clip,
+            );
         }
     }
 }
@@ -169,7 +178,7 @@ fn draw_missing(
         run.push_str("··");
     }
     let x = parts.hex_at(missing.start);
-    frame.text(Font::mono(size), (x, baseline), run, dim, clip);
+    frame.cell_ascii_run(Font::mono(size), (x, baseline), parts.cell, run, dim, clip);
 }
 
 /// 绘制顶上的列标题：「偏移」，以及十六进制一栏各列的序号 `00`…`0F`；下边一条分隔线。
@@ -191,9 +200,10 @@ fn draw_header(app: &App, frame: &mut Frame<'_>, parts: &HexParts) {
     for i in 0..ROW {
         let text = format!("{i:02X}");
         let x = parts.hex_at(i);
-        frame.text(
+        frame.cell_ascii_run(
             Font::mono(app.fonts.code),
             (x, baseline),
+            parts.cell,
             &text,
             p.text_dim,
             header,

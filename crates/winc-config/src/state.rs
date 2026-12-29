@@ -9,10 +9,10 @@ use std::path::{Path, PathBuf};
 use crate::json::Json;
 
 /// 最近打开的目录的最大数量（个），全部列在「打开最近的项目」中。
-pub const MAX_RECENT: usize = 50;
+pub const MAX_RECENT: usize = 150;
 
-/// 最近打开的文件的最大数量（个），与最近目录相同，列在「打开最近的项目」的目录之后。
-pub const MAX_RECENT_FILES: usize = MAX_RECENT;
+/// 最近打开的文件的最大数量（个），列在「打开最近的项目」的目录之后。
+pub const MAX_RECENT_FILES: usize = 50;
 
 /// 项目名菜单列出的最近目录数（个），与徽章颜色数相同：菜单中的目录颜色互不相同。
 pub const RECENT_IN_MENU: usize = BADGE_COLORS;
@@ -33,6 +33,7 @@ const BOTTOM_HEIGHT_VERSION: f64 = 1.0;
 /// 记住的提交信息的条数上限，与输入框的输入历史相同。
 pub const MAX_COMMIT_MESSAGES: usize = 50;
 
+use file_pages::{file_pages_off_json, read_file_pages_off};
 use plugin_inputs::{PluginProjectInputs, plugin_inputs_json, read_plugin_inputs};
 use plugin_updates::{PluginUpdates, plugin_updates_json, read_plugin_updates};
 use plugins::{
@@ -105,6 +106,17 @@ impl LspState {
     }
 }
 
+/// 上次关闭设置时停留的分类页与滚动位置（逻辑像素）。
+#[derive(Debug, Clone, PartialEq)]
+pub struct SettingsView {
+    /// 分类页的稳定键名（见 `winc_layout::SettingsPage::key`）。
+    pub page: String,
+    /// 右侧内容区的滚动位置（逻辑像素）。
+    pub scroll: f32,
+    /// 左侧分类栏的滚动位置（逻辑像素）。
+    pub nav_scroll: f32,
+}
+
 /// 由程序维护的运行状态：最近目录、各目录的现场和项目工具选择。
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct State {
@@ -121,7 +133,8 @@ pub struct State {
     pub places: Vec<(PathBuf, FilePlace)>,
     /// 每个目录上次的现场，最近的在前，每个目录一条，最多 [`MAX_SESSIONS`] 条。
     pub sessions: Vec<Session>,
-    /// 上次退出时当前窗口没有打开目录：其中的标签，下次启动时恢复；现场的 `folder` 为空。
+    /// 没有打开目录的窗口中的标签，下次启动时恢复，现场的 `folder` 为空。退出时取自当前窗口，运行中
+    /// 窗口失去焦点时取自当前窗口，它打开了目录时取自最近用过的一个。
     pub standalone: Option<Session>,
     /// 上次退出时记下的目录；没有可恢复的目录时为 `None`。
     pub last: Option<PathBuf>,
@@ -163,6 +176,8 @@ pub struct State {
     pub commit_messages: Vec<String>,
     /// 最近使用过的搜索词（最新的在前），查找条与全局搜索共用，重启后保留。
     pub search_history: Vec<String>,
+    /// 搜索结果面板上次拖拽停靠的一侧：`Some(true)` 为右侧，`Some(false)` 为底部，未拖动过时为 `None`。
+    pub search_panel_right: Option<bool>,
     /// 提交前检查这次新增的内容里有没有 TODO、FIXME，有时先确认。所有窗口和仓库共用。
     pub commit_check_todo: bool,
     /// 提交前用格式化工具整理要提交的文件。所有窗口和仓库共用。
@@ -180,9 +195,15 @@ pub struct State {
     pub changelists: BTreeMap<PathBuf, RepoChangelists>,
     /// PDF 预览是否隐藏页面缩略图栏；默认显示。所有窗口共用，下次启动沿用。
     pub pdf_thumbnails_hidden: bool,
+    /// 深色主题下 PDF 预览是否保持页面原色（白底原图，避免照片反色失真）；默认按深色主题重着色。
+    /// 所有窗口共用，下次启动沿用。
+    pub pdf_original_colors: bool,
     /// Markdown 预览左侧的标题列表是否钉住、一直展开；默认只在鼠标停留时展开。所有窗口共用，
     /// 下次启动沿用。
     pub markdown_toc_pinned: bool,
+    /// Markdown 预览左侧钉住目录的自定义宽度（逻辑像素）；`None` 表示自动适配宽度。所有窗口共用，
+    /// 下次启动沿用。
+    pub markdown_toc_width: Option<f32>,
     /// Markdown 预览与实时编辑的代码块是否关闭自动换行、改为横向滚动；默认开启自动换行。
     /// 所有窗口共用，下次启动沿用。
     pub markdown_code_nowrap: bool,
@@ -190,6 +211,12 @@ pub struct State {
     pub recent_languages: Vec<String>,
     /// 侧栏宽度（逻辑像素）；`None` 表示没有调整过。所有视图、窗口和仓库共用，下次启动沿用。
     pub panel_width: Option<f32>,
+    /// 插件面板的宽度（逻辑像素），`None` 表示没有调整过。所有窗口共用，下次启动沿用。
+    pub plugin_panel_width: Option<f32>,
+    /// 调整过的插件收缩栏高度（逻辑像素）。所有窗口和目录共用，下次启动沿用。
+    pub section_heights: BTreeMap<SessionSection, f32>,
+    /// 大纲和终端面板的大小。
+    pub panel_sizes: PanelSizes,
     /// 各类能预览的文件打开时的显示方式：键为种类（`markdown`、`svg`、`table`），值为
     /// `"split"`（分栏）或 `"preview"`（只看预览），没有记录的种类显示源代码。记录用户最近一次
     /// 在标签栏右端为该类文件选择的方式，下次启动沿用。
@@ -198,6 +225,8 @@ pub struct State {
     pub window: Option<WindowFrame>,
     /// 上次关闭的独立设置窗口的大小和位置；没有记录时为 `None`。
     pub settings_window: Option<WindowFrame>,
+    /// 上次关闭设置时停留的分类页与滚动位置；没有记录时为 `None`。
+    pub settings_view: Option<SettingsView>,
     /// 上次运行的程序的版本号（如 `0.1.626`）；没有记录时为 `None`。启动时与当前版本比较，
     /// 得知这是否为更新之后的第一次启动。
     pub version: Option<String>,
@@ -233,8 +262,16 @@ pub struct State {
     plugin_updates: PluginUpdates,
     /// 用户是否同意从 GitHub 加载社区插件列表。
     pub community_plugins_allowed: bool,
+    /// 更新前用过其语言服务器或调试适配器、尚待自动安装的官方插件的标识，`None` 表示尚未确定。
+    pub language_plugins: Option<Vec<String>>,
     /// 插件运行时输入的按项目记住值，最近使用的项目在前，最多 [`MAX_PLUGIN_INPUT_PROJECTS`] 项。
     plugin_inputs: Vec<PluginProjectInputs>,
+    /// 各项目中单独保存的插件设置，最近修改的项目在前，数量上限同上。
+    plugin_settings: Vec<PluginProjectInputs>,
+    /// 用户关掉的插件文件页面，每项为插件标识、点号和页面标识。
+    file_pages_off: std::collections::BTreeSet<String>,
+    file_page_defaults: Vec<file_pages::DefaultPage>,
+    preview_defaults: Vec<file_pages::DefaultPage>,
     /// 用户信任了配置的 Git 仓库（根目录）和当时配置的指纹，最近的在前，最多
     /// [`MAX_TOOL_CHOICES`] 项。
     ///
@@ -330,8 +367,10 @@ pub struct Session {
     pub sidebar_hidden: bool,
     /// 左侧文件树下方的大纲是否展开；没有记录过的目录为 `false`。
     pub outline_open: bool,
-    /// 左侧大纲展开时的高度（逻辑像素）；0 表示默认值。
-    pub outline_height: f32,
+    /// 文件树下方展开着的插件收缩栏。
+    pub sections: Vec<SessionSection>,
+    /// 左侧文件树上方的「已打开的编辑器」面板是否显示；默认关闭。
+    pub open_editors: bool,
     /// 开着这个目录的窗口关闭时的大小和位置；没有记录时用 [`State::window`]。
     pub window: Option<WindowFrame>,
     /// 编辑区拆分成的窗格；没有拆分时为 `None`。
@@ -340,9 +379,15 @@ pub struct Session {
     pub repositories: SessionRepositories,
     /// 辅助栏；没有辅助标签时为 `None`。
     pub aux: Option<AuxSession>,
+    /// `tabs` 中以插件的文件页面打开的标签。
+    pub page_tabs: Vec<file_pages::PageTab>,
+    /// 工作区外经 LSP 导航打开的文件及其借用的来源工作区根目录。
+    pub lsp_origins: Vec<(PathBuf, PathBuf)>,
+    /// 该目录中最近打开过的文件（含已关闭文件），按最近优先排列，供 `⌘E` / `⌘P` 跨重启使用。
+    pub recent_files: Vec<PathBuf>,
 }
 
-/// 现场里的终端面板：各标签的工作目录（按标签栏中的顺序）、正在看的标签、面板开着没有、大小。
+/// 现场里的终端面板：各标签的工作目录（按标签栏中的顺序）、正在看的标签、面板开着没有。
 ///
 /// 恢复标签、目录和最近的输出，里面的程序不恢复。
 #[derive(Debug, Clone, PartialEq, Default)]
@@ -361,12 +406,6 @@ pub struct TerminalSession {
     pub active: usize,
     /// 面板是否展开。
     pub open: bool,
-    /// 面板在编辑区下面时的高度（逻辑像素），0 表示默认值。
-    pub height: f32,
-    /// 面板在编辑区右边时的宽度（逻辑像素），0 表示默认值。
-    pub width: f32,
-    /// 终端标签排在右侧时竖向列表的宽度（逻辑像素），0 表示默认值。
-    pub list_width: f32,
     /// 面板是否最大化（铺满编辑区）。
     pub maximized: bool,
     /// 另一侧面板的展开状态。
@@ -506,7 +545,8 @@ impl State {
         let plugin_sources = read_plugin_sources(root);
         let plugin_trees = read_plugin_trees(root, &plugin_sources);
         let plugin_updates = read_plugin_updates(root);
-        let plugin_inputs = read_plugin_inputs(root);
+        let plugin_inputs = read_plugin_inputs(root, "pluginInputs");
+        let plugin_settings = read_plugin_inputs(root, "pluginSettings");
 
         // 指纹是 64 位，存成十六进制字符串：JSON 的数字按 f64 读，精度不够，装不下。
         let trusted_repos = root
@@ -553,7 +593,15 @@ impl State {
                 .get("communityPluginsAllowed")
                 .and_then(Json::as_bool)
                 .unwrap_or(false),
+            language_plugins: root
+                .get("languagePlugins")
+                .and_then(Json::as_array)
+                .map(|ids| (ids.iter().filter_map(Json::as_str).map(str::to_owned)).collect()),
             plugin_inputs,
+            plugin_settings,
+            file_pages_off: read_file_pages_off(root),
+            file_page_defaults: file_pages::defaults(root, "filePageDefaults"),
+            preview_defaults: file_pages::defaults(root, "previewDefaults"),
             trusted_repos,
             remote_keys,
             vim_marks,
@@ -640,6 +688,7 @@ impl State {
             .take(MAX_COMMIT_MESSAGES)
             .map(str::to_owned)
             .collect();
+        state.search_panel_right = root.get("searchPanelRight").and_then(Json::as_bool);
         state.commit_check_todo = root.get("commitCheckTodo").and_then(Json::as_bool) == Some(true);
         state.commit_reformat = root.get("commitReformat").and_then(Json::as_bool) == Some(true);
         state.commit_fix = root.get("commitFix").and_then(Json::as_bool) == Some(true);
@@ -647,8 +696,11 @@ impl State {
             .get("pdfThumbnailsHidden")
             .and_then(Json::as_bool)
             .unwrap_or(false);
+        state.pdf_original_colors =
+            root.get("pdfOriginalColors").and_then(Json::as_bool) == Some(true);
         state.markdown_toc_pinned =
             root.get("markdownTocPinned").and_then(Json::as_bool) == Some(true);
+        state.markdown_toc_width = widths::read(root, "markdownTocWidth");
         state.markdown_code_nowrap =
             root.get("markdownCodeNowrap").and_then(Json::as_bool) == Some(true);
         state.vim_keys_noticed = root.get("vimKeysNoticed").and_then(Json::as_bool) == Some(true);
@@ -663,10 +715,10 @@ impl State {
             .get("stayOutsideApplications")
             .and_then(Json::as_bool)
             .unwrap_or(false);
-        state.panel_width = root
-            .get("panelWidth")
-            .and_then(Json::as_number)
-            .map(|width| width as f32);
+        state.panel_width = widths::read(root, "panelWidth");
+        state.plugin_panel_width = widths::read(root, "pluginPanelWidth");
+        state.section_heights = sections::read_heights(root.get("sectionHeights"));
+        state.panel_sizes = PanelSizes::read(root);
         state.window = root
             .get("window")
             .and_then(Json::as_object)
@@ -675,6 +727,10 @@ impl State {
             .get("settingsWindow")
             .and_then(Json::as_object)
             .and_then(window_frame);
+        state.settings_view = root
+            .get("settingsView")
+            .and_then(Json::as_object)
+            .and_then(settings_view);
         state.setup_pending = root.get("setupPending").and_then(Json::as_bool) == Some(true);
         state.version = root
             .get("version")
@@ -712,19 +768,10 @@ impl State {
             .unwrap_or(0.0)
             < BOTTOM_HEIGHT_VERSION
         {
-            for session in state.sessions.iter_mut().chain(state.standalone.iter_mut()) {
-                if let Some(terminal) = session.terminal.as_mut()
-                    && terminal.height > 0.0
-                    && terminal.height < DEFAULT_BOTTOM_PANEL_HEIGHT
-                {
-                    terminal.height = DEFAULT_BOTTOM_PANEL_HEIGHT;
-                }
-                if let Some(aux) = session.aux.as_mut()
-                    && aux.height > 0.0
-                    && aux.height < DEFAULT_BOTTOM_PANEL_HEIGHT
-                {
-                    aux.height = DEFAULT_BOTTOM_PANEL_HEIGHT;
-                }
+            if state.panel_sizes.terminal_height > 0.0
+                && state.panel_sizes.terminal_height < DEFAULT_BOTTOM_PANEL_HEIGHT
+            {
+                state.panel_sizes.terminal_height = DEFAULT_BOTTOM_PANEL_HEIGHT;
             }
         }
         // 早先记在现场里的阅读位置排在后面：已有记录的文件以新的为准。
@@ -900,6 +947,9 @@ impl State {
             let queries = self.search_history.iter().map(|q| Json::String(q.clone()));
             fields.push(("searchHistory", Json::Array(queries.collect())));
         }
+        if let Some(right) = self.search_panel_right {
+            fields.push(("searchPanelRight", Json::Bool(right)));
+        }
         if self.commit_check_todo {
             fields.push(("commitCheckTodo", Json::Bool(true)));
         }
@@ -912,9 +962,13 @@ impl State {
         if self.pdf_thumbnails_hidden {
             fields.push(("pdfThumbnailsHidden", Json::Bool(true)));
         }
+        if self.pdf_original_colors {
+            fields.push(("pdfOriginalColors", Json::Bool(true)));
+        }
         if self.markdown_toc_pinned {
             fields.push(("markdownTocPinned", Json::Bool(true)));
         }
+        fields.extend(widths::json("markdownTocWidth", self.markdown_toc_width));
         if self.markdown_code_nowrap {
             fields.push(("markdownCodeNowrap", Json::Bool(true)));
         }
@@ -928,9 +982,13 @@ impl State {
         if self.stay_outside_applications {
             fields.push(("stayOutsideApplications", Json::Bool(true)));
         }
-        if let Some(width) = self.panel_width {
-            fields.push(("panelWidth", Json::Number(f64::from(width))));
+        fields.extend(widths::json("panelWidth", self.panel_width));
+        fields.extend(widths::json("pluginPanelWidth", self.plugin_panel_width));
+        if !self.section_heights.is_empty() {
+            let heights = sections::heights_json(&self.section_heights);
+            fields.push(("sectionHeights", heights));
         }
+        fields.extend((self.panel_sizes.json()).map(|sizes| ("panelSizes", sizes)));
         if !self.preview_modes.is_empty() {
             let modes = self.preview_modes.iter();
             let modes = modes.map(|(kind, mode)| (kind.clone(), Json::String(mode.clone())));
@@ -947,6 +1005,9 @@ impl State {
         }
         if let Some(frame) = &self.settings_window {
             fields.push(("settingsWindow", window_json(frame)));
+        }
+        if let Some(view) = &self.settings_view {
+            fields.push(("settingsView", settings_view_json(view)));
         }
 
         let badges = self.badges.iter().map(|(folder, color)| {
@@ -995,9 +1056,23 @@ impl State {
         if self.community_plugins_allowed {
             fields.push(("communityPluginsAllowed", Json::Bool(true)));
         }
+        if let Some(ids) = &self.language_plugins {
+            let ids = ids.iter().cloned().map(Json::String).collect();
+            fields.push(("languagePlugins", Json::Array(ids)));
+        }
         if let Some(inputs) = plugin_inputs_json(&self.plugin_inputs) {
             fields.push(("pluginInputs", inputs));
         }
+        if let Some(settings) = plugin_inputs_json(&self.plugin_settings) {
+            fields.push(("pluginSettings", settings));
+        }
+        fields.extend(
+            file_pages::defaults_json(&self.preview_defaults).map(|v| ("previewDefaults", v)),
+        );
+        fields.extend(
+            file_pages::defaults_json(&self.file_page_defaults).map(|v| ("filePageDefaults", v)),
+        );
+        fields.extend(file_pages_off_json(&self.file_pages_off).map(|off| ("filePagesOff", off)));
         if !self.trusted_repos.is_empty() {
             let repos = self.trusted_repos.iter().map(|(folder, fingerprint)| {
                 Json::object(vec![
@@ -1032,7 +1107,8 @@ impl State {
     /// 读改写期间锁住旁边的 `<文件>.lock`（建议锁），锁文件打不开时仍然读改写。
     ///
     /// `current` 是调用方内存中的状态，文件读不出来时在它之上修改：读取失败时不写回；内容损坏时
-    /// 把文件留存为同名、扩展名为 `damaged` 的文件，再写入修改后的 `current`。
+    /// 把文件留存为同名、扩展名为 `damaged` 的文件，再写入修改后的 `current`。修改没有改变内容时
+    /// 不写文件。
     ///
     /// # Errors
     ///
@@ -1053,8 +1129,13 @@ impl State {
             file.lock().ok()?;
             Some(file)
         });
+        let mut stored = None;
         let mut state = match State::read(path) {
-            Ok(stored) => stored.unwrap_or_default(),
+            Ok(Some(state)) => {
+                stored = Some(state.to_json());
+                state
+            }
+            Ok(None) => State::default(),
             Err(error) if error.kind() == std::io::ErrorKind::InvalidData => {
                 let _ = std::fs::rename(path, path.with_extension("damaged"));
                 current.clone()
@@ -1066,7 +1147,11 @@ impl State {
             }
         };
         change(&mut state);
-        let result = state.save_to(path);
+        let text = state.to_json();
+        let result = match stored {
+            Some(stored) if stored == text => Ok(()),
+            _ => crate::files::write_atomic(path, &text),
+        };
         drop(lock);
         (state, result)
     }
@@ -1372,6 +1457,42 @@ fn window_json(frame: &WindowFrame) -> Json {
     Json::object(window)
 }
 
+/// 读取上次关闭设置时停留的分类页与滚动位置；缺少页名或数值非法时忽略该项。
+fn settings_view(object: &BTreeMap<String, Json>) -> Option<SettingsView> {
+    let page = object
+        .get("page")
+        .and_then(Json::as_str)
+        .filter(|page| !page.is_empty())?
+        .to_owned();
+    let finite = |key| {
+        object
+            .get(key)
+            .and_then(Json::as_number)
+            .filter(|v| v.is_finite() && *v >= 0.0)
+            .map_or(0.0, |v| v as f32)
+    };
+    Some(SettingsView {
+        page,
+        scroll: finite("scroll"),
+        nav_scroll: finite("navScroll"),
+    })
+}
+
+fn settings_view_json(view: &SettingsView) -> Json {
+    let finite = |v: f32| {
+        if v.is_finite() && v > 0.0 {
+            f64::from(v)
+        } else {
+            0.0
+        }
+    };
+    Json::object(vec![
+        ("page", Json::String(view.page.clone())),
+        ("scroll", Json::Number(finite(view.scroll))),
+        ("navScroll", Json::Number(finite(view.nav_scroll))),
+    ])
+}
+
 /// 读取 `favoriteBranches`：每个仓库根目录对应一个字符串数组（`"local:<name>"` 或 `"remote:<name>"`）。
 fn favorite_branches(json: Option<&Json>) -> BTreeMap<PathBuf, Vec<(bool, String)>> {
     let Some(Json::Object(repos)) = json else {
@@ -1441,6 +1562,7 @@ fn window_frame(json: &std::collections::BTreeMap<String, Json>) -> Option<Windo
 mod aux_layout;
 mod changelists;
 mod chosen;
+mod file_pages;
 mod panes;
 mod places;
 mod plugin_inputs;
@@ -1449,11 +1571,15 @@ mod plugins;
 mod recent;
 mod rename;
 mod repositories;
+mod sections;
 mod session;
+mod sizes;
 mod terminal;
+mod widths;
 pub mod writer;
 pub use aux_layout::{AuxKind, AuxPanel, AuxSearch, AuxSession};
 pub use changelists::{Changelist, ChangelistNameError, RepoChangelists};
+pub use file_pages::PageTab;
 pub use panes::{PaneNode, SessionPane, SessionPanes};
 use panes::{panes_json, read_panes};
 pub use places::{FilePlace, MAX_PLACES};
@@ -1463,7 +1589,9 @@ pub use plugin_updates::PluginUpdate;
 pub use plugins::{ApprovalKey, PluginSource, RegistrySource, RegistryStatus};
 pub use repositories::SessionRepositories;
 use repositories::repositories_json;
+pub use sections::SessionSection;
 use session::read_session;
+pub use sizes::PanelSizes;
 use terminal::terminal_groups_json;
 pub use terminal::{TerminalEditor, TerminalGroup};
 

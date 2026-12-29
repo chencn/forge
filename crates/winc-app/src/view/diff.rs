@@ -7,6 +7,7 @@
 //! 文字的一侧。折叠的一段同样用带子连接。
 
 mod blame;
+mod caret;
 mod code_fold;
 pub(super) mod combined;
 mod files;
@@ -32,7 +33,7 @@ use winc_editor::diff_view::{DiffSide, DiffView, LEFT, RIGHT, SideRow};
 use winc_i18n::t;
 
 use super::editor::{
-    caret_bar, draw_extra_caret, draw_glyphs, draw_modal_caret, draw_text_caret,
+    caret_bar, caret_rect, draw_extra_caret, draw_glyphs, draw_modal_caret, draw_text_caret,
     draw_whitespace_mark, whitespace_boundary, whitespace_shown,
 };
 use super::*;
@@ -41,7 +42,7 @@ use crate::app::vim::CaretShape;
 use crate::app::{DIFF_TEXT_PAD, DiffParts, DiffTarget, Focus, HunkKind};
 use crate::icons::Direction;
 pub(in crate::view) use ribbon::draw_ribbon;
-use winc_layout::{DIFF_LANES, Ruler, editor_content_height};
+use winc_layout::{DIFF_LANES, DIFF_RULER_MIN, Ruler, editor_content_height};
 
 /// 中间一栏勾选框的边长（逻辑像素）；「»」按钮的图标尺寸相同，左右成对。
 const DIFF_BUTTON: f32 = 13.0;
@@ -196,6 +197,11 @@ pub(super) fn draw_diff(app: &mut App, frame: &mut Frame<'_>, index: usize) {
     // 绘制时需要推进两侧的着色状态，同时读取 `app` 的字体和配色：先从文档中取出差异，绘制后恢复。
     // 逐行追溯要读差异两侧的文字和开关，在取出差异之前更新。
     app.update_diff_blame(index);
+    let doc_id = app.editor.documents[index].id;
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs() as i64);
+    let line_blame = app.diff_inline_blame(doc_id, now);
     let Some(mut view) = app.editor.documents[index].diff.take() else {
         return;
     };
@@ -217,7 +223,9 @@ pub(super) fn draw_diff(app: &mut App, frame: &mut Frame<'_>, index: usize) {
         ],
         x: doc.scroll_x,
     };
-    let edit = edit_state(app, &view, scroll, parts.body.h);
+    let mut edit = edit_state(app, &view, scroll, parts.body.h);
+    edit.inline_blame = line_blame;
+    edit.slide = caret::slide_key(app, &view, &edit);
     let mut hits = Vec::new();
     // 展开或折叠的过渡：滚动位置改变、该段已不处于展开状态时不再绘制过渡。
     let shift = (app.motion.diff_fold.as_ref())
@@ -229,7 +237,9 @@ pub(super) fn draw_diff(app: &mut App, frame: &mut Frame<'_>, index: usize) {
         });
     let scroll = (scroll, shift.as_ref());
 
-    let drawn = draw_body(app, frame, &mut view, &parts, scroll, pos, &edit, &mut hits);
+    let (drawn, caret) = draw_body(app, frame, &mut view, &parts, scroll, pos, &edit, &mut hits);
+    let caret = caret::Sliding::new(&view, &parts, 0, edit.slide, caret);
+    caret::draw_sliding(app, frame, doc_id, caret, edit.slide.is_some());
     let id = app.editor.documents[index].id;
     let key = |side| crate::app::git::blame::BlameKey::Side(id, side);
     blame::draw(app, frame, (key, &view), &parts, &drawn, &mut hits);
@@ -267,6 +277,10 @@ struct EditState {
     modal: Option<(usize, (usize, usize), CaretShape)>,
     /// 查找的一侧及该侧文字在查找文本中的起点。
     searched: Option<(usize, usize)>,
+    /// 当前焦点侧光标行的行尾追溯标注：`(所在侧, 行号, 标注文字)`。
+    inline_blame: Option<(usize, usize, String)>,
+    /// 光标播放移动动画时的位置标识，见 [`caret::slide_key`]。
+    slide: Option<usize>,
 }
 
 /// 读取右侧对应文档的光标和选区；多光标只取右侧文档第 `lines` 行（左闭右开）内的部分。
@@ -321,7 +335,10 @@ fn edit_state(app: &App, view: &DiffView, scroll: Scroll, height: f32) -> EditSt
     let primary = source.selection;
     let span = |s: &Selection| (text.pos_to_line_col(s.from()), text.pos_to_line_col(s.to()));
     let mut selections: Vec<_> = extra.clone().filter(|s| !s.is_empty()).map(span).collect();
-    if !primary.is_empty() && primary.to() >= from && primary.from() <= to {
+    let primary_is_match = snapshot == Some(side)
+        && source.extra_selections().is_empty()
+        && app.bars.search.current_match() == Some((primary.from(), primary.to()));
+    if !primary.is_empty() && !primary_is_match && primary.to() >= from && primary.from() <= to {
         let primary = span(&primary);
         let at = selections.partition_point(|s| s.0 < primary.0);
         selections.insert(at, primary);
@@ -338,6 +355,8 @@ fn edit_state(app: &App, view: &DiffView, scroll: Scroll, height: f32) -> EditSt
         read_caret,
         modal,
         searched: snapshot.map(|side| (side, 0)),
+        inline_blame: None,
+        slide: None,
     }
 }
 
@@ -470,7 +489,8 @@ fn draw_pane_rules(
     }
 }
 
-/// 在 `pane` 的行号栏中靠文字一侧右对齐绘制行号（`line` 从 0 起，显示时加 1）。
+/// 在 `pane` 的行号栏中靠文字一侧右对齐绘制行号（`line` 从 0 起，显示时加 1）；
+/// 关闭行号时不绘制。
 fn draw_line_number(
     app: &App,
     frame: &mut Frame<'_>,
@@ -479,6 +499,9 @@ fn draw_line_number(
     baseline: f32,
     number: &mut String,
 ) {
+    if !app.line_numbers_shown() {
+        return;
+    }
     number.clear();
     let _ = write!(number, "{}", line + 1);
     let x = pane.number_end - number.chars().count() as f32 * app.metrics.cell;
@@ -504,19 +527,43 @@ fn draw_body(
     pos: f64,
     edit: &EditState,
     hits: &mut Vec<(Rect, DiffTarget)>,
-) -> Vec<DrawnRow> {
+) -> (Vec<DrawnRow>, Option<(usize, Rect)>) {
     let p = &*app.palette;
     let lh = app.fonts.line_height;
     let body = parts.body;
     let (ascent, descent) = (app.metrics.mono.ascent, app.metrics.mono.descent);
     let tab_width = app.editor.active_tab_width();
     let mut lsp_hits = Vec::new();
+    // 播放移动动画的光标在行都画完之后绘制，这里只记录目标。
+    let mut sliding = None;
     let diag_doc = view.new.path.as_deref().and_then(|path| {
         app.editor.documents.iter().position(|d| {
             d.diff.is_none() && d.path.as_deref() == Some(path) && d.has_diagnostics()
         })
     });
     let brace = code_fold::matching_brace(view, edit);
+    let selection_occurrences = if let Some(edit_side) = edit.editing {
+        app.diff_editing_doc(view)
+            .filter(|doc| !doc.selection.is_empty())
+            .and_then(super::editor::Occurrences::of)
+            .map(|occ| (edit_side, occ))
+    } else if let Some(read) = view.read_selection.filter(|s| s.range.0 != s.range.1) {
+        let (a, b) = (
+            read.range.0.min(read.range.1),
+            read.range.0.max(read.range.1),
+        );
+        super::editor::Occurrences::from_rope_selection(&view.side(read.side).text, a, b)
+            .map(|occ| (read.side, occ))
+    } else {
+        None
+    };
+    let hover_link = app.editor.active().and_then(|doc| {
+        app.pointer
+            .link
+            .as_ref()
+            .filter(|link| (link.doc, link.revision) == (doc.id, doc.revision))
+            .and_then(|link| link.diff_side.map(|side| (side, link.from, link.to)))
+    });
     // 光标只在编辑区有焦点时绘制。
     let caret_side = edit.editing.filter(|_| app.focus == Focus::Editor);
     // Vim 模式的光标所在的一侧不画竖线光标；空心的光标在编辑区没有焦点时仍然绘制。
@@ -607,7 +654,12 @@ fn draw_body(
                     p.hover.alpha(p.hover.a * 0.6)
                 };
                 frame.rect_clipped(band, 0.0, fill, body);
-                let icon = (pane.number_end - app.metrics.cell / 2.0, y + lh / 2.0);
+                let icon_x = if app.line_numbers_shown() {
+                    pane.number_end - app.metrics.cell / 2.0
+                } else {
+                    pane.gutter.x + pane.gutter.w / 2.0
+                };
+                let icon = (icon_x, y + lh / 2.0);
                 let color = if hovered { p.text_muted } else { p.text_dim };
                 icons::up_down(frame, icon, color, pane.gutter);
                 let label = t!("editor-diff-unchanged-lines", count = lines.len());
@@ -687,12 +739,13 @@ fn draw_body(
             && let Ok(index) = view.open_folds.binary_search_by_key(&row, |&(_, at)| at)
         {
             let target = DiffTarget::Refold(view.open_folds[index].0);
-            let pad = crate::app::diff::DIFF_GUTTER_PAD;
+            let pad = crate::app::diff::diff_fold_pad(unified);
             let mark = Rect::new(pane.gutter.x, y, pad, lh);
             let hovered = app.pointer.hover == Hover::Diff(target);
             let color = if hovered { p.text_muted } else { p.text_dim };
-            // 标记略小于留白并偏向左侧，与行号之间留出间隙。
-            let center = (mark.x + mark.w / 2.0 - 1.0, y + lh / 2.0);
+            // 单栏时标记略偏向左侧，与行号之间留出间隙；并排时在折叠槽内居中。
+            let shift = if unified { 1.0 } else { 0.0 };
+            let center = (mark.x + mark.w / 2.0 - shift, y + lh / 2.0);
             icons::chevron(frame, center, 5.0, Direction::Down, color, pane.gutter);
             hits.push((mark.intersect(body), target));
         }
@@ -866,6 +919,41 @@ fn draw_body(
             }
         }
 
+        // 按住修饰键悬停在可跳转的符号上时，绘制与普通编辑区一致的下划线。
+        if let Some((link_side, from, to)) = hover_link
+            && link_side == side
+        {
+            let line_end = line_start + chars.len();
+            if from < line_end && to > line_start {
+                let a = from.saturating_sub(line_start).max(range.start);
+                let b = to.saturating_sub(line_start).min(range.end);
+                if b > a {
+                    let rect = super::editor::underline_rect(at(a), at(b), y, lh);
+                    frame.rect_clipped(rect, 0.0, p.text, pane.text);
+                }
+            }
+        }
+
+        // 选中词的其他出现：高亮当前所在侧中所有与选区相同的词（跳过选区本身）。
+        if let Some((occ_side, ref occurrences)) = selection_occurrences
+            && occ_side == side
+        {
+            for (from, to) in occurrences.find(&chars) {
+                if to <= range.start || from >= range.end {
+                    continue;
+                }
+                if occurrences.skip == Some((line_start + from, line_start + to)) {
+                    continue;
+                }
+                let x0 = at(from.max(range.start));
+                let x1 = at(to.min(range.end));
+                if x1 > x0 {
+                    let rect = Rect::new(x0, y + 1.0, x1 - x0, lh - 2.0);
+                    frame.rect_clipped(rect, 3.0, p.occurrence, pane.text);
+                }
+            }
+        }
+
         // 固定高亮画在选区底色上方，选中的文字仍能看到颜色。不折行时 `range` 是整行，只取
         // 窗口中可见的列：超长的行不必逐帧整行查找。
         let shown = if app.word_highlights.is_empty() {
@@ -994,6 +1082,36 @@ fn draw_body(
         if last && view.collapsed_code_fold(side, line).is_some() {
             let x = axis.x(row_x.end() + text::SUB);
             code_fold::draw_ellipsis(app, frame, (side, line), (x, y), pane.text, hits);
+        } else if last
+            && let Some((blame_side, blame_line, text)) = &edit.inline_blame
+            && *blame_side == side
+            && *blame_line == line
+        {
+            let x = axis.x(row_x.end() + 4 * text::SUB);
+            let has_scrollbar = pane.text.right() >= parts.body.right() - 1.0;
+            let right = pane.text.right()
+                - if has_scrollbar {
+                    SCROLLBAR_HIT + 4.0
+                } else {
+                    4.0
+                };
+            let clip = Rect::new(
+                pane.text.x,
+                pane.text.y,
+                (right - pane.text.x).max(0.0),
+                pane.text.h,
+            );
+            if let Some(hit) = super::editor::draw_inline_blame_tail(
+                app,
+                frame,
+                clip,
+                (x, y),
+                baseline,
+                line,
+                text,
+            ) {
+                app.hits.inline_blame = Some(hit);
+            }
         }
 
         // 光标处字符的位置与宽度；行尾与空行上的光标占一格。
@@ -1014,9 +1132,14 @@ fn draw_body(
             }
             let col = edit.caret.1;
             if edit.caret.0 == line && breaks.row_of(col) == part && barred(side) {
-                let under = Some((&chars[..], col));
-                let rect = draw_text_caret(app, frame, place(col), under, baseline, pane.text);
-                app.ime.cursor = Some(rect);
+                app.ime.cursor = Some(if edit.slide.is_some() {
+                    let rect = caret_rect(at(col), y, lh);
+                    sliding = Some((side, rect));
+                    rect
+                } else {
+                    let under = Some((&chars[..], col));
+                    draw_text_caret(app, frame, place(col), under, baseline, pane.text)
+                });
             }
         }
         if let Some((caret_side, (caret_line, col), shape)) = modal
@@ -1032,7 +1155,11 @@ fn draw_body(
             && breaks.row_of(col) == part
         {
             let x = at(col);
-            caret_bar(app, frame, x, y, pane.text);
+            if edit.slide.is_some() {
+                sliding = Some((side, caret_rect(x, y, lh)));
+            } else {
+                caret_bar(app, frame, x, y, pane.text);
+            }
         }
     }
 
@@ -1045,13 +1172,12 @@ fn draw_body(
         let y = row_y(side, view.rows[side].len());
         if y >= body.y && y < body.bottom() {
             let pane = parts.panes[side];
-            caret_bar(
-                app,
-                frame,
-                pane.text.x + DIFF_TEXT_PAD - scroll.x,
-                y,
-                pane.text,
-            );
+            let x = pane.text.x + DIFF_TEXT_PAD - scroll.x;
+            if edit.slide.is_some() {
+                sliding = Some((side, caret_rect(x, y, lh)));
+            } else {
+                caret_bar(app, frame, x, y, pane.text);
+            }
         }
     }
 
@@ -1066,9 +1192,13 @@ fn draw_body(
             let x = pane.text.x + DIFF_TEXT_PAD - scroll.x;
             let baseline = baseline_in(band, ascent, descent);
             let place = (x, y, app.metrics.cell);
-            app.ime.cursor = Some(draw_text_caret(
-                app, frame, place, None, baseline, pane.text,
-            ));
+            app.ime.cursor = Some(if edit.slide.is_some() {
+                let rect = caret_rect(x, y, lh);
+                sliding = Some((side, rect));
+                rect
+            } else {
+                draw_text_caret(app, frame, place, None, baseline, pane.text)
+            });
         }
     }
 
@@ -1230,7 +1360,7 @@ fn draw_body(
 
     transfer::draw_arrows(app, frame, view, parts, hits, row_y, hunk_y);
     app.hits.lsp_diagnostics.extend(lsp_hits);
-    drawn
+    (drawn, sliding)
 }
 
 /// 在概览标尺上标出第 `hunk` 段改动：左列为旧行（删除色），右列为新行（新增色）。
@@ -1250,7 +1380,7 @@ pub(super) fn mark_hunk(
             continue;
         }
         let rows = (base + span.start).floor() as usize..(base + span.end).ceil() as usize;
-        ruler.mark(frame, DIFF_LANES[side], rows, colors[side]);
+        ruler.mark_min(frame, DIFF_LANES[side], rows, DIFF_RULER_MIN, colors[side]);
     }
 }
 

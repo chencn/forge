@@ -2,35 +2,22 @@
 
 use super::*;
 
+mod page;
+
 /// 多行输入框的行高（逻辑像素）。
 pub(super) const AREA_LINE: f32 = 20.0;
 
-/// 多行输入框（[`TextField::multiline`]）按宽度折好的行：[`wrap_area_field`] 排一次，框的高度
-/// 按它的行数定，再交给 [`draw_area_field`] 绘制：一帧里只测量一次宽度、只做一次折行。
-pub(super) struct AreaWrap {
-    /// 排版用的文字：输入法组字中的文字插在光标处。
-    display: String,
-    /// 组字中的文字的字节数。
-    preedit: usize,
-    /// 每个显示行的起点（`display` 里的字节偏移）。
-    row_starts: Vec<usize>,
-    /// 组字文字的起点和终点：（行，x）；没有组字时都是光标的位置。
-    preedit_span: ((u32, f32), (u32, f32)),
-    /// 光标的位置：（行，x）。组字时位于输入法在组字文字中的光标处，输入法要求隐藏时为 `None`。
-    caret: Option<(u32, f32)>,
-    /// 每个字素边界的（输入框文字里的字节偏移，x），见 [`FieldView::stops`]。
-    stops: Vec<(usize, f32)>,
-    /// 每个边界在第几个显示行，见 [`FieldView::rows`]。
-    rows: Vec<u32>,
-    /// 因宽度不足而折行的各显示行的末尾，见 [`FieldView::ends`]。
-    ends: Vec<(u32, usize, f32)>,
-}
+pub(super) use crate::field::AreaWrap;
 
-impl AreaWrap {
-    /// 折行以后有几行。
-    pub(super) fn lines(&self) -> usize {
-        self.row_starts.len()
-    }
+/// 按界面字体折行。
+pub(super) fn wrap_ui_area(
+    app: &App,
+    frame: &mut Frame<'_>,
+    width: f32,
+    field: &mut TextField,
+    focused: bool,
+) -> AreaWrap {
+    wrap_area_field(app, frame, width, field, focused, Font::ui(app.fonts.ui))
 }
 
 /// 折行过程中的一个字素边界：`display` 中的字节偏移、x 坐标和所在的显示行。
@@ -46,12 +33,13 @@ struct Boundary {
 /// 一行放不下时在最近的可折行处折行，整个词移到下一行；一个词比一行还宽时从放不下的字素处
 /// 折行。哪里可以折行与编辑区相同（[`winc_core::wrap::can_break`]）：`，。）` 不放在行首，`（`
 /// 不留在行末。有焦点时输入法组字中的文字插在光标处一起折行。
-pub(crate) fn wrap_area_field(
+fn wrap_area_field(
     app: &App,
     frame: &mut Frame<'_>,
     width: f32,
     field: &mut TextField,
     focused: bool,
+    font: Font,
 ) -> AreaWrap {
     let preedit = if focused {
         app.ime.field_preedit.as_str()
@@ -65,16 +53,33 @@ pub(crate) fn wrap_area_field(
         let text = tabs_as_spaces(field.text());
         format!("{}{preedit}{}", &text[..caret], &text[caret..])
     };
+    let widths = grapheme_widths(frame, font, &display);
+    wrap_display(
+        widths.into_iter(),
+        width,
+        Some(&mut field.view),
+        display,
+        (caret, pl, app.preedit_cursor(preedit)),
+        |_| false,
+    )
+}
+
+fn wrap_display(
+    widths: impl Iterator<Item = f32>,
+    width: f32,
+    mut view: Option<&mut FieldView>,
+    display: String,
+    (caret, pl, cursor): (usize, usize, Option<usize>),
+    mut stable: impl FnMut(usize) -> bool,
+) -> AreaWrap {
     let to_field = |pos: usize| if pos <= caret { pos } else { pos - pl };
     let in_preedit = |pos: usize| pos > caret && pos <= caret + pl;
 
-    // 复用上一帧的三张表，不必每帧重新分配。
-    let mut stops = std::mem::take(&mut field.view.stops);
-    let mut rows = std::mem::take(&mut field.view.rows);
-    let mut ends = std::mem::take(&mut field.view.ends);
-    stops.clear();
-    rows.clear();
-    ends.clear();
+    if let Some(view) = view.as_deref_mut() {
+        view.stops.clear();
+        view.rows.clear();
+        view.ends.clear();
+    }
     let (mut x, mut row) = (0.0, 0u32);
     let mut all = vec![Boundary { pos: 0, x, row }];
     // 每个显示行的起点（排版文字里的字节偏移）。
@@ -82,8 +87,7 @@ pub(crate) fn wrap_area_field(
     // 当前行中最近一个可折行的边界在 `all` 中的下标，以及上一个字素的最后一个字符。
     let mut opportunity: Option<usize> = None;
     let mut previous: Option<char> = None;
-    let widths = grapheme_widths(frame, Font::ui(app.fonts.ui), &display);
-    for ((start, grapheme), &w) in display.grapheme_indices(true).zip(&widths) {
+    'wrap: for ((start, grapheme), w) in display.grapheme_indices(true).zip(widths) {
         let end = start + grapheme.len();
         if grapheme == "\n" {
             row += 1;
@@ -92,6 +96,9 @@ pub(crate) fn wrap_area_field(
             opportunity = None;
             previous = None;
             all.push(Boundary { pos: end, x, row });
+            if stable(end) {
+                break;
+            }
             continue;
         }
         let first = grapheme.chars().next().unwrap_or(' ');
@@ -105,8 +112,10 @@ pub(crate) fn wrap_area_field(
             let last = all.len() - 1;
             let at = opportunity.filter(|&i| all[i].x > 0.0).unwrap_or(last);
             let shift = all[at].x;
-            if !in_preedit(all[at].pos) {
-                ends.push((row, to_field(all[at].pos), shift));
+            if !in_preedit(all[at].pos)
+                && let Some(view) = view.as_deref_mut()
+            {
+                view.ends.push((row, to_field(all[at].pos), shift));
             }
             row += 1;
             row_starts.push(all[at].pos);
@@ -114,52 +123,88 @@ pub(crate) fn wrap_area_field(
                 boundary.x -= shift;
                 boundary.row = row;
             }
+            if stable(all[at].pos) {
+                break 'wrap;
+            }
             x -= shift;
             opportunity = None;
         }
         x += w;
         all.push(Boundary { pos: end, x, row });
     }
-    // 组字文字的起点和终点；没有组字时两者都是光标的位置。
     let place = |pos: usize| {
-        let found = all.iter().find(|b| b.pos >= pos).or(all.last());
+        let found = all.get(all.partition_point(|b| b.pos < pos)).or(all.last());
         found.map_or((0, 0.0), |b| (b.row, b.x))
     };
-    let (mut pre_start, mut pre_end) = (place(caret), place(caret + pl));
-    // 光标位于折行处并显示在上一行末尾。
-    if pl == 0
-        && field.caret_upstream()
-        && let Some(&(row, _, x)) = ends.iter().find(|&&(_, pos, _)| pos == caret)
-    {
-        (pre_start, pre_end) = ((row, x), (row, x));
-    }
-    let caret_at = match pl {
-        0 => Some(pre_end),
-        _ => app.preedit_cursor(preedit).map(|at| place(caret + at)),
-    };
-    for boundary in all.iter().filter(|b| !in_preedit(b.pos)) {
-        stops.push((to_field(boundary.pos), boundary.x));
-        rows.push(boundary.row);
+    if let Some(view) = view {
+        for boundary in all.iter().filter(|b| !in_preedit(b.pos)) {
+            view.stops.push((to_field(boundary.pos), boundary.x));
+            view.rows.push(boundary.row);
+        }
     }
     AreaWrap {
+        end: display.len(),
         display,
         preedit: pl,
         row_starts,
-        preedit_span: (pre_start, pre_end),
-        caret: caret_at,
-        stops,
-        rows,
-        ends,
+        preedit_span: (place(caret), place(caret + pl)),
+        caret: cursor.map(|at| place(caret + at)),
     }
 }
 
-/// 在 `area` 里绘制多行输入框 `field`：选区、文字、组字的下划线和光标，`wrap` 是按 `area` 的
-/// 宽度折好的行（见 [`wrap_area_field`]）。
-///
-/// 文字超出高度时纵向滚动，使光标所在的行始终可见。
-///
-/// 有焦点时返回光标的矩形，供输入法候选框定位。
-pub(crate) fn draw_area_field(
+/// 只计算达到显示上限之前的高度，不为不可见输入框建立字素坐标。
+pub(super) fn area_rows(
+    frame: &mut Frame<'_>,
+    font: Font,
+    width: f32,
+    text: &str,
+    limit: usize,
+) -> usize {
+    let mut count = 1;
+    let mut x = 0.0;
+    let mut opportunity = None;
+    let mut previous = None;
+    let mut rest = text;
+    while !rest.is_empty() {
+        let mut end = rest.len().min(1024);
+        if end < rest.len() {
+            end = rest
+                .grapheme_indices(true)
+                .find(|&(at, _)| at >= end)
+                .map_or(rest.len(), |(at, _)| at);
+        }
+        let display = tabs_as_spaces(&rest[..end]);
+        let widths = grapheme_widths(frame, font, &display);
+        for (g, w) in display.graphemes(true).zip(widths) {
+            if g == "\n" {
+                count += 1;
+                x = 0.0;
+                opportunity = None;
+                previous = None;
+            } else {
+                if previous
+                    .is_some_and(|c| winc_core::wrap::can_break(c, g.chars().next().unwrap_or(' ')))
+                {
+                    opportunity = Some(x);
+                }
+                previous = g.chars().next_back();
+                while x > 0.0 && x + w > width {
+                    x -= opportunity.take().filter(|&at| at > 0.0).unwrap_or(x);
+                    count += 1;
+                }
+                x += w;
+            }
+            if count >= limit {
+                return limit;
+            }
+        }
+        rest = &rest[end..];
+    }
+    count
+}
+
+/// 按界面字体和默认颜色绘制多行输入框。
+pub(super) fn draw_ui_area(
     app: &App,
     frame: &mut Frame<'_>,
     area: Rect,
@@ -168,24 +213,53 @@ pub(crate) fn draw_area_field(
     placeholder: &str,
     focused: bool,
 ) -> Option<Rect> {
+    draw_area_field(
+        app,
+        frame,
+        area,
+        field,
+        &wrap,
+        focused,
+        (Font::ui(app.fonts.ui), placeholder, None),
+    )
+}
+
+/// 字体、占位文字和按输入框字节偏移取色的函数。
+pub(super) type AreaStyle<'a> = (Font, &'a str, Option<&'a dyn Fn(usize) -> Color>);
+
+/// 在 `area` 里绘制多行输入框 `field`：选区、文字、组字的下划线和光标，`wrap` 是按 `area` 的
+/// 宽度折好的行（见 [`wrap_area_field`]）。
+///
+/// 文字超出高度时纵向滚动，使光标所在的行始终可见。
+///
+/// 有焦点时返回光标的矩形，供输入法候选框定位。
+pub(super) fn draw_area_field(
+    app: &App,
+    frame: &mut Frame<'_>,
+    area: Rect,
+    field: &mut TextField,
+    wrap: &AreaWrap<impl crate::field::Starts>,
+    focused: bool,
+    (font, placeholder, colour): AreaStyle<'_>,
+) -> Option<Rect> {
     let p = &*app.palette;
-    let AreaWrap {
-        display,
-        preedit: pl,
-        row_starts,
-        preedit_span: (pre_start, pre_end),
-        caret,
-        stops,
-        rows,
-        ends,
-    } = wrap;
+    let display = &wrap.display[..wrap.end];
+    let row_starts = &wrap.row_starts;
+    let pl = wrap.preedit;
+    // 未组字时移动光标不改变折行，直接从字素边界取当前位置。
+    let (pre_start, pre_end, caret) = if pl == 0 {
+        let at = field.caret_place().unwrap_or_default();
+        (at, at, Some(at))
+    } else {
+        (wrap.preedit_span.0, wrap.preedit_span.1, wrap.caret)
+    };
 
     // 纵向滚动：光标或文字变了，光标（组字文字的末尾）所在的行露在区域里；都没变时保持
     // 滚轮设定的滚动量。滚动量不超出文字范围。
-    let caret_row = pre_end.0;
+    let caret_row = caret.unwrap_or(pre_end).0;
     let visible = (area.h / AREA_LINE).floor().max(1.0) as u32;
-    let last_row = row_starts.len() as u32 - 1;
-    let follow = (field.caret(), display.len());
+    let last_row = wrap.lines() as u32 - 1;
+    let follow = (field.caret(), wrap.display.len());
     let mut scroll = field.view.scroll;
     if field.view.follow != Some(follow) {
         let caret_top = caret_row as f32 * AREA_LINE;
@@ -204,20 +278,19 @@ pub(crate) fn draw_area_field(
         area,
         origin: area.x,
         scroll,
-        stops,
-        rows,
-        ends,
         top,
         line_height: AREA_LINE,
         measured: None,
         follow: Some(follow),
         wheeled: None,
+        ..std::mem::take(&mut field.view)
     };
     let view = &field.view;
     let band = |row: u32| Rect::new(area.x, top + row as f32 * AREA_LINE, area.w, AREA_LINE);
 
     if display.is_empty() {
-        ui_text(frame, app, area.x, band(0), placeholder, p.text_dim, area);
+        let baseline = ui_baseline(app, band(0), font.size);
+        frame.text(font, (area.x, baseline), placeholder, p.text_dim, area);
         // 光标与输入文字后的位置相同，位于文字起点，不向左越出文字区域。
         if focused {
             draw_field_caret(app, frame, p, area.x, band(0), area.inset(-3.0, 0.0));
@@ -226,6 +299,8 @@ pub(crate) fn draw_area_field(
     }
 
     // 选区：逐行绘制（有选区时没有组字，边界就是输入框里的位置）。边界按行排列，逐行向下计算。
+    let first = (scroll / AREA_LINE).floor() as u32;
+    let last = last_row.min(((scroll + area.h) / AREA_LINE).ceil() as u32);
     let (from, to) = field.selection();
     if from != to {
         let color = if focused {
@@ -233,8 +308,8 @@ pub(crate) fn draw_area_field(
         } else {
             p.selected_inactive
         };
-        let mut start = 0;
-        for r in 0..=last_row {
+        let mut start = view.rows.partition_point(|&row| row < first);
+        for r in first..=last {
             let end = start + view.rows[start..].partition_point(|&row| row <= r);
             let in_row = &view.stops[start..end];
             start = end;
@@ -258,18 +333,52 @@ pub(crate) fn draw_area_field(
 
     // 文字：每个显示行一段，从这一行的起点到下一行的起点，去掉行尾的换行符。
     let color = if focused { p.text } else { p.text_muted };
-    for (r, &start) in row_starts.iter().enumerate() {
-        let end = row_starts.get(r + 1).copied().unwrap_or(display.len());
+    for r in first as usize..=last as usize {
+        let start = row_starts.at(r)?;
+        let end = row_starts.at(r + 1).unwrap_or(display.len());
         let segment = display[start..end].trim_end_matches('\n');
         let line = band(r as u32);
-        if line.bottom() > area.y && line.y < area.bottom() {
-            ui_text(frame, app, area.x, line, segment, color, area);
+        if !segment.is_empty() && line.bottom() > area.y && line.y < area.bottom() {
+            let baseline = ui_baseline(app, line, font.size);
+            let Some(colour) = colour else {
+                frame.text(font, (area.x, baseline), segment, color, area);
+                continue;
+            };
+            let ink = |offset: usize| {
+                let pos = start + offset;
+                if pos < field.caret() {
+                    colour(pos)
+                } else if pos < field.caret() + pl {
+                    p.text
+                } else {
+                    colour(pos - pl)
+                }
+            };
+            let mut x = area.x;
+            let mut begin = 0;
+            let mut shade = ink(0);
+            for (at, _) in segment.grapheme_indices(true).skip(1) {
+                let next = ink(at);
+                if next != shade {
+                    x = frame.text_in(font, (x, baseline), segment, begin..at, shade, area);
+                    begin = at;
+                    shade = next;
+                }
+            }
+            frame.text_in(
+                font,
+                (x, baseline),
+                segment,
+                begin..segment.len(),
+                shade,
+                area,
+            );
         }
     }
 
     // 组字文字下面一道强调色的下划线（跨行时每行各绘制一段）。
     if pl > 0 {
-        for r in pre_start.0..=pre_end.0 {
+        for r in pre_start.0.max(first)..=pre_end.0.min(last) {
             let x0 = if r == pre_start.0 { pre_start.1 } else { 0.0 };
             let x1 = if r == pre_end.0 { pre_end.1 } else { area.w };
             let line = band(r);
@@ -308,7 +417,9 @@ const MASK_DOT: f32 = 6.0;
 /// 从 `x` 起绘制 `count` 个圆点，返回末尾的横坐标。
 fn draw_mask(frame: &mut Frame<'_>, x: f32, area: Rect, count: usize, color: Color) -> f32 {
     let y = area.y + (area.h - MASK_DOT) / 2.0;
-    for i in 0..count {
+    let first = ((area.x - x) / MASK_W).floor() as usize;
+    let end = ((area.right() - x) / MASK_W).ceil() as usize;
+    for i in first..end.min(count) {
         let dot_x = x + i as f32 * MASK_W + (MASK_W - MASK_DOT) / 2.0;
         let dot = Rect::new(dot_x, y, MASK_DOT, MASK_DOT);
         frame.rect_clipped(dot, MASK_DOT / 2.0, color, area);
@@ -468,7 +579,16 @@ fn draw_single_line_field(
     };
     let (before, after) = text.split_at(field.caret());
     let mut x = if masked {
-        draw_mask(frame, origin, area, count(before), color)
+        draw_mask(
+            frame,
+            origin,
+            area,
+            field
+                .view
+                .stops
+                .partition_point(|&(pos, _)| pos < field.caret()),
+            color,
+        )
     } else {
         put(frame, origin, before, color)
     };
@@ -494,7 +614,13 @@ fn draw_single_line_field(
     }
 
     if masked {
-        draw_mask(frame, x, area, count(after), color);
+        let rest = field.view.stops.len()
+            - 1
+            - field
+                .view
+                .stops
+                .partition_point(|&(pos, _)| pos < field.caret());
+        draw_mask(frame, x, area, rest, color);
     } else {
         put(frame, x, after, color);
     }

@@ -6,7 +6,7 @@ use std::cell::Cell;
 use super::*;
 use crate::app::plugins::secrets::DOTS;
 use crate::app::plugins::{CommunityError, Token, authorization, resolve, scrub};
-use crate::credentials;
+use crate::credentials::{self, AppSecret};
 use crate::web::Failure;
 
 /// 凭据存储中保存的令牌优先，其后依次是环境变量 `GH_TOKEN`、`GITHUB_TOKEN` 和 GitHub CLI。
@@ -106,7 +106,7 @@ fn github_token_field_keeps_the_token_in_the_credential_store() {
     let mut app = app_with(&dir, false);
     app.store.config_path = Some(dir.join("config.json"));
     app.config.plugins_enabled = Some(true);
-    credentials::forget_github_token();
+    credentials::forget_app_secret(AppSecret::GithubToken);
     app.open_settings();
     app.settings_show_page(SettingsPage::Plugins);
     click_part(
@@ -124,7 +124,7 @@ fn github_token_field_keeps_the_token_in_the_credential_store() {
     app.edit_field(|field| field.insert("ghp_page0123"));
     app.settings_commit_field();
     assert_eq!(
-        credentials::find_github_token().as_deref(),
+        credentials::find_app_secret(AppSecret::GithubToken).as_deref(),
         Some("ghp_page0123")
     );
     let config = winc_backend::fs::read_to_string(dir.join("config.json")).unwrap_or_default();
@@ -136,10 +136,10 @@ fn github_token_field_keeps_the_token_in_the_credential_store() {
 
     click_part(&mut app, SettingsPart::Field(row));
     app.settings_commit_field();
-    assert!(credentials::find_github_token().is_some());
+    assert!(credentials::find_app_secret(AppSecret::GithubToken).is_some());
     paint(&mut app);
     click_part(&mut app, SettingsPart::Reset(row));
-    assert_eq!(credentials::find_github_token(), None);
+    assert_eq!(credentials::find_app_secret(AppSecret::GithubToken), None);
     assert_eq!(app.plugin_value_text(row).as_deref(), Some(""));
     assert!(!app.settings.changed.contains(&row));
     delete_for_test(&dir).unwrap();

@@ -155,6 +155,8 @@ pub(crate) enum TabEnd {
 pub(crate) struct TermTab {
     /// 标签编号，辅助进程用它区分各标签；面板内唯一。
     pub id: u16,
+    /// 标签的进程内单调实例号，避免编号回收或重启后误操作新标签。
+    pub(in crate::app) instance: u64,
     /// 屏幕上的行。
     pub rows: Vec<Line>,
     /// 光标在屏幕上的位置。
@@ -261,10 +263,6 @@ pub(crate) struct TermTab {
     pub settle: Option<Instant>,
     /// 这个标签拆分出的其余终端；没有拆分时为 `None`。
     pub split: Option<Box<TermSplit>>,
-    /// 在拆分的标签中所占的份额：各终端按份额分宽度（上下排时分高度），默认为 1。
-    ///
-    /// 记在终端自己身上，换前台终端（`take_group`、`put_group`）时随之移动。
-    pub share: f32,
     /// 不在前台时保存的回滚缓冲滚动条状态（拆分时每个终端一份）。
     pub scrollbars: crate::app::Scrollbars,
     /// 终端内联图片（Kitty 图形协议）的缓存与放置列表。
@@ -277,6 +275,8 @@ pub(crate) struct TermSplit {
     pub others: Vec<TermTab>,
     /// 前台的终端在排列中的位置。
     pub at: usize,
+    /// 按终端编号保存的拆分方向和份额。
+    pub(super) layout: super::split_layout::PaneLayout,
 }
 
 /// 光标换到空行行首以后最多藏多久（250 ms，取自调参；见 [`TermTab::settle`]）。
@@ -311,9 +311,14 @@ impl TermTab {
         all
     }
 
-    /// 标签里各终端的份额（见 [`TermTab::share`]），按排列顺序。
-    pub(crate) fn pane_shares(&self) -> Vec<f32> {
-        self.split_order().iter().map(|t| t.share).collect()
+    /// shell 在该标签中的排列位置，即 `split_order` 中的下标。
+    pub(in crate::app) fn pane_index(&self, id: u16) -> Option<usize> {
+        if self.id == id {
+            return Some(self.pane_at());
+        }
+        let split = self.split.as_ref()?;
+        let at = split.others.iter().position(|tab| tab.id == id)?;
+        Some(at + usize::from(at >= split.at))
     }
 
     /// 标签拆分成的终端个数。
@@ -330,6 +335,7 @@ impl TermTab {
     pub fn new(id: u16, size: Size) -> TermTab {
         TermTab {
             id,
+            instance: 0,
             rows: vec![Line::default(); usize::from(size.rows)],
             cursor: Cursor {
                 visible: true,
@@ -378,7 +384,6 @@ impl TermTab {
             cwd: Vec::new(),
             settle: None,
             split: None,
-            share: 1.0,
             scrollbars: Default::default(),
             images: Default::default(),
         }
@@ -580,6 +585,21 @@ impl TermTab {
         self.status_seen = true;
     }
 
+    /// 是否处于普通主屏 shell 状态（未退出、非任务终端、未开启 Kitty 键盘协议或备用屏/鼠标捕获）。
+    pub(super) fn is_plain_shell(&self) -> bool {
+        self.ended.is_none()
+            && self.run.is_none()
+            && self.keyboard == 0
+            && ![
+                Modes::ALT_SCREEN,
+                Modes::MOUSE_PRESS,
+                Modes::MOUSE_DRAG,
+                Modes::MOUSE_MOTION,
+            ]
+            .into_iter()
+            .any(|mode| self.modes.has(mode))
+    }
+
     /// 里面有程序在运行时返回它的名字（关标签前要确认）：shell 报了正在运行的命令，或者前台进程
     /// 不是 shell 本身。
     pub fn busy(&self) -> Option<&str> {
@@ -652,9 +672,11 @@ impl TermTab {
                 };
                 match name.contains(&*target.host()) {
                     true => name.to_owned(),
-                    false => {
-                        winc_i18n::t!("terminal-tab-remote", name = name, host = target.as_str())
-                    }
+                    false => winc_i18n::t!(
+                        "terminal-tab-remote",
+                        name = name,
+                        host = target.display_name()
+                    ),
                 }
             }
             _ => String::new(),
@@ -1415,7 +1437,7 @@ fn is_word(c: char) -> bool {
 /// 一行里每个字：（起始格，占几格，字）。
 ///
 /// 组合字符并到前一个字里不单列。
-fn cell_chars(text: &str) -> Vec<(usize, usize, char)> {
+pub(super) fn cell_chars(text: &str) -> Vec<(usize, usize, char)> {
     let mut out = Vec::with_capacity(text.len());
     let mut col = 0;
     for (c, w) in cells(text) {

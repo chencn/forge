@@ -1,7 +1,5 @@
 //! 命令启动、取消和回收。等待期间保留组长的进程号，直到所有可能发送信号的操作结束。
 
-#[cfg(unix)]
-use std::io;
 use std::process::{Child, Command, ExitStatus};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError, mpsc};
@@ -111,7 +109,6 @@ pub(super) fn spawn(
         return Err(RunError::Cancelled);
     }
     let pipes = pipe::PipeStop::new().map_err(RunError::Spawn)?;
-    crate::wsl::drop_unset(command);
     #[cfg(unix)]
     let mut child = {
         const TEXT_BUSY: i32 = 26;
@@ -155,31 +152,6 @@ pub(super) fn spawn(
     ))
 }
 
-/// 等待退出但不回收，避免在超时或取消期间复用进程组号。
-#[cfg(unix)]
-#[allow(unsafe_code)]
-pub(super) fn wait_for_exit(pid: u32) -> io::Result<()> {
-    let mut info = std::mem::MaybeUninit::<libc::siginfo_t>::uninit();
-    loop {
-        // SAFETY: 只等待本命令。info 指向可写的 siginfo_t，调用后不读取其中的字段。
-        let result = unsafe {
-            libc::waitid(
-                libc::P_PID,
-                pid,
-                info.as_mut_ptr(),
-                libc::WEXITED | libc::WNOWAIT,
-            )
-        };
-        if result == 0 {
-            return Ok(());
-        }
-        let error = io::Error::last_os_error();
-        if error.kind() != io::ErrorKind::Interrupted {
-            return Err(error);
-        }
-    }
-}
-
 impl Registration {
     /// 先等组长退出并收完两路输出，再注销并回收。超时时由等待线程负责回收。
     pub(super) fn finish<T>(
@@ -192,7 +164,7 @@ impl Registration {
         let (sender, exited) = mpsc::sync_channel(0);
         thread::spawn(move || {
             #[cfg(unix)]
-            let result = wait_for_exit(child.id());
+            let result = winc_backend::process::exited_unreaped(child.id(), true).map(|_| ());
             #[cfg(windows)]
             let mut child = child;
             #[cfg(windows)]

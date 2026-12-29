@@ -143,9 +143,7 @@ fn plugin_selection_text_uses_shell_argument_rules() {
     let run = RunConfig {
         command: "echo ${selection:text}".to_owned(),
         name: "Selection".to_owned(),
-        args: Vec::new(),
-        cwd: None,
-        env: Vec::new(),
+        ..RunConfig::default()
     };
     let resolve = |kind, value: &str| {
         variables::resolve(
@@ -208,8 +206,7 @@ fn powershell_refuses_values_that_native_programs_would_split() {
         command: "tool".to_owned(),
         name: "Selection".to_owned(),
         args: vec!["--text".into(), "${selection:text}".into()],
-        cwd: None,
-        env: Vec::new(),
+        ..RunConfig::default()
     };
     let resolve = |value: &str, spawned| {
         variables::resolve(
@@ -257,9 +254,7 @@ fn cmd_plugin_runs_quote_the_program_and_skip_the_current_folder() {
     let run = RunConfig {
         command: windows::direct("cmd,/zig", ShellKind::Cmd).unwrap(),
         name: "Zig".to_owned(),
-        args: Vec::new(),
-        cwd: None,
-        env: Vec::new(),
+        ..RunConfig::default()
     };
     let root = Path::new(r"C:\code\project");
     let (launch, env) = run_launch_mode(
@@ -283,12 +278,11 @@ fn secret_values_stay_out_of_launch_arguments() {
     let run = RunConfig {
         name: "Deploy".to_owned(),
         command: "deploy".to_owned(),
-        args: Vec::new(),
-        cwd: None,
         env: vec![
             ("MODE".to_owned(), "fast".to_owned()),
             ("TOKEN".to_owned(), secret.to_owned()),
         ],
+        ..RunConfig::default()
     };
     let hidden = |args: &[Vec<u8>]| !args.iter().any(|a| a.windows(6).any(|w| w == b"s3cret"));
     let root = Path::new("/p");

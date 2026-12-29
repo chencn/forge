@@ -104,7 +104,7 @@ fn in_place_tools_work_on_a_temp_file_and_leave_the_file_alone() {
 
 #[cfg(unix)] // 用不带扩展名的脚本冒充工具；Windows 上程序要带 PATHEXT 中的扩展名
 #[test]
-fn a_tool_that_edits_the_file_on_disk_is_never_taken_for_the_result() {
+fn a_tool_that_rewrites_its_file_gets_a_copy_and_its_report_is_not_the_result() {
     let dir = scratch("in-place");
     let bin = dir.join("bin");
     let file = dir.join("a.py");
@@ -112,14 +112,18 @@ fn a_tool_that_edits_the_file_on_disk_is_never_taken_for_the_result() {
     std::fs::write(&file, text).unwrap();
     let formatter = formatter(&bin);
 
-    // 改写文件后在标准输出里打印提示：报错并指出该用 `{temp-file}`，而不是把提示当作结果。
-    fake_tool(
-        &bin,
-        "inplace",
-        "printf 'a = 1\\n' > \"$1\"; echo \"Processing $1\"",
-    );
-    let error = format(&formatter, &file, "inplace {file}", text).unwrap_err();
-    assert!(error.to_string().contains("{temp-file}"), "{error}");
+    // 改写文件后在标准输出里打印提示：结果取改写后的内容，原文件不变。
+    let rewrite = "printf 'a = 1\\n' > \"$1\"; echo \"Processing $1\"";
+    fake_tool(&bin, "inplace", rewrite);
+    let result = format(&formatter, &file, "inplace {file}", text).unwrap();
+    assert_eq!(result, "a = 1\n");
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), text);
+
+    // 没有需要改写的内容时只打印提示：文本不变。
+    fake_tool(&bin, "report", "echo \"Processed $1 in 0.1 seconds\"");
+    let result = format(&formatter, &file, "report {file}", text).unwrap();
+    assert_eq!(result, text);
+    assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 2);
 }
 
 #[cfg(unix)] // 用不带扩展名的脚本冒充工具；Windows 上程序要带 PATHEXT 中的扩展名
@@ -315,6 +319,19 @@ fn only_tools_that_can_format_part_of_a_file_are_restricted() {
     assert!(!ruff("ruff format --stdin-filename {file} -"));
     assert!(ruff(
         "ruff check --select I --fix --stdin-filename {file} -"
+    ));
+}
+
+#[test]
+fn file_after_a_switch_is_still_read_from_disk() {
+    assert!(Plan::reads_file_from_disk("gofmt -s {file}"));
+    assert!(Plan::reads_file_from_disk("cat -- {file}"));
+    assert!(Plan::reads_file_from_disk("prettier --write {file}"));
+    assert!(Plan::reads_file_from_disk(
+        "clang-format -style=file {file}"
+    ));
+    assert!(!Plan::reads_file_from_disk(
+        "prettier --stdin-filepath {file}"
     ));
 }
 

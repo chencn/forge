@@ -76,3 +76,24 @@ fn default_methods_match_rope() {
         Some(2)
     );
 }
+
+#[test]
+fn detect_str_matches_detect() {
+    let long = format!("{}{}", "a\r\n".repeat(1000), "b\n".repeat(2000));
+    for sample in [
+        "",
+        "single line",
+        "a\nb\nc\n",
+        "a\r\nb\r\nc\r\n",
+        "a\rb\rc\r",
+        "a\r\nb\nc\r\n",
+        "a\r\nb\rc\r",
+        "a\nb\r\nc",
+        long.as_str(),
+    ] {
+        assert_eq!(
+            LineEnding::detect_str(sample),
+            LineEnding::detect(&Rope::from_str(sample)),
+        );
+    }
+}

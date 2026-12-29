@@ -24,3 +24,10 @@ fn each_line_toggles_its_own_checkbox() {
         assert_eq!(&text[before..], &line.text[after..]);
     }
 }
+
+#[test]
+fn mixed_line_endings_target_the_selected_task() {
+    let text = "a\rb\n中\r\n- [ ] d";
+    assert_eq!(changed(text, 1..2), "- [ ] b");
+    assert_eq!(changed(text, 3..4), "- [x] d");
+}

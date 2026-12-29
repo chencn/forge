@@ -1,4 +1,5 @@
-//! 连接目标：传给 `ssh` 的主机写法，或正在运行的 Docker 容器（本机或经 `ssh` 连接的远端主机）。
+//! 连接目标：传给 `ssh` 的主机写法，正在运行的 Docker 容器（本机或经 `ssh` 连接的远端主机），或本机
+//! 的 WSL 发行版。
 
 use std::borrow::Cow;
 
@@ -12,13 +13,17 @@ const MAX_LEN: usize = 200;
 /// Docker 容器目标的前缀。
 const DOCKER_PREFIX: &str = "docker=";
 
-/// 连接目标：`ssh` 的主机，或运行中的 Docker 容器。
+/// WSL 发行版目标的前缀。
+const WSL_PREFIX: &str = "wsl=";
+
+/// 连接目标：`ssh` 的主机、运行中的 Docker 容器，或 WSL 发行版。
 ///
 /// - `ssh` 主机：可以是 `~/.ssh/config` 中的别名、主机名或 `用户@主机`，其后可以有 `:端口`。
 ///   IPv6 地址写在方括号中，可以带 `%接口名`：`用户@[fe80::1%eth0]:端口`。主机部分只接受字母、
 ///   数字和 `.`、`_`、`-`、`@`，且不以 `-` 开头；端口是 1 到 65535 的十进制数，不带前导的 0。
 /// - Docker 容器：`docker=<容器名或ID>`（本机）或 `docker=<容器名或ID>@<ssh目标>`（远端主机上的
 ///   容器）。容器名首字符为 ASCII 字母或数字，其余为字母、数字、`.`、`_`、`-`。
+/// - WSL 发行版：`wsl=<发行版名>`，名字的要求与容器名相同。
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct Target(String);
 
@@ -36,14 +41,17 @@ impl Target {
             let valid = is_container_name(container) && host.is_none_or(is_ssh_target);
             return valid.then(|| Self(text.to_owned()));
         }
+        if let Some(distro) = text.strip_prefix(WSL_PREFIX) {
+            return is_container_name(distro).then(|| Self(text.to_owned()));
+        }
         is_ssh_target(text).then(|| Self(text.to_owned()))
     }
 
     /// 创建 Docker 容器连接目标：`host` 为 `None` 表示本机容器，为 `Some` 表示远端 `ssh` 主机上的
-    /// 容器（`host` 本身不能再是容器目标）。
+    /// 容器（`host` 须是 `ssh` 主机）。
     pub fn docker(container: &str, host: Option<&Self>) -> Option<Self> {
         let text = match host {
-            Some(host) if !host.is_container() => {
+            Some(host) if host.is_ssh() => {
                 format!("{DOCKER_PREFIX}{container}@{}", host.as_str())
             }
             Some(_) => return None,
@@ -66,12 +74,27 @@ impl Target {
         self.0.starts_with(DOCKER_PREFIX)
     }
 
-    /// 返回连接底层使用的 `ssh` 目标：普通 `ssh` 目标返回自身，远端容器返回所属宿主机，本机容器
-    /// 返回 `None`。
+    /// 创建 WSL 发行版 `distro` 的连接目标，名字不符合要求时返回 `None`。
+    pub fn wsl(distro: &str) -> Option<Self> {
+        Self::new(&format!("{WSL_PREFIX}{distro}"))
+    }
+
+    /// 若为 WSL 发行版目标，返回发行版名，否则返回 `None`。
+    pub fn distro(&self) -> Option<&str> {
+        self.0.strip_prefix(WSL_PREFIX)
+    }
+
+    /// 是否为 `ssh` 主机目标。
+    pub fn is_ssh(&self) -> bool {
+        !self.is_container() && self.distro().is_none()
+    }
+
+    /// 返回连接底层使用的 `ssh` 目标：普通 `ssh` 目标返回自身，远端容器返回所属宿主机，本机容器和
+    /// WSL 发行版返回 `None`。
     pub fn ssh_target(&self) -> Option<Self> {
         match self.container() {
             Some((_, host)) => host,
-            None => Some(self.clone()),
+            None => self.is_ssh().then(|| self.clone()),
         }
     }
 
@@ -92,9 +115,33 @@ impl Target {
         }
     }
 
-    /// 返回连接目标的文本：主机，以及有端口时其后的 `:端口`。用于显示和虚拟路径。
+    /// 返回连接目标的文本：主机，以及有端口时其后的 `:端口`。用于配置键和虚拟路径。
     pub fn as_str(&self) -> &str {
         &self.0
+    }
+
+    /// 返回用于界面提示与标签页的名称：SSH 目标为自身，WSL 目标为 `WSL: <发行版>`，Docker 目标为
+    /// `Docker: <容器>` 或 `Docker: <容器>@<主机>`。
+    pub fn display_name(&self) -> Cow<'_, str> {
+        if let Some(distro) = self.distro() {
+            Cow::Owned(format!("WSL: {distro}"))
+        } else if let Some((container, host)) = self.container() {
+            Cow::Owned(match host {
+                Some(host) => format!("Docker: {container}@{}", host.as_str()),
+                None => format!("Docker: {container}"),
+            })
+        } else {
+            Cow::Borrowed(&self.0)
+        }
+    }
+
+    /// 返回用于标题栏和状态栏方括号内的位置标记，如 `SSH: host`、`WSL: Ubuntu`、`Docker: web`。
+    pub fn badge(&self) -> String {
+        if self.is_ssh() {
+            format!("SSH: {}", self.0)
+        } else {
+            self.display_name().into_owned()
+        }
     }
 
     /// 返回主机部分，可直接作为 `ssh` 的主机参数；IPv6 地址不带方括号。

@@ -1,14 +1,15 @@
 //! 编辑器到终端：在终端中打开一个目录、把文件拖进终端插入路径、把选中的代码发到终端执行
 //! （⌃⇧↩）。
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
+use winc_backend::remote;
 use winc_core::Lines;
 use winc_pty::input;
 use winc_pty::protocol::Modes;
 
-use super::{App, Focus, HeldInput, os_bytes};
+use super::{App, Focus, HeldInput, TermTab, os_bytes};
 
 /// 向终端写入括号粘贴的代码后，延后写入回车的间隔（30 ms，取自调参；见
 /// [`statement::PythonInput`]）。
@@ -17,21 +18,20 @@ use super::{App, Focus, HeldInput, os_bytes};
 /// 该间隔足以让解释器先读完粘贴序列，同时不产生可察觉的执行延迟。
 const PASTE_SETTLE: Duration = Duration::from_millis(30);
 
-/// 返回拖到终端上的 `path` 插入的文字：见 [`path_text`]，后跟一个空格。
-fn dropped_path_text(path: &Path) -> String {
-    format!("{} ", path_text(path))
-}
-
 /// 返回拖到或粘贴到终端中的文件 `path` 的文字：该文件在所在主机上的路径，按需加引号。
 ///
-/// Windows 本机的路径按 Windows 命令行的规则加双引号（[`windows_quote`]），其余按 shell 的规则
-/// 加单引号（[`shell_quote`]）。
+/// Windows 本机的路径，以及用 cmd 或 PowerShell 登录的 Windows 主机上的路径，按 Windows 命令行的
+/// 规则加双引号（[`windows_quote`]），其余按 shell 的规则加单引号（[`shell_quote`]）。
 pub(super) fn path_text(path: &Path) -> String {
-    let native = winc_backend::native_lossy(path);
-    if cfg!(windows) && !winc_backend::is_remote(path) {
+    let native = winc_backend::host_text(path);
+    let windows = match winc_backend::locate(path) {
+        Some(at) => remote::host(&at.target).is_some_and(|host| !host.posix_shell()),
+        None => cfg!(windows),
+    };
+    if windows {
         windows_quote(&native)
     } else {
-        shell_quote(Path::new(&*native))
+        shell_quote(Path::new(&native))
     }
 }
 
@@ -88,18 +88,33 @@ impl App {
         true
     }
 
-    /// 拖进窗口的文件在 `(x, y)` 松手时所落入的终端栏。落在面板里且该栏有终端标签时返回栏序号。
+    /// 拖动的文件在 `(x, y)` 松手时所落入的终端栏，包括编辑区中的终端。该栏有终端标签时返回
+    /// 栏序号。
     pub(in crate::app) fn terminal_drop_group(&self, x: f32, y: f32) -> Option<usize> {
-        self.terminal_dock_at(x, y)?;
         self.terminal_group_at(x, y)
             .filter(|&at| !self.terminal.group_tabs(at).is_empty())
     }
 
-    /// 文件拖到了第 `group` 个终端栏（见 [`Self::terminal_drop_group`]）：在光标处插入加好引号的
-    /// 路径，后面跟一个空格。远端的文件插入在远端主机上的路径。松在不在用的一栏上时先改用那一栏。
-    pub(in crate::app) fn drop_path_on_terminal(&mut self, group: usize, path: &Path) {
+    /// 文件拖到了第 `group` 个终端栏（见 [`Self::terminal_drop_group`]）的 `(x, y)` 处：改用该处的
+    /// 窗格，在光标处一次插入加好引号的各个路径，每个路径后面跟一个空格。远端的文件插入在远端
+    /// 主机上的路径。任一路径含控制字符时不插入。
+    pub(in crate::app) fn drop_paths_on_terminal(
+        &mut self,
+        group: usize,
+        x: f32,
+        y: f32,
+        paths: &[PathBuf],
+    ) {
+        let mut text = String::new();
+        for path in paths {
+            text.push_str(&path_text(path));
+            text.push(' ');
+        }
+        if text.chars().any(char::is_control) {
+            return;
+        }
         self.focus_terminal_group(group);
-        let text = dropped_path_text(path);
+        self.focus_terminal_pane_at(x, y);
         self.terminal_input(text.into_bytes());
         self.set_focus(Focus::Terminal);
         self.request_redraw();
@@ -148,12 +163,25 @@ impl App {
         self.run_in_terminal(&code, python);
     }
 
-    /// 把代码 `text` 发到正在看的终端执行：⌃⇧↩，以及 Markdown 预览中代码块的运行按钮。
+    /// 把代码 `text` 发到正在看的终端执行（⌃⇧↩）。
     /// `python` 为真时按 Python 交互式解释器的规则输入（见 [`statement::python_bytes`]）。
     ///
     /// 多行的在 shell 开着括号粘贴时整段粘进去再回车，不会一行一行地执行到一半。还没有终端时
-    /// 新建一个。焦点留在原处。
+    /// 新建一个，正在看的是已退出的运行标签时改用空闲的 shell 或新建一个。焦点留在原处。
     pub(in crate::app) fn run_in_terminal(&mut self, text: &str, python: bool) {
+        self.send_code_to_terminal(text, python, false);
+    }
+
+    /// 把 Shell 命令 `text` 发到空闲的 shell 终端执行（如 Markdown 预览中代码块的运行按钮）。
+    ///
+    /// 当前活动终端正在运行前台程序（如 Agent、TUI、任务终端），或者没有显示且位于其他主机时，
+    /// 不向其输入，而是优先切换到同组中位于打开的目录所在主机的空闲 shell 标签，没有时新建一个
+    /// 终端标签来执行。
+    pub(in crate::app) fn run_shell_in_terminal(&mut self, text: &str) {
+        self.send_code_to_terminal(text, false, true);
+    }
+
+    fn send_code_to_terminal(&mut self, text: &str, python: bool, need_idle_shell: bool) {
         if !self.terminal_enabled() {
             self.flash(winc_i18n::t!("terminal-module-disabled"));
             return;
@@ -164,26 +192,56 @@ impl App {
         if text.trim().is_empty() {
             return;
         }
+        let encode = |modes: Modes| {
+            let mut bytes = Vec::new();
+            let mut later = Vec::new();
+            if python {
+                let input = statement::python_bytes(text, modes);
+                (bytes, later) = (input.now, input.later);
+            } else if text.contains('\n') {
+                input::paste(text, modes, &mut bytes);
+                bytes.push(b'\r');
+            } else {
+                bytes.extend_from_slice(text.as_bytes());
+                bytes.push(b'\r');
+            }
+            (bytes, later)
+        };
+
+        let focus = self.focus;
+        // 命令属于打开的目录，不切换到其他主机上的终端。
+        let host = self.open_folder_host();
+        let shown = self.terminal.group_shown(self.terminal.group_at);
+        let crashed = self.terminal.crashed;
+        let unusable = self.terminal.tab().is_some_and(|tab| {
+            // 已退出的运行标签重新启动的是它的程序，不是 shell。
+            let finished = !crashed && tab.ended.is_some() && tab.run.is_some();
+            let busy = !crashed && tab.ended.is_none() && !tab_is_idle_shell(tab);
+            finished || need_idle_shell && (busy || !shown && tab.remote_target != host)
+        });
+        if unusable {
+            let idle = (self.terminal.tabs.iter())
+                .position(|tab| tab.remote_target == host && tab_is_idle_shell(tab));
+            if let Some(idle) = idle {
+                self.activate_terminal_tab(idle);
+            } else {
+                let (bytes, _) = encode(Modes::default());
+                self.terminal.pending_input = Some(bytes);
+                self.new_terminal_tab();
+                self.set_focus(focus);
+                self.request_redraw();
+                return;
+            }
+        }
+
         let dead =
             self.terminal.crashed || self.terminal.tab().is_some_and(|tab| tab.ended.is_some());
-        let modes = match dead {
+        let modes = match dead || self.terminal.tabs.is_empty() {
             true => Modes::default(),
             false => self.terminal.tab().map_or_else(Modes::default, |t| t.modes),
         };
-        let mut bytes = Vec::new();
-        let mut later = Vec::new();
-        if python {
-            let input = statement::python_bytes(text, modes);
-            (bytes, later) = (input.now, input.later);
-        } else if text.contains('\n') {
-            input::paste(text, modes, &mut bytes);
-            bytes.push(b'\r');
-        } else {
-            bytes.extend_from_slice(text.as_bytes());
-            bytes.push(b'\r');
-        }
+        let (bytes, later) = encode(modes);
 
-        let focus = self.focus;
         // shell 已退出、伪终端已断开或辅助进程已中止：重启终端，代码留待辅助进程就绪后写入。
         if self.terminal.tabs.is_empty() {
             self.terminal.pending_input = Some(bytes);
@@ -237,6 +295,11 @@ impl App {
         self.flush_held_terminal_input();
         None
     }
+}
+
+/// 终端标签是否处于空闲的交互式 shell（无前台程序且未进入 TUI 交互模式）。
+fn tab_is_idle_shell(tab: &TermTab) -> bool {
+    tab.is_plain_shell() && tab.busy().is_none()
 }
 
 mod statement;

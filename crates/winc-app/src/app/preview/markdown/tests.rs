@@ -57,6 +57,27 @@ fn file_links_stay_local() {
 }
 
 #[test]
+fn backspace_keeps_the_content_of_fenced_blocks() {
+    for (text, at) in [("~~~\n>\n~~~", 4), ("~~~~\n~~~", 5), ("$$x\n$$", 6)] {
+        let mut editor = winc_editor::Editor::default();
+        editor.new_untitled();
+        let mut app = App::for_test(editor, winc_config::Config::default());
+        app.run(winc_editor::Command::Insert(text.to_owned()));
+        let doc = app.editor.active_mut().unwrap();
+        doc.set_language("sample.md");
+        assert!(doc.set_preview_mode(PreviewMode::Preview));
+        doc.selection = winc_core::Selection::point(at);
+        let md = &mut app.preview.markdown;
+        md.doc = Some(doc.id);
+        md.checked = Some(doc.revision);
+        md.parsed = Some(Arc::new(markdown::parse(text)));
+        assert!(app.markdown_key(&Key::Named(NamedKey::Backspace), false));
+        let rope = app.editor.active().unwrap().text().rope().unwrap();
+        assert_eq!(rope, text);
+    }
+}
+
+#[test]
 fn live_leaf_clamps_stale_drag_caret_when_document_shrinks() {
     let mut editor = winc_editor::Editor::default();
     editor.new_untitled();

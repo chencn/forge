@@ -46,25 +46,32 @@ impl Tree {
         return crate::local::ProcessJob::for_server(child).map(|job| Self { job });
     }
 
-    /// 强制结束这一组进程；`reaped` 是命令本身是否已被回收。组内已没有进程时没有效果。
-    ///
-    /// Unix 上组长被回收后，组内还有进程时它的号码不会再分配；组散了以后号码可以给新的进程。
-    /// 这时又有进程用着这个号码，就是别的程序，不发信号。
-    // Unix 上只有对 `libc` 的两次调用需要 `unsafe`。
-    #[allow(unsafe_code)]
-    pub(super) fn kill(&self, reaped: bool) {
+    /// 观察组长退出；在 Unix 上保留进程号直至输出排空。
+    pub(super) fn observe(child: &mut Child, block: bool) -> std::io::Result<bool> {
         #[cfg(unix)]
         {
-            // SAFETY: `getsid` 只查询，没有这个进程时返回 -1。
-            if reaped && unsafe { libc::getsid(self.group) } > 0 {
-                return;
+            crate::process::exited_unreaped(child.id(), block)
+        }
+        #[cfg(windows)]
+        {
+            if block {
+                child.wait().map(|_| true)
+            } else {
+                child.try_wait().map(|status| status.is_some())
             }
+        }
+    }
+
+    /// 强制结束这一组进程。Unix 上只在组长尚未回收时调用。
+    #[allow(unsafe_code, reason = "终止当前命令的进程组或作业")]
+    pub(super) fn kill(&self) {
+        #[cfg(unix)]
+        {
             // SAFETY: 负的进程号表示进程组。`kill` 只发送信号，不访问内存，失败时返回 -1。
             unsafe { libc::kill(-self.group, libc::SIGKILL) };
         }
         #[cfg(windows)]
         {
-            let _ = reaped;
             self.job.terminate();
         }
     }

@@ -164,10 +164,15 @@ impl Document {
         let Some(path) = to.or(self.path.as_deref()) else {
             return false;
         };
-        let mut config = editorconfig::lookup(path);
-        if to.is_none() {
-            self.editorconfig = config.clone();
-        }
+        let mut config = if to.is_some() {
+            editorconfig::lookup(path)
+        } else {
+            // 界面线程上不能读远端的配置，沿用打开文件时读到的。
+            if let Some(config) = editorconfig::lookup_ready(path) {
+                self.editorconfig = config;
+            }
+            self.editorconfig.clone()
+        };
         let markdown = self.highlighter.language().id == "markdown";
         (config.trim_trailing_whitespace)
             .get_or_insert(defaults.trim_trailing_whitespace && !markdown);

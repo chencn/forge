@@ -67,7 +67,12 @@ pub(super) fn draw(app: &mut App, frame: &mut Frame<'_>) {
     let stacked =
         checkbox > 0.0 && (vertical || alert.require_checked || buttons + checkbox > text_w);
     let extra = if stacked { BUTTON_H + BUTTON_GAP } else { 0.0 };
-    let height = PAD + text_h + PAD + extra + buttons_h(alert.buttons.len(), vertical) + PAD;
+    let footer_h = PAD + extra + buttons_h(alert.buttons.len(), vertical) + PAD;
+    let max_height = (window.h - 32.0).max(160.0);
+    let max_body_h = (max_height - PAD - footer_h).max(LINE);
+    let body_h = text_h.min(max_body_h);
+    let max_scroll = (text_h - body_h).max(0.0);
+    let height = PAD + body_h + footer_h;
     let card = Rect::new(
         (window.x + (window.w - width) / 2.0).round(),
         (window.y + (window.h - height) / 2.0).round(),
@@ -81,7 +86,14 @@ pub(super) fn draw(app: &mut App, frame: &mut Frame<'_>) {
     };
     frame.rect(window, p.scrim.alpha(p.scrim.a * fade));
     draw_moving_card(app, frame, Card::Alert, card, |app, frame| {
-        draw_contents(app, frame, card, (&message, &detail), (vertical, stacked));
+        draw_contents(
+            app,
+            frame,
+            card,
+            (&message, &detail),
+            (vertical, stacked),
+            (body_h, max_scroll),
+        );
     });
 }
 
@@ -92,31 +104,61 @@ fn draw_contents(
     card: Rect,
     (message, detail): (&[String], &[String]),
     (vertical, stacked): (bool, bool),
+    (body_h, max_scroll): (f32, f32),
 ) {
-    let Some(alert) = app.overlays.alert.as_ref() else {
+    let Some((scroll, keyboard)) = app.overlays.alert.as_mut().map(|alert| {
+        alert.scroll = alert.scroll.clamp(0.0, max_scroll);
+        (alert.scroll, alert.keyboard)
+    }) else {
         return;
     };
-    let p = &*app.palette;
+    let palette = std::sync::Arc::clone(&app.palette);
+    let p = &*palette;
     let size = app.fonts.ui;
     let text_w = card.w - 2.0 * PAD;
     draw_card(frame, p, card, RADIUS_CARD, p.editor_bg);
 
-    // 主句和说明。
-    let mut y = card.y + PAD;
+    // 主句和说明：内容超出卡片可用高度时在视口内裁剪滚动，底部勾选框和按钮固定可见。
+    let body = Rect::new(card.x + PAD, card.y + PAD, text_w, body_h);
+    let mut y = body.y - scroll;
     for line in message {
-        let row = Rect::new(card.x + PAD, y, text_w, LINE);
-        ui_text(frame, app, row.x, row, line, p.text, card);
+        let row = Rect::new(body.x, y, text_w, LINE);
+        if row.bottom() >= body.y && row.y <= body.bottom() {
+            ui_text(frame, app, row.x, row, line, p.text, body);
+        }
         y += LINE;
     }
     if !detail.is_empty() {
         y += 6.0;
         for line in detail {
-            let row = Rect::new(card.x + PAD, y, text_w, LINE - 2.0);
-            ui_text_small(frame, app, row.x, row, line, p.text_muted, card);
+            let row = Rect::new(body.x, y, text_w, LINE - 2.0);
+            if row.bottom() >= body.y && row.y <= body.bottom() {
+                ui_text_small(frame, app, row.x, row, line, p.text_muted, body);
+            }
             y += LINE - 2.0;
         }
     }
+    if max_scroll > 0.0 && body.h > 0.0 {
+        let track = Rect::new(body.x, body.y, card.w - PAD - 4.0, body.h);
+        let thumb = winc_layout::settings_thumb(track, scroll, max_scroll);
+        let look = app.scrollbar_look(ScrollArea::Alert, 0, scroll, thumb.map(|_| track));
+        if let Some(thumb) = thumb
+            && look.opacity > 0.0
+        {
+            frame.rounded(thumb, 2.0, look.color(p.scrollbar, p.scrollbar_active));
+        }
+        let sep_y = (body.bottom() + PAD / 2.0).round();
+        frame.rect_clipped(
+            Rect::new(card.x + PAD, sep_y, text_w, 1.0),
+            0.0,
+            p.separator,
+            card,
+        );
+    }
 
+    let Some(alert) = app.overlays.alert.as_ref() else {
+        return;
+    };
     // 按钮：一行时第一个在最右边，其余依次向左；纵向时第一个在最上面，其余依次向下。
     let top = card.bottom() - PAD - buttons_h(alert.buttons.len(), vertical);
     let mut right = card.right() - PAD;
@@ -145,7 +187,7 @@ fn draw_contents(
             (false, false) => ButtonRole::Normal,
         };
         draw_action_button(app, frame, rect, &title, role, enabled, hovered);
-        if enabled && alert.focus == AlertPart::Button(i) {
+        if keyboard && enabled && alert.focus == AlertPart::Button(i) {
             ring(frame, rect, p.accent, card);
         }
         buttons.push(rect);
@@ -161,14 +203,19 @@ fn draw_contents(
         let row = Rect::new(card.x + PAD, y, w.min(room), BUTTON_H);
         let label = truncate_end(frame, text, size, row.w - 20.0);
         draw_check_option(app, frame, row, &label, alert.checked);
-        if alert.focus == AlertPart::Checkbox {
+        if keyboard && alert.focus == AlertPart::Checkbox {
             ring(frame, row, p.accent, card);
         }
         row
     });
 
     if let Some(alert) = app.overlays.alert.as_mut() {
-        alert.parts = AlertParts { buttons, checkbox };
+        alert.parts = AlertParts {
+            buttons,
+            checkbox,
+            body,
+            max_scroll,
+        };
     }
 }
 

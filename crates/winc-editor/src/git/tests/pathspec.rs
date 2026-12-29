@@ -101,3 +101,19 @@ fn stashing_many_files_makes_one_stash() {
     assert!(dir.join("[ab].rs").exists());
     let _ = remove_repo(&dir);
 }
+
+/// Windows 上远端的文件名在虚拟路径中经过转义：状态中的路径指向的仍是原名的文件，交给 `git` 的
+/// 是原名。
+#[cfg(windows)]
+#[test]
+fn remote_names_survive_the_virtual_path() {
+    let root = winc_backend::virtual_path(&winc_backend::Target::new("host").unwrap(), b"/repo");
+    let status = parse_status(b"? foo%20bar.md\0", &root).unwrap();
+    let path = status.entries[0].path.clone();
+    assert_eq!(
+        winc_backend::locate(&path).unwrap().path,
+        b"/repo/foo%20bar.md"
+    );
+    let specs: Vec<OsString> = relative_all(&root, &[path]).collect();
+    assert_eq!(specs, [":(literal)foo%20bar.md"]);
+}

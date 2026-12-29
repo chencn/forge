@@ -17,8 +17,8 @@ pub(super) struct Passwords {
     target: String,
     /// 是否允许记住密码：设置开着，并且系统有可用的凭据存储。
     enabled: bool,
-    /// 本次连接是否已经自动填入过保存的密码。
-    filled: AtomicBool,
+    /// 本次登录是否已经自动填入过保存的密码。一次连接需要再次登录时由连接一方清除。
+    pub(super) filled: Arc<AtomicBool>,
 }
 
 impl Passwords {
@@ -29,7 +29,7 @@ impl Passwords {
         Self {
             target: target.to_owned(),
             enabled: allowed && credentials::available(),
-            filled: AtomicBool::new(false),
+            filled: Arc::default(),
         }
     }
 
@@ -40,7 +40,7 @@ impl Passwords {
 
     /// 处理一次输入请求：已用保存的密码答复时返回 `None`，否则返回交给用户的请求。
     ///
-    /// 每次连接只自动填入一次：填入后 `ssh` 再次询问，说明服务器拒绝了这个密码，删除保存的
+    /// 每次登录只自动填入一次：填入后 `ssh` 再次询问，说明服务器拒绝了这个密码，删除保存的
     /// 密码后交给用户。交给用户的登录密码请求提供「记住密码」（[`Question::remember`]）。访问
     /// 系统的凭据存储：在接收请求的后台线程上调用。
     pub(super) fn screen(&self, mut question: Question) -> Option<Question> {

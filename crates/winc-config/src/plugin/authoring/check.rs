@@ -85,9 +85,8 @@ pub fn locale_references(text: &str) -> Vec<(String, Problem)> {
 /// 字段、说明文件不存在的错误。
 ///
 /// 查看的字段为 `themes` 与 `grammarFragments` 的各项、`languages` 的 `grammar`、`snippets` 的
-/// `path`、`buttons` 中不以 `winc:` 开头的 `icon`，以及 `permissions`、`commands` 和 `discover`
-/// 命令的 `command` 与 `args` 中以 `${plugin:dir}/` 引用的路径。同一文件被多处引用时每一处各报告
-/// 一次。
+/// `path`、主进程的相对入口、按钮和页面中不以 `winc:` 开头的 `icon`、`fileIcons` 的 `icon`，
+/// 以及各命令和进程权限以 `${plugin:dir}/` 引用的路径。同一文件被多处引用时每一处各报告一次。
 pub fn missing_files(text: &str, missing: &dyn Fn(&str) -> bool) -> Vec<(String, Problem)> {
     let (Ok((root, _)), Some(tree)) = (crate::Json::parse_jsonc_detailed(text), tree::parse(text))
     else {
@@ -102,6 +101,8 @@ pub fn missing_files(text: &str, missing: &dyn Fn(&str) -> bool) -> Vec<(String,
         ("languages", Some("grammar")),
         ("snippets", Some("path")),
         ("buttons", Some("icon")),
+        ("pages", Some("icon")),
+        ("fileIcons", Some("icon")),
     ] {
         for (index, item) in entries(contributes, field) {
             let value = match key {
@@ -154,10 +155,26 @@ fn report_missing(
     out
 }
 
-/// 返回清单中进程权限、命令和列出候选值的命令以 `${plugin:dir}/` 引用的路径及其所在字段。
+/// 返回主进程入口和各命令、进程权限引用的插件内路径及其所在字段。
 fn command_files(text: &str, tree: &Node) -> Vec<(Vec<Step>, String)> {
     let mut found = Vec::new();
     let key = |name: &str| Step::Key(name.to_owned());
+    for (index, item) in entries(tree.get("main"), "files") {
+        if let Some(path) = item.as_str() {
+            found.push((
+                vec![key("main"), key("files"), Step::Index(index)],
+                path.to_owned(),
+            ));
+        }
+    }
+    if let Some(command) = tree.get("main").and_then(|main| main.get("command")) {
+        collect_paths(
+            command,
+            vec![key("main"), key("command")],
+            &|line| crate::plugin::main::command_files(line, &mut |_, _| {}),
+            &mut found,
+        );
+    }
     for (index, item) in entries(Some(tree), "permissions") {
         let steps = vec![key("permissions"), Step::Index(index)];
         collect_command(text, item, steps, false, &mut found);
@@ -202,16 +219,31 @@ fn collect_command(
         if let Some(value) = node.get(field) {
             let mut at = steps.clone();
             at.push(Step::Key(field.to_owned()));
-            collect_paths(value, at, shell, out);
+            collect_paths(
+                value,
+                at,
+                &|line| {
+                    plugin_files(line, shell)
+                        .into_iter()
+                        .map(str::to_owned)
+                        .collect()
+                },
+                out,
+            );
         }
     }
 }
 
 /// 收集 `node` 中各字符串引用的路径，字符串可以在数组或按系统分组的对象之内。
-fn collect_paths(node: &Node, steps: Vec<Step>, shell: bool, out: &mut Vec<(Vec<Step>, String)>) {
+fn collect_paths(
+    node: &Node,
+    steps: Vec<Step>,
+    paths: &dyn Fn(&str) -> Vec<String>,
+    out: &mut Vec<(Vec<Step>, String)>,
+) {
     if let Some(text) = node.as_str() {
-        for path in plugin_files(text, shell) {
-            out.push((steps.clone(), path.to_owned()));
+        for path in paths(text) {
+            out.push((steps.clone(), path));
         }
     } else if let Some(members) = node.members() {
         for member in members
@@ -220,13 +252,13 @@ fn collect_paths(node: &Node, steps: Vec<Step>, shell: bool, out: &mut Vec<(Vec<
         {
             let mut at = steps.clone();
             at.push(Step::Key(member.0.key.clone()));
-            collect_paths(member.1, at, shell, out);
+            collect_paths(member.1, at, paths, out);
         }
     } else if let Some(items) = node.items() {
         for (index, item) in items.iter().enumerate() {
             let mut at = steps.clone();
             at.push(Step::Index(index));
-            collect_paths(item, at, shell, out);
+            collect_paths(item, at, paths, out);
         }
     }
 }

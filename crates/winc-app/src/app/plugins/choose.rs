@@ -27,6 +27,10 @@ fn choice_field(index: usize, item: &Candidate, checked: bool) -> PluginInputFie
                 ),
                 None => t!("settings-plugin-choose-detail", id = id, version = version),
             };
+            let description = match plugin.download_line() {
+                Some(line) => format!("{description} · {line}"),
+                None => description.to_owned(),
+            };
             (plugin.name.clone(), description, None)
         }
         Err(reason) => (item.folder.clone(), String::new(), Some(reason.clone())),

@@ -13,10 +13,12 @@ use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering};
 use std::sync::{OnceLock, RwLock};
 
-use fluent_bundle::FluentResource;
 use fluent_bundle::concurrent::FluentBundle;
+use fluent_bundle::{FluentResource, FluentValue};
 use unic_langid::LanguageIdentifier;
 
+#[doc(hidden)]
+pub use catalog::message_id;
 #[doc(hidden)]
 pub use fluent_bundle::FluentArgs;
 pub use locale::{Locale, LocaleChoice};
@@ -181,7 +183,7 @@ fn bundle(locale: Locale) -> &'static Bundle {
         // 隔离符会作为不可见字符进入复制的文本和宽度计算。
         bundle.set_use_isolating(false);
         for (file, source) in catalog::sources(locale) {
-            let resource = FluentResource::try_new((*source).to_owned())
+            let resource = FluentResource::try_new(source)
                 .unwrap_or_else(|(_, errors)| panic!("{}/{file}.ftl：{errors:?}", locale.tag()));
             bundle
                 .add_resource(resource)
@@ -208,18 +210,31 @@ pub const PLATFORM: &str = if cfg!(target_os = "macos") {
 /// 总是额外带上 [`PLATFORM`]。当前语言缺少该消息时回退到 [`Locale::FALLBACK`] 与
 /// [`Locale::SOURCE`]；都没有时返回 `id` 本身，使界面上出现可辨认的 id 而不是空白。
 fn lookup_active(id: &str, args: Option<&FluentArgs>) -> String {
-    let mut all = FluentArgs::new();
-    all.set("platform", PLATFORM);
+    let mut all = arguments(args.map_or(0, |args| args.iter().size_hint().0));
     for (name, value) in args.into_iter().flat_map(FluentArgs::iter) {
-        all.set(name.to_owned(), value.clone());
+        all.set(name, value.clone());
     }
+    resolve(id, &all)
+}
+
+/// 按调用点的参数个数预留空间，先填入平台名。
+#[doc(hidden)]
+pub fn arguments<'a>(count: usize) -> FluentArgs<'a> {
+    let mut args = FluentArgs::with_capacity(count + 1);
+    args.set("platform", PLATFORM);
+    args
+}
+
+/// 使用已包含平台名的参数表查找并格式化消息。
+#[doc(hidden)]
+pub fn resolve(id: &str, all: &FluentArgs) -> String {
     if HAS_EXTERNAL.load(Ordering::Acquire)
         && let Ok(guard) = EXTERNAL.read()
         && let Some(ext) = guard.as_ref()
         && let Some(pattern) = ext.bundle.get_message(id).and_then(|m| m.value())
     {
         let mut errors = Vec::new();
-        let text = ext.bundle.format_pattern(pattern, Some(&all), &mut errors);
+        let text = ext.bundle.format_pattern(pattern, Some(all), &mut errors);
         if errors.is_empty() {
             return text.into_owned();
         }
@@ -233,7 +248,7 @@ fn lookup_active(id: &str, args: Option<&FluentArgs>) -> String {
         let bundle = bundle(locale);
         if let Some(pattern) = bundle.get_message(id).and_then(|message| message.value()) {
             let mut errors = Vec::new();
-            let text = bundle.format_pattern(pattern, Some(&all), &mut errors);
+            let text = bundle.format_pattern(pattern, Some(all), &mut errors);
             debug_assert!(errors.is_empty(), "{}：{id}：{errors:?}", locale.tag());
             return text.into_owned();
         }
@@ -242,10 +257,19 @@ fn lookup_active(id: &str, args: Option<&FluentArgs>) -> String {
     id.to_owned()
 }
 
-/// 在当前语言中查找消息 `id` 并代入 `args`，供 [`t!`] 的带参数形式调用。
+/// 在当前语言中查找消息 `id` 并代入 `args`。
 #[doc(hidden)]
 pub fn format(id: &str, args: &FluentArgs) -> String {
     lookup_active(id, Some(args))
+}
+
+/// 单个参数与平台名直接放入同一张参数表，各调用点共用构造和释放参数表的代码。
+#[doc(hidden)]
+#[inline(never)]
+pub fn format_one<'a>(id: &str, name: &'static str, value: impl Into<FluentValue<'a>>) -> String {
+    let mut all = arguments(1);
+    all.set(name, value);
+    resolve(id, &all)
 }
 
 /// 不带参数的消息在一处调用点上的查找结果，每种内置语言各占一个槽位，供 [`t!`] 调用。
@@ -299,11 +323,14 @@ impl Slot {
 macro_rules! t {
     ($id:literal) => {{
         static SLOT: $crate::Slot = $crate::Slot::new();
-        SLOT.get($id)
+        SLOT.get(const { $crate::message_id($id) })
+    }};
+    ($id:literal, $name:ident = $value:expr $(,)?) => {{
+        $crate::format_one(const { $crate::message_id($id) }, stringify!($name), $value)
     }};
     ($id:literal, $($name:ident = $value:expr),+ $(,)?) => {{
-        let mut args = $crate::FluentArgs::new();
+        let mut args = $crate::arguments([$(stringify!($name)),+].len());
         $(args.set(stringify!($name), $value);)+
-        $crate::format($id, &args)
+        $crate::resolve(const { $crate::message_id($id) }, &args)
     }};
 }

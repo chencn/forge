@@ -1,7 +1,9 @@
 //! 插件按钮与命令不显示的原因。决定显示与否的各处判断直接给出这些原因，插件设置页据此说明
 //! 每个按钮和命令为何不显示。
 
+use sha2::{Digest, Sha256};
 use std::path::{Path, PathBuf};
+use winc_config::Json;
 use winc_config::plugin::{Platform, Platforms, When};
 
 use super::*;
@@ -31,6 +33,8 @@ pub(in crate::app) enum Clause {
 /// 命令在当前目标处不能运行的原因。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(in crate::app) enum Need {
+    /// 命令引用 Git 变量，当前不在提供这些值的 Git 菜单中。
+    Git,
     /// 命令引用目标文件，当前没有目标文件。
     File,
     /// 命令引用选中的多个文件，当前没有这样的目标。
@@ -39,6 +43,8 @@ pub(in crate::app) enum Need {
     Selection,
     /// 命令读取或写入文本文档，当前没有文本文档。
     Document,
+    /// 命令读取围栏代码块，目标不是 Markdown 文档。
+    Markdown,
     /// 命令引用光标或选区的行号或列号，当前没有打开的文件。
     Line,
     /// 命令引用项目目录，当前没有打开项目。
@@ -143,16 +149,18 @@ pub(super) fn blocked(
         return Some(Blocked::Duplicate);
     }
     if !plugin.development
-        && state
+        && (state
             .plugin_source(&manifest.id)
             .and_then(winc_config::PluginSource::registry_status)
             == Some(&winc_config::RegistryStatus::Blocked)
+            || super::risks::is_blocked(&manifest.id, state.plugin_source(&manifest.id)))
     {
         return Some(Blocked::Revoked);
     }
     if !manifest.compatible {
         return Some(Blocked::Incompatible);
     }
+    let global_set = global.contains_key(&manifest.id);
     let global = global.get(&manifest.id).copied().unwrap_or(false);
     let requested = project.and_then(|project| {
         let active = project.active.get(&manifest.id)?;
@@ -163,10 +171,13 @@ pub(super) fn blocked(
     if !global && !loading && !matches!(requested, Some((_, true))) {
         return Some(Blocked::Off);
     }
+    // 官方插件自动安装时的批准只用于其工具，不能直接放行项目的启用请求。
+    let tools_only_approval = official::provides(plugin, state) && !global_set;
     let key = plugin.approval_key(&manifest.id);
-    if state
-        .plugin_grants(key, &manifest.version, &manifest.permissions)
-        .is_none()
+    if tools_only_approval
+        || state
+            .plugin_grants(key, &manifest.version, &manifest.permissions)
+            .is_none()
     {
         return Some(Blocked::NotApproved);
     }
@@ -176,7 +187,16 @@ pub(super) fn blocked(
     match requested {
         Some((root, true)) => {
             let key = project_switch_key(root, &manifest.id);
-            let allowed = global || state.command_approved(&key, PROJECT_ALLOWED);
+            let allowed = global
+                || state.command_approved(
+                    &key,
+                    &project_allowed(
+                        &plugin.folder,
+                        plugin.development,
+                        &manifest.version,
+                        &manifest.permissions,
+                    ),
+                );
             (!allowed).then_some(Blocked::ProjectPending)
         }
         Some((_, false)) if global => Some(Blocked::ProjectOff),
@@ -185,8 +205,24 @@ pub(super) fn blocked(
     }
 }
 
-/// 用户允许项目开启插件时记下的值。
-pub(super) const PROJECT_ALLOWED: &str = "on";
+/// 项目启用决定与已批准的插件实例一致；旧的无身份 `on` 需重新确认。
+pub(super) fn project_allowed(
+    folder: &Path,
+    development: bool,
+    version: &str,
+    permissions: &[Permission],
+) -> String {
+    let scope = Json::Array(vec![
+        Json::Bool(development),
+        Json::String(version.to_owned()),
+        Json::Array(permissions.iter().map(Permission::to_json).collect()),
+    ]);
+    let mut hash = Sha256::new();
+    hash.update(folder.as_os_str().as_encoded_bytes());
+    hash.update([0]);
+    hash.update(scope.compact());
+    format!("on:{:x}", hash.finalize())
+}
 
 /// 返回记录用户是否允许项目 `root` 开启插件 `id` 的键。项目设置来自目录中的文件，开启用户已
 /// 关闭的插件须经用户同意。
@@ -262,12 +298,18 @@ fn clause_text(clause: Clause, when: &When, languages: &[&winc_syntax::Language]
 }
 
 /// 返回命令不能运行的原因 `need` 的说明。`command` 为该命令，`languages` 为可用的语言。
-fn need_text(need: Need, command: &PluginCommand, languages: &[&winc_syntax::Language]) -> String {
+pub(super) fn need_text(
+    need: Need,
+    command: &PluginCommand,
+    languages: &[&winc_syntax::Language],
+) -> String {
     match need {
+        Need::Git => t!("settings-plugin-hidden-git").to_owned(),
         Need::File => t!("settings-plugin-hidden-file").to_owned(),
         Need::Targets => t!("settings-plugin-hidden-targets").to_owned(),
         Need::Selection => t!("settings-plugin-hidden-selection").to_owned(),
         Need::Document => t!("settings-plugin-hidden-document").to_owned(),
+        Need::Markdown => t!("settings-plugin-hidden-markdown").to_owned(),
         Need::Line => t!("settings-plugin-hidden-line").to_owned(),
         Need::Root => t!("settings-plugin-hidden-root").to_owned(),
         Need::HostOs => t!("settings-plugin-hidden-host-os").to_owned(),

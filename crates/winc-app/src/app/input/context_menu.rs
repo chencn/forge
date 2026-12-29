@@ -6,6 +6,7 @@
 
 use std::path::{Path, PathBuf};
 use winc_editor::encoding::CHOICES;
+use winc_editor::panes::Axis;
 
 #[cfg(target_os = "macos")]
 use cpui_render::Snapshot;
@@ -25,6 +26,7 @@ use winc_layout::hit;
 mod block;
 mod checks;
 mod command_label;
+mod font_samples;
 mod labels;
 mod menu_icon;
 mod menus;
@@ -40,6 +42,8 @@ pub use target::MenuTarget;
 
 pub(crate) use block::BlockOp;
 use command_label::command_label;
+pub(crate) use font_samples::{FontSample, FontSamples};
+use labels::submenu_lead;
 pub(crate) use menu_icon::MenuIcon;
 pub use menus::*;
 pub(crate) use popup::{
@@ -88,6 +92,8 @@ const MENU_ICON: (f32, f32) = (15.0, 12.0);
 /// 菜单打开期间，按钮绘制为按下的样子。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MenuButton {
+    /// 插件页面的下拉选择框。
+    PageSelect,
     /// 侧栏顶部的项目名。
     Project,
     /// 提交视图标题行的「⋯」。
@@ -104,10 +110,14 @@ pub enum MenuButton {
     Bar(BarButtonId),
     /// 插件列表顶部的「添加插件」。
     AddPlugin,
+    /// 插件列表顶部的分类筛选按钮。
+    PluginCategory,
     /// 插件设置页标题行的「⋯」，参数为安装列表中的序号。
     PluginMenu(usize),
     /// 标签栏无法容纳全部标签时显示在最右端的「⌄」。
     TabList,
+    /// 表格预览底栏最左侧的「全部表」列表图标按钮。
+    TableSheets,
     /// 编辑区有终端时标签栏的「+」：新建文件或终端。
     NewTab,
     /// 查找条或全局搜索的搜索历史下拉按钮（`true` 为全局搜索）。
@@ -120,6 +130,10 @@ pub enum MenuButton {
     RunMore,
     /// 终端面板标签栏上「+」右边选 shell 的按钮。
     TerminalShells,
+    /// 辅助栏右上角的「⋯」更多菜单按钮。
+    TerminalMore,
+    /// 右侧窄栏竖向模式下，顶栏左侧展开终端会话列表的下拉胶囊。
+    TerminalPicker,
     /// 状态栏路径中的第几段（从 0 起）。
     Crumb(usize),
     /// 状态栏右侧的缩进、行尾等项。
@@ -129,6 +143,8 @@ pub enum MenuButton {
 /// 菜单中的一条命令。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MenuCommand {
+    /// 插件页面下拉菜单中的选项序号。
+    PageOption(usize),
     /// 插件提供的菜单命令。
     PluginContribution(usize),
     /// 插件工具栏「更多」菜单中的按钮，参数为打开菜单时记下的按钮标识的序号。
@@ -145,6 +161,8 @@ pub enum MenuCommand {
     PickDevelopmentPluginFolder,
     /// 打开新建插件的对话框。
     NewPlugin,
+    /// 打开新建代码插件的对话框。
+    NewCodePlugin,
     /// 用文件管理器打开已安装插件的父目录。
     OpenPluginsFolder,
     /// 从社区插件列表安装插件。
@@ -165,14 +183,26 @@ pub enum MenuCommand {
     ViewPluginChangelog,
     /// 用文件管理器打开插件目录。
     OpenPluginFolder,
+    /// 停止代码插件的进程并重新启动。
+    RestartPluginProcess,
+    /// 打开代码插件的输出记录。
+    ShowPluginProcessLog,
     /// 移除插件。
     RemovePlugin,
+    /// 举报已安装的插件。
+    ReportPlugin,
+    /// 举报市场中的插件。
+    ReportCommunityPlugin,
     /// 更改一项插件权限。
     PluginGrant(usize, bool),
     /// 选择一项插件设置值。
     PluginChoice(usize),
+    /// 插件列表筛选的分类，`None` 为全部分类。
+    PluginCategory(Option<winc_config::plugin::Category>),
     /// 带 `discover` 的选项菜单中的一项。
     PluginPick(usize),
+    /// 「打开方式」子菜单中的一项：0 为文本编辑器，其余为打开该文件的第几个插件页面（从 1 起）。
+    OpenWith(usize),
     NewFile,
     NewFolder,
     /// 把一个目录加为窗口的附加目录。
@@ -226,7 +256,7 @@ pub enum MenuCommand {
     /// 文件树里多选时：在编辑区打开选中的各个文件（目录跳过）；搜索结果里：打开这一行所在的
     /// 文件，匹配行还选中这一处。
     OpenFiles,
-    /// 文件树里正好选中两个文件时：并排比较它们。
+    /// 文件树或标签栏里正好选中两个文件时，并排比较它们。
     CompareFiles,
     /// 保存右键点击的标签。
     Save,
@@ -279,6 +309,8 @@ pub enum MenuCommand {
     RevealInTree,
     /// 标签列表：切换到指定标签，参数为 `documents` 的下标。
     ShowTab(usize),
+    /// 表格预览底栏「全部表」菜单：切换到指定工作表/数据表，参数为 `sheets` 的下标。
+    ShowTableSheet(usize),
     /// LaTeX 编译的错误列表：打开出错的文件并跳到那一行，参数为第几个错误。
     LatexProblem(usize),
     /// 启动当前文档的语言服务器。
@@ -295,6 +327,8 @@ pub enum MenuCommand {
     LspLogOf(usize),
     /// 列出所有运行中服务器的诊断。
     LspProblems,
+    /// 安装提供此语言的服务器的官方插件。
+    LspInstallPlugin,
     /// 停用此项目的语言服务器：停止服务器并清除启用记录，再次打开时重新询问。
     LspRevoke,
     /// 不再为此项目显示语言服务器启动提示。
@@ -357,6 +391,8 @@ pub enum MenuCommand {
     OpenInNewWindow,
     /// 标签菜单：把标签连同未保存的修改移到新窗口。
     MoveToNewWindow,
+    /// 标签菜单：在新窗口中打开标签副本，保留原窗口中的标签。
+    CopyToNewWindow,
     /// 将选中的标签移到另一个已打开的窗口。
     MoveToOtherWindow,
     OpenFolder,
@@ -527,6 +563,8 @@ pub enum MenuCommand {
     OutlinePosition(winc_config::OutlinePosition),
     /// 大纲标题行、大纲标签菜单中的一项：把大纲移到文件树下方或某个辅助栏。
     MoveOutline(winc_config::OutlinePosition),
+    /// 大纲、插件收缩栏标题行菜单中的一项：显示或关闭大纲。
+    ToggleOutline,
     /// 辅助标签菜单中的一项：把这个辅助标签移到右侧（`true`）或下方的辅助栏。
     MoveAuxTabs(bool),
     /// 设置中终端「位置」菜单的一项：`true` 为右侧，`false` 为底部。
@@ -564,9 +602,9 @@ pub enum MenuCommand {
     ToolRemove,
     /// 停用这种语言的工具或语言服务器。
     ToolDisable,
-    /// 设置中某种语言的语言服务器：内置服务器，参数为 [`winc_lsp::SERVERS`] 中的序号（从 0 起）。
+    /// 设置中某种语言的语言服务器：参数为 `App::lsp_choices` 中从 0 起的序号。
     LspServerChoice(usize),
-    /// 设置中某种语言的语言服务器：删除配置的命令，恢复按内置顺序选取。
+    /// 设置中某种语言的语言服务器：删除配置的命令，恢复按插件声明的顺序选取。
     LspDefault,
     /// 设置中某种语言的语言服务器：添加一个与主服务器同时运行的服务器。
     LspAddServer,
@@ -629,12 +667,22 @@ pub enum MenuCommand {
     GitSkip,
     /// 对分支列表里第几个分支做的事。
     GitBranch(crate::app::git::branch::BranchOp, usize),
-    /// 提交视图里的文件：打开它和 `HEAD` 的差异。
+    /// 提交视图里的文件：打开它和 `HEAD` 的差异。逐行追溯中的一行：打开所属提交对文件的改动。
     GitShowDiff,
+    /// 逐行追溯中的一行：在日志中选中所属的提交。
+    BlameShowCommit,
     /// 提交视图里的文件：在编辑区打开文件本身。
     GitOpenFile,
+    /// 变更列表模式下从文件右键添加到 Git（`git add`）。
+    GitAddFile,
+    /// 变更列表模式下从文件右键提交此文件（切到提交面板、仅勾选此文件并聚焦输入框）。
+    GitCommitFile,
     /// 提交视图里的文件：回滚这一个文件（先确认）。
     GitRollbackFile,
+    /// 提交视图里的冲突文件：整份采用当前（`Ours`）或传入（`Theirs`）版本并标记为已解决（先确认）。
+    GitResolveConflict(winc_editor::git::ConflictSide),
+    /// 提交视图里的冲突文件：将冲突标记已清除的文件直接标记为已解决（`git add`）。
+    GitMarkResolved,
     /// 提交视图：储藏选中的文件（先输入说明）。
     GitStashFiles,
     /// 提交视图、文件树：把未跟踪的文件或目录按给定的范围加入 `.gitignore` 或
@@ -812,6 +860,10 @@ pub enum MenuCommand {
     TreeCollapseAll,
     /// 文件树工具栏的「⋯」：定位当前文件。
     TreeLocate,
+    /// 文件树工具栏的「⋯」：显示或隐藏「已打开的编辑器」面板。
+    ToggleOpenEditors,
+    /// 文件树工具栏的「⋯」：启用或关闭「大纲」面板（联动设置 `editor.outline`）。
+    ToggleOutlineSection,
     /// 打开文件树的过滤框。
     TreeFilter,
     SelectAll,
@@ -845,8 +897,8 @@ pub enum MenuCommand {
     /// 标签栏「+」菜单中的一个 shell（`App::terminal_shell_list` 中的序号）：用它在当前窗格
     /// 新建终端。
     NewEditorTerminalShell(usize),
-    /// 终端：拆分标签，新终端在当前终端的目录里启动。
-    SplitTerminal,
+    /// 终端：拆分标签，新终端在当前终端的目录里启动。方向为空时跟随停靠位置。
+    SplitTerminal(Option<Axis>),
     /// 终端：向右分栏（面板在下方时）。
     MoveTerminalRight,
     /// 终端：向下分栏（面板在右侧时）。
@@ -862,6 +914,8 @@ pub enum MenuCommand {
     CloseTerminal,
     /// 终端标签：关闭其他终端标签。
     CloseOtherTerminals,
+    /// 右侧窄栏下拉终端列表：切到第 `0` 个标签（若拆分则切到第 `1` 个窗格）。
+    PickTerminal(usize, Option<usize>),
     /// 终端：右键点着的命令块的命令行。
     CopyCommand,
     /// 终端：右键点着的命令块的整段输出。
@@ -913,6 +967,7 @@ impl MenuCommand {
             MenuCommand::PluginContribution(_)
                 | MenuCommand::PluginButton(_)
                 | MenuCommand::CustomizeSnippet(_)
+                | MenuCommand::OpenWith(_)
         )
     }
 
@@ -949,6 +1004,7 @@ impl MenuCommand {
             MenuCommand::MoveToSplitRight => Action::MoveToSplitRight,
             MenuCommand::MoveToSplitDown => Action::MoveToSplitDown,
             MenuCommand::MoveToNewWindow => Action::MoveToNewWindow,
+            MenuCommand::CopyToNewWindow => Action::CopyToNewWindow,
             MenuCommand::MoveToOtherWindow => Action::MoveToOtherWindow,
             MenuCommand::ReadOnly(_) => Action::ToggleReadOnly,
             MenuCommand::ReadOnlyAll(_) => Action::ToggleReadOnlyAll,
@@ -971,7 +1027,9 @@ impl MenuCommand {
             MenuCommand::OpenFile => Action::OpenFile,
             MenuCommand::NewEditorTerminal => Action::NewEditorTerminal,
             MenuCommand::NewSshTerminal => Action::NewSshTerminal,
-            MenuCommand::SplitTerminal => Action::SplitTerminal,
+            MenuCommand::SplitTerminal(None) => Action::SplitTerminal,
+            MenuCommand::SplitTerminal(Some(Axis::Row)) => Action::SplitTerminalRight,
+            MenuCommand::SplitTerminal(Some(Axis::Column)) => Action::SplitTerminalDown,
             MenuCommand::MoveTerminalRight | MenuCommand::MoveTerminalDown => {
                 Action::MoveTerminalToGroup
             }
@@ -1044,35 +1102,51 @@ impl MenuCommand {
     }
 }
 
-/// 右键点击时记录的预览链接文字和可复制的地址。
+/// 右键点击时记录的预览链接文字、可复制的地址和解析出的本地文件路径。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MarkdownMenuLink {
     text: std::sync::Arc<str>,
     url: Option<String>,
+    path: Option<PathBuf>,
 }
 
 impl MarkdownMenuLink {
     fn at(app: &App, x: f32, y: f32) -> Option<Self> {
         let index = app.markdown_link_at(x, y)?;
-        let (_, url, text, _) = app.hits.markdown_links.get(index)?;
+        let (_, raw_url, text, _) = app.hits.markdown_links.get(index)?;
         let text = text.clone()?;
         // 脚注的地址和 EPUB 的书内锚点由预览生成，只复制显示的文字。
-        let footnote = url
+        let footnote = raw_url
             .strip_prefix("#fn-")
-            .or_else(|| url.strip_prefix("#fnref-"))
+            .or_else(|| raw_url.strip_prefix("#fnref-"))
             .is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()));
-        let book_anchor = url.starts_with('#')
+        let book_anchor = raw_url.starts_with('#')
             && app
                 .editor
                 .active()
                 .is_some_and(|doc| doc.unsupported == Some(winc_editor::Unsupported::Epub));
-        let url = url
+        let path = (!footnote && !book_anchor)
+            .then(|| app.resolve_link_path(raw_url))
+            .flatten();
+        let url = raw_url
             .strip_prefix(winc_preview::markdown::syntax::WIKI)
-            .unwrap_or(url);
+            .unwrap_or(raw_url);
         Some(Self {
             text,
             url: (!footnote && !book_anchor).then(|| url.to_owned()),
+            path,
         })
+    }
+}
+
+impl App {
+    /// 将链接地址（含维基链接和相对/本地路径）解析为目标文件路径；外链或页内锚点返回 `None`。
+    pub(in crate::app) fn resolve_link_path(&self, url: &str) -> Option<PathBuf> {
+        if let Some(name) = url.strip_prefix(winc_preview::markdown::syntax::WIKI) {
+            return self.wiki_target(name);
+        }
+        let doc = self.editor.active()?.path.as_deref()?;
+        crate::app::preview::markdown::local_target(doc, url)
     }
 }
 
@@ -1081,6 +1155,8 @@ impl MarkdownMenuLink {
 /// 菜单项是否打勾、显示什么文字都根据该目标计算。
 #[derive(Debug, Clone)]
 pub struct ContextMenu {
+    /// 文件打开方式的菜单快照。
+    pub(in crate::app) providers: Option<Box<crate::app::plugins::file_pages::Providers>>,
     /// 菜单作用的目标。
     pub target: MenuTarget,
     /// 日志菜单打开时的仓库。
@@ -1096,6 +1172,8 @@ pub struct ContextMenu {
     pub branches: Vec<winc_editor::git::Branch>,
     /// 弹出菜单时的储藏列表：菜单项中的储藏下标按此列表解释，记录规则同 `branches`。
     pub stashes: Vec<winc_editor::git::Stash>,
+    /// 弹出菜单时的标签列表：菜单项中的标签下标按此列表解释，记录规则同 `branches`。
+    pub tags: Vec<String>,
     /// 没有系统菜单时在窗口里画出来的菜单；用系统菜单时为 `None`。
     pub popup: Option<PopupMenu>,
 }
@@ -1110,4 +1188,110 @@ fn tree_tool_of(command: MenuCommand) -> Option<TreeTool> {
         MenuCommand::TreeLocate => TreeTool::Locate,
         _ => return None,
     })
+}
+
+impl App {
+    /// 文件树工具栏「⋯」的菜单：列出收起的各个工具，以及「已打开的编辑器」「大纲」等视图开关。
+    ///
+    /// 有收起的工具时把视图开关收进「视图」子菜单，避免顶层菜单把不可勾选的操作项与可勾选的视图
+    /// 开关混排在一起；工具全部展开时直接列出视图开关。
+    fn tree_tools_menu(&self) -> Vec<MenuEntry> {
+        let mut entries: Vec<MenuEntry> = winc_layout::folded_tools(self.hits.tree_tools.len())
+            .iter()
+            .map(|&tool| {
+                let command = match tool {
+                    TreeTool::NewFile => MenuCommand::NewFile,
+                    TreeTool::NewFolder => MenuCommand::NewFolder,
+                    TreeTool::Refresh => MenuCommand::TreeRefresh,
+                    TreeTool::CollapseAll => MenuCommand::TreeCollapseAll,
+                    TreeTool::Locate => MenuCommand::TreeLocate,
+                };
+                MenuEntry::Item(command, true)
+            })
+            .collect();
+        let mut views = vec![MenuEntry::Item(MenuCommand::ToggleOpenEditors, true)];
+        if self.config.outline_position.unwrap_or_default() == winc_config::OutlinePosition::Sidebar
+        {
+            views.push(MenuEntry::Item(MenuCommand::ToggleOutlineSection, true));
+        }
+        if entries.is_empty() {
+            views
+        } else {
+            entries.push(MenuEntry::Separator);
+            entries.push(MenuEntry::Submenu(
+                winc_i18n::t!("menu-view").to_owned(),
+                views,
+            ));
+            entries
+        }
+    }
+
+    /// 处理对项目名的点击：在项目名下方弹出最近项目菜单。
+    pub(in crate::app) fn open_project_menu(&mut self) {
+        self.git_discover();
+        self.git_scan_repositories();
+        let hit = self.hits.project;
+        self.open_button_menu(MenuButton::Project, MenuTarget::Project, menu_below(hit));
+    }
+
+    /// 从按钮 `button` 上弹出 `target` 的菜单（在 `at` 处，见 [`App::open_context_menu`]）：系统
+    /// 菜单开着期间按钮画成按下的样子，菜单关掉以后还原。
+    pub(in crate::app) fn open_button_menu(
+        &mut self,
+        button: MenuButton,
+        target: MenuTarget,
+        at: (f32, f32),
+    ) {
+        self.overlays.menu_button = Some(button);
+        self.open_context_menu(target, at);
+        // 窗口内的菜单或 macOS 上延后弹出的系统菜单还开着，关掉时再放开按钮。
+        if self.popup().is_none() && !self.overlays.has_native_menu() {
+            self.overlays.menu_button = None;
+        }
+        self.request_redraw();
+    }
+
+    /// 三栏合并/审阅的左右只读栏菜单：只提供「复制」和该栏的「逐行追溯」。
+    fn merge_side_menu(&self, id: DocumentId, part: usize) -> Vec<MenuEntry> {
+        let mut menu = vec![MenuEntry::Item(
+            MenuCommand::Copy,
+            self.merge_side_has_selection(part / 2),
+        )];
+        let can_blame = self.merge_panes_for(id).is_some_and(|panes| {
+            panes.kind == crate::app::git::merge::PanesKind::Review
+                || panes.sides[part / 2].blame.is_some()
+        });
+        if can_blame {
+            menu.extend([
+                MenuEntry::Separator,
+                MenuEntry::Item(MenuCommand::MergeBlame(part), true),
+            ]);
+        }
+        menu
+    }
+
+    /// 返回预览/所见即所得 Markdown 菜单顶部的链接复制项与本地文件快捷项。
+    fn markdown_link_menu_for(&self, link: Option<&MarkdownMenuLink>) -> Vec<MenuEntry> {
+        let file_entries = link
+            .and_then(|l| l.path.as_deref())
+            .map(|path| self.local_file_link_menu(path))
+            .unwrap_or_default();
+        markdown_link_menu(link, file_entries)
+    }
+
+    /// 返回指向本地/工作区文件的链接右键菜单项。
+    fn local_file_link_menu(&self, path: &Path) -> Vec<MenuEntry> {
+        let remote = winc_backend::is_remote(path);
+        let exists = if remote {
+            self.known_folder(path).is_some()
+        } else {
+            winc_backend::fs::metadata(path).is_ok()
+        };
+        let in_workspace = self
+            .editor
+            .workspace
+            .as_ref()
+            .is_some_and(|ws| ws.folder_of(path).is_some());
+        local_file_link_entries(exists, remote, in_workspace)
+    }
 }

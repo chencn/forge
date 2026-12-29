@@ -9,7 +9,7 @@ use super::{Shared, Vim};
 use crate::command::{Shape, TextObject};
 use crate::host::{Host, Message};
 use crate::object::{self, At};
-use crate::operator::{self, Range, Region};
+use crate::operator::{Range, Region};
 use crate::parser::Command;
 use crate::text;
 
@@ -93,7 +93,7 @@ impl Vim {
         let text = host.text();
         let replace = |(from, to): (usize, usize), inserted: String| Change {
             start: from,
-            removed: operator::normalized(text.substring(from, to)),
+            removed: text.substring(from, to),
             inserted,
         };
         let changes = vec![replace(pair.close, close), replace(pair.open, open)];

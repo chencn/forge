@@ -111,6 +111,19 @@ pub struct BlameFile {
     pub previous: Option<(String, PathBuf)>,
 }
 
+impl BlameFile {
+    /// 返回仓库 `root` 中的历史路径 `relative` 对应的绝对路径。
+    ///
+    /// Windows 上远端的名字要转义后才能成为虚拟路径的分段（见 [`winc_backend::join`]）。
+    pub fn path_in(root: &Path, relative: &Path) -> PathBuf {
+        if cfg!(windows) && winc_backend::is_remote(root) {
+            let relative = relative.to_string_lossy().replace('\\', "/");
+            return winc_backend::join(root, &relative);
+        }
+        root.join(relative)
+    }
+}
+
 /// 逐行追溯里的一次提交。
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct BlameCommit {
@@ -236,7 +249,7 @@ impl Git {
         cancel: &Cancel,
     ) -> Result<Option<BlamePatch>, String> {
         let mut command = self.command(root);
-        let path = slash_path(root, &root.join(&file.path))?;
+        let path = slash_path(root, &BlameFile::path_in(root, &file.path))?;
         let options = [
             "--no-color",
             "--no-ext-diff",
@@ -251,7 +264,7 @@ impl Git {
             "--output-indicator-context= ",
         ];
         if let Some((parent, from)) = &file.previous {
-            let from = slash_path(root, &root.join(from))?;
+            let from = slash_path(root, &BlameFile::path_in(root, from))?;
             command
                 .args(["diff"])
                 .args(options)

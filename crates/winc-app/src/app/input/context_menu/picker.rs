@@ -39,11 +39,13 @@ impl App {
         popup.line = Some((hit.y, hit.bottom()));
         self.overlays.menu_button = Some(MenuButton::Project);
         self.overlays.context_menu = Some(ContextMenu {
+            providers: None,
             target: MenuTarget::Project,
             entries: Vec::new(),
             recent: Vec::new(),
             branches: Vec::new(),
             stashes: Vec::new(),
+            tags: Vec::new(),
             popup: Some(popup),
             log_root: None,
         });
@@ -70,7 +72,7 @@ impl App {
             .as_mut()
             .and_then(|menu| menu.popup.as_mut())
         {
-            popup.replace_rows(rows);
+            popup.replace_rows(rows, self.pointer.mouse);
         }
         self.request_redraw();
     }

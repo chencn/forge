@@ -131,6 +131,8 @@ enum Check {
     /// 语言中、上一行是返回类型时算（[`return_type_above`]）；只看一行时不算。函数体内的语句
     /// 都有缩进，顶格的 `parse(…);` 前面又是返回类型时只能是原型，不是调用。
     ReturnTypeAbove,
+    /// 带修饰词的字段和属性：排除 `class`/`interface`/`extends`/`implements` 等类型声明头或继承子句。
+    ModifiedField,
     /// 多行枚举的成员必须位于 `enum` 块内（[`in_enum`]），以区别逐行书写的实参；只看一行时不检查。
     Enumerator,
 }
@@ -217,9 +219,15 @@ fn forms(name: &str, local: bool) -> Vec<(String, Form)> {
         // 带修饰词的字段和属性：`private final Map<K, V> cache = …`、
         // `public string Name { get; }`、TypeScript 的 `readonly size?: number`、Dart 的
         // `final count = 0`。
-        declaration(format!(
-            r"^\s*(?:(?:public|private|protected|internal|static|final|readonly|const|volatile|transient|late|required|abstract|override|declare)\s+)+(?:[\w<>\[\],.?]+\s+)*?{sigil}(?P<NAME>{escaped})\??\s*(?:[:=;{{]|$)"
-        )),
+        (
+            format!(
+                r"^\s*(?:(?:public|private|protected|internal|static|final|readonly|const|volatile|transient|late|required|abstract|override|declare)\s+)+(?:[\w<>\[\],.?]+\s+)*?{sigil}(?P<NAME>{escaped})\??\s*(?:[:=;{{]|$)"
+            ),
+            Form {
+                kind: Kind::Declaration,
+                check: Check::ModifiedField,
+            },
+        ),
         // 返回类型是基本类型的方法，左花括号可以在下一行（C#、Java、C++）：`void Update()`。
         declaration(format!(
             r"^\s*(?:void|int|bool|boolean|string|float|double|long|char|short|byte|auto|unsigned)\s+[*&]*(?P<NAME>{escaped})\s*\("
@@ -546,6 +554,24 @@ impl Finder {
                 only_names(line, before.len() - before.trim_start().len(), name.end())
             }
             Check::CDeclaration => not_a_type(before) || refers(before),
+            Check::ModifiedField => before.split_whitespace().any(|word| {
+                matches!(
+                    word,
+                    "class"
+                        | "interface"
+                        | "enum"
+                        | "record"
+                        | "struct"
+                        | "union"
+                        | "trait"
+                        | "object"
+                        | "extends"
+                        | "implements"
+                        | "permits"
+                        | "throws"
+                        | "with"
+                )
+            }),
             Check::None | Check::UntypedFunction | Check::ReturnTypeAbove | Check::Enumerator => {
                 false
             }

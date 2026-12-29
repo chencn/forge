@@ -4,7 +4,7 @@
 //! 上一次提交（未推送时可撤销），最下面是提交卡片（提交信息 2 至 8 行，「修改上次提交」和「提交
 //! ⌄」）。勾选式（默认）分「冲突」「更改」「未跟踪的文件」三组，提交勾选的文件；暂存区视图分
 //! 「冲突」「暂存的更改」「更改」三组，提交暂存区的内容。冲突未解决时拒绝提交；选中文件时在预览
-//! 标签中打开差异。
+//! 标签中打开差异，未跟踪的文件打开文件本身。
 //! 绘制在 `view/git/commit.rs`，点击区域见 `commit_hits`。
 
 mod actions;
@@ -41,7 +41,7 @@ mod others;
 mod parts;
 mod picks;
 mod selection;
-pub(crate) use others::{OtherGroup, OtherRow};
+pub(crate) use others::{OtherGroup, OtherRow, OtherRows};
 mod message;
 mod press;
 mod staging;
@@ -49,8 +49,8 @@ mod state;
 mod view_state;
 pub(crate) use view_state::ContextRow;
 
-use picks::Skip;
-use staging::StageJob;
+use picks::FileSkips;
+use staging::{StageJob, StagePaths};
 use state::*;
 pub(crate) use state::{CommitScope, stages_by_hunk};
 pub(in crate::app::git) use state::{NaturalName, only_subdir};
@@ -441,7 +441,7 @@ impl CommitMotion {
 #[derive(Debug, Clone)]
 pub(crate) struct FoldMotion {
     /// 动画期间画的各行：展开时是展开以后的，收起时是收起之前的。
-    pub rows: Vec<OtherRow>,
+    pub rows: OtherRows,
     /// 展开或收起的标题行在 `rows` 里的下标。
     pub parent: usize,
     /// 露出或收回的行数；当前仓库一节为 0，收回的是它的改动列表。
@@ -714,17 +714,17 @@ pub(crate) struct CommitParts {
 enum Outcome {
     /// 提交完成：新提交的提交号，或者失败的原因。
     ///
-    /// 第二项是提交的信息，第三项是在哪个仓库里提交的。
-    Committed(Result<String, String>, String, PathBuf),
-    /// 取到了上一次提交的信息（打开「修改上一次提交」时）。
-    LastMessage(String),
+    /// 第二项是提交的信息，第三项是在哪个仓库里提交的，第四项是成功以后是否继续推送。
+    Committed(Result<String, String>, String, PathBuf, bool),
+    /// 取到了上一次提交的信息（打开「修改上一次提交」时），第二项是在哪个仓库里取的。
+    LastMessage(String, PathBuf),
     /// 取到了 `HEAD` 指向的提交（`HEAD` 变了以后），第二项是在哪个仓库里取的。
     Last(Option<LastCommit>, PathBuf),
     /// 撤销上一次提交完成：成功或失败的原因、撤销的提交、在哪个仓库里撤销的。
     Undone(Result<(), String>, LastCommit, PathBuf),
-    /// 回滚完成：回滚的文件数，或者失败的原因；在哪个仓库里回滚的；其中只放弃了勾上的改动的
-    /// 文件，成功后取消勾选。
-    RolledBack(Result<usize, String>, PathBuf, Vec<PathBuf>),
+    /// 回滚完成：回滚的文件数，或者失败的原因，在哪个仓库里回滚的，整个回滚到 `HEAD` 的文件，
+    /// 只放弃了勾上的改动的文件（后两项见 [`App::forget_rolled_back`]）。
+    RolledBack(Result<usize, String>, PathBuf, Vec<PathBuf>, Vec<PathBuf>),
     /// 取回了一条储藏或一个提交改动的文件：请求序号（`peek_request`）、提交号、名字。
     PeekFiles(u64, String, String, peek::PeekFiles),
     /// 写入暂存区的一步操作完成，或者失败的原因；在哪个仓库里进行的。
@@ -822,21 +822,24 @@ pub(crate) struct CommitState {
     pub(in crate::app::git) changelists: HashMap<PathBuf, winc_config::RepoChangelists>,
     /// 各仓库上次状态中已见的已跟踪非冲突文件（相对路径），用于把新出现的改动自动归入活动列表。
     seen_tracked: HashMap<PathBuf, HashSet<PathBuf>>,
-    /// 本次勾选式提交正在提交的路径列表，提交成功后据此清理对应记录而不影响其他未勾选列表。
+    /// 本次勾选式提交中整个提交的路径，提交成功后据此清理对应记录而不影响其他未勾选列表。
     committed_paths: Vec<PathBuf>,
-    /// 变更列表中正在拖动的文件（仅勾选式且存在自定义列表时启用）。
+    /// 本次勾选式提交中只提交了一部分改动的路径。
+    committed_partial: Vec<PathBuf>,
+    /// 提交视图中按下或正在拖动的文件。
     pub(crate) drag: Option<changelists::CommitDrag>,
     /// 勾选式下在其他仓库中勾上的文件：提交时连同当前仓库勾上的文件，各自提交到所在的仓库。
     /// 其他仓库的文件默认都不勾。
     other_checked: HashSet<PathBuf>,
     /// 其他仓库中勾上的文件里取消勾选的各处改动（换仓库时由当前仓库带过来）：这些文件只提交
     /// 其余的改动。
-    other_skipped: HashMap<PathBuf, Vec<Skip>>,
+    other_skipped: HashMap<PathBuf, FileSkips>,
+    /// 只勾上一个文件之前的 `other_checked` 和 `other_skipped`，与 [`picks::Checks::kept`] 一同
+    /// 恢复。
+    other_kept: Option<others::OtherChecks>,
     /// 其他仓库在换仓库那一刻的 `HEAD`：它们的 `HEAD` 变了以后，带过来的按处取消勾选的记录
     /// 作废（与当前仓库的 [`CommitState::head_is`] 相同）。
     other_heads: HashMap<PathBuf, Option<String>>,
-    /// 「提交并同步」要先确认强制推送时，一并提交了、确认以后要推送的其他仓库。
-    force_others: Vec<PathBuf>,
     /// 这次提交一并写入的其他仓库的根目录：提交成功后据此清掉它们的勾选，「提交并推送」
     /// 「提交并同步」时一并推送。
     committed_with: Vec<PathBuf>,
@@ -853,9 +856,11 @@ pub(crate) struct CommitState {
     /// 「没有更改的仓库」一组是否展开；未选过时为 `None`，见 [`App::quiet_repositories_open`]。
     pub(crate) quiet_open: Option<bool>,
     /// 其他仓库各行的缓存（见 [`App::commit_other_rows`]）。
-    other_rows: std::cell::RefCell<Option<(others::OtherRowsKey, Vec<others::OtherRow>)>>,
+    other_rows: RefCell<Option<(others::OtherRowsKey, OtherRows)>>,
     /// 上一次见到的 `HEAD`：变化（切换分支、在别处提交）时按处的勾选作废，记下的行号不再对应。
     head: Option<String>,
+    /// 刚在这里提交的新提交的短提交号：`HEAD` 变为该提交时按处的勾选仍然有效。
+    own_head: Option<String>,
     /// 等待写入暂存区的操作，按顺序逐个执行（见 [`App::pump_staging`]）。
     staging_queue: VecDeque<StageJob>,
     /// 是否有写入暂存区的操作正在后台执行。
@@ -867,9 +872,9 @@ pub(crate) struct CommitState {
     /// 提交前的格式化已经做过，放行下一次提交。
     reformat_passed: bool,
     /// 等待写入其他仓库暂存区的操作：仓库的根目录、暂存还是取消暂存、各个文件。
-    other_stage_queue: VecDeque<(PathBuf, bool, Vec<PathBuf>)>,
+    other_stage_queue: VecDeque<(PathBuf, bool, StagePaths)>,
     /// 是否有写入其他仓库暂存区的操作正在后台执行。
-    other_stage_running: bool,
+    pub(super) other_stage_running: bool,
     /// 暂存区写完之后随后提交：按下提交时暂存的操作尚未完成。
     commit_queued: bool,
     /// 下一次提交不运行钩子；提交成功后关闭。
@@ -880,8 +885,10 @@ pub(crate) struct CommitState {
     index: HashMap<PathBuf, IndexText>,
     /// 暂存区每被界面改动一次加 1：此前发出的读取结果不再采用。
     index_version: u64,
-    /// 这次合并（拣选、还原）的提交信息草稿已经填进去过了：用户清空以后不再填。
-    pub(super) prefilled: bool,
+    /// 这次合并（拣选、还原）已经填入的提交信息草稿，尚未填入时为 `None`：用户清空以后不再填。
+    pub(super) prefilled: Option<String>,
+    /// 填入 `prefilled` 时的操作及其停在的提交（见 [`Status::stopped_at`]）。
+    pub(super) prefilled_at: Option<(Option<winc_editor::git::Operation>, Option<String>)>,
     /// 当前仓库的提交信息模板（`commit.template`）。
     template: compose::Template,
     /// 收起的组。
@@ -961,6 +968,10 @@ pub(crate) struct CommitState {
     todo_asked: bool,
     /// 这次提交暂存全部更改的进度。
     stage_all: StageAll,
+    /// 正在询问是否提交没有冲突标记的冲突文件（见 [`App::ask_unmarked`]）。
+    unmarked_asking: bool,
+    /// 这次提交中用户同意按工作区里的版本提交的冲突文件。
+    unmarked_agreed: Vec<PathBuf>,
     /// 用模型生成提交信息的进度。
     pub(crate) generating: generate::Generating,
     /// 提交成功以后继续推送（「提交并推送」）。
@@ -985,11 +996,12 @@ impl CommitState {
         self.push_after = false;
         self.sync_after = false;
         self.stage_all = StageAll::Unasked;
+        self.unmarked_agreed.clear();
     }
 
     /// 是否有一次提交在进行或在等待：后台正在提交或检查、在等暂存写完，或在等用户回答。
     pub(super) fn pending(&self) -> bool {
-        let asking = self.todo_asked || self.stage_all == StageAll::Asking;
+        let asking = self.todo_asked || self.unmarked_asking || self.stage_all == StageAll::Asking;
         self.busy || self.commit_queued || asking
     }
 
@@ -1016,6 +1028,7 @@ impl CommitState {
 
     /// 清除勾选式下的全部勾选，回到默认（提交完成以后）。
     pub(super) fn reset_checks(&mut self) {
+        self.restore_other_checks();
         self.picks.reset();
     }
 
@@ -1053,11 +1066,12 @@ impl Default for CommitState {
             changelists: HashMap::new(),
             seen_tracked: HashMap::new(),
             committed_paths: Vec::new(),
+            committed_partial: Vec::new(),
             drag: None,
             other_checked: HashSet::new(),
             other_skipped: HashMap::new(),
+            other_kept: None,
             other_heads: HashMap::new(),
-            force_others: Vec::new(),
             committed_with: Vec::new(),
             others_left: 0,
             carry_in: false,
@@ -1066,6 +1080,7 @@ impl Default for CommitState {
             quiet_open: None,
             other_rows: Default::default(),
             head: None,
+            own_head: None,
             staging_queue: VecDeque::new(),
             staging_running: false,
             history_seeded: false,
@@ -1078,7 +1093,8 @@ impl Default for CommitState {
             status_outdated: false,
             index: HashMap::new(),
             index_version: 0,
-            prefilled: false,
+            prefilled: None,
+            prefilled_at: None,
             template: compose::Template::default(),
             collapsed: HashSet::new(),
             flat: true,
@@ -1114,6 +1130,8 @@ impl Default for CommitState {
             peek_request: 0,
             todo_asked: false,
             stage_all: StageAll::default(),
+            unmarked_asking: false,
+            unmarked_agreed: Vec::new(),
             generating: Default::default(),
             push_after: false,
             sync_after: false,

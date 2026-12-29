@@ -81,6 +81,11 @@ pub fn hook_text_input(window: &Window, proxy: Option<WindowProxy>) -> Option<Rc
 
 fn register(view: &AnyObject, window: &AnyObject, proxy: Option<WindowProxy>) -> Rc<InputContext> {
     install(view.class());
+    // SAFETY: `look_up` 的参数依次为 self、_cmd 与 NSEvent，没有返回值，与编码一致。
+    unsafe {
+        let look_up = std::mem::transmute::<KeyDown, Imp>(look_up);
+        add_raw_method(view.class(), sel!(quickLookWithEvent:), look_up, c"v@:@");
+    }
     let view = std::ptr::from_ref(view) as usize;
     let context = Rc::new(InputContext {
         window: objc2::rc::Weak::new(window),
@@ -263,6 +268,65 @@ extern "C-unwind" fn first_rect(
         }
     }
     CGRect::ZERO
+}
+
+/// 实现 `- quickLookWithEvent:`：由应用查找指针处的词。默认实现经 `characterIndexForPoint:` 定位，
+/// `winit` 对它总是返回 0，查到的是文档开头的词。
+extern "C-unwind" fn look_up(this: *mut AnyObject, _: Sel, _: *mut AnyObject) {
+    if let Some(client) = client(this)
+        && let Some(proxy) = &client.proxy
+    {
+        let _ = proxy.send_event(UserEvent::LookUp);
+    }
+}
+
+/// 返回 `text` 中第 `at` 个字符所在的词的字符范围，由系统按语言分词。只有 ASCII 字符时返回
+/// `None`。
+pub fn system_word_at(text: &str, at: usize) -> Option<std::ops::Range<usize>> {
+    if text.is_ascii() {
+        return None;
+    }
+    let string = ns_string(text)?;
+    let index: usize = text.chars().take(at).map(char::len_utf16).sum();
+    // SAFETY: 主线程调用公开的 AppKit 方法，参数和返回类型与声明一致，`index` 小于文字的长度。
+    let range: NSRange = unsafe {
+        let words: objc2::rc::Allocated<AnyObject> = msg_send![class!(NSAttributedString), alloc];
+        let words: Retained<AnyObject> = msg_send![words, initWithString: &*string];
+        msg_send![&*words, doubleClickAtIndex: index]
+    };
+    let chars_before = |end: usize| {
+        let mut units = 0;
+        text.chars()
+            .take_while(|c| {
+                units += c.len_utf16();
+                units <= end
+            })
+            .count()
+    };
+    Some(chars_before(range.location)..chars_before(range.location + range.length))
+}
+
+/// 在窗口中显示 `text` 的系统释义浮窗：`x`、`y` 是文字起点与基线（AppKit 点），`size` 是字号。
+pub fn show_definition(window: &Window, text: &str, (x, y): (f32, f32), size: f32) {
+    let (Some(view), Some(text), Some(key)) =
+        (ns_view(window), ns_string(text), ns_string("NSFont"))
+    else {
+        return;
+    };
+    // SAFETY: 主线程调用，均为公开的 AppKit 方法，参数类型与声明一致；字体判空后再使用。
+    // 内容视图的坐标以左上角为原点，与界面一致。
+    unsafe {
+        let font: *mut AnyObject =
+            msg_send![class!(NSFont), userFixedPitchFontOfSize: f64::from(size)];
+        let Some(font) = font.as_ref() else { return };
+        let attributes: *mut AnyObject =
+            msg_send![class!(NSDictionary), dictionaryWithObject: font, forKey: &*key];
+        let string: objc2::rc::Allocated<AnyObject> = msg_send![class!(NSAttributedString), alloc];
+        let string: Retained<AnyObject> =
+            msg_send![string, initWithString: &*text, attributes: attributes];
+        let point = CGPoint::new(x.into(), y.into());
+        let () = msg_send![view, showDefinitionForAttributedString: &*string, atPoint: point];
+    }
 }
 
 /// 实现 `- keyDown:`：记录按键的修饰键，再调用原实现。

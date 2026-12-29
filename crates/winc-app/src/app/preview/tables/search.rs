@@ -11,6 +11,7 @@ use winc_editor::{DocumentId, TextSearch};
 use winc_preview::table::Sheet;
 
 use crate::app::App;
+use crate::app::editor::find::single_line_seed;
 
 /// 一次查找所依据的文档、表格与条件；变化时从头查找。
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -433,8 +434,7 @@ impl App {
         let sheet = table.sheets.get(view.sheet)?;
         let (row, column) = view.selection.1;
         let text = sheet.cell(view.sheet_row(row), column).trim();
-        (!text.is_empty() && !text.contains(['\n', '\r']) && text.chars().count() < 200)
-            .then(|| text.to_owned())
+        (!text.is_empty() && single_line_seed(text)).then(|| text.to_owned())
     }
 }
 

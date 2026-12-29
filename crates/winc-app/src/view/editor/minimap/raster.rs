@@ -63,7 +63,8 @@ impl Raster {
         })
     }
 
-    /// 按 `geometry` 拼出一行字形 `glyphs` 的位图，返回非预乘透明度的 RGBA 像素。
+    /// 按 `geometry` 拼出一行字形 `glyphs` 的位图，返回非预乘透明度的 RGBA 像素。位图只宽到最右边
+    /// 的着墨像素，没有着墨像素时为空。
     pub fn row(
         &mut self,
         geometry: Geometry,
@@ -78,6 +79,7 @@ impl Raster {
         self.row.resize(geometry.width * geometry.height, 0);
         self.row.fill(0);
         let scale = self.renderer.scale();
+        let mut width = 0;
         for glyph in glyphs {
             // 与 `cell_char` 的字形相位一致，位图可跨整像素位置复用。
             let x = geometry.text_x + f32::from(glyph.column) * COLUMN_WIDTH * scale;
@@ -102,14 +104,19 @@ impl Raster {
             for pixel in ink {
                 let col = (pen + pixel.x) as usize;
                 if col < geometry.width {
+                    width = width.max(col + 1);
                     let dst = &mut self.row[pixel.y * geometry.width + col];
                     *dst = over(pixel.argb, *dst);
                 }
             }
         }
 
-        let mut rgba = vec![0; self.row.len() * 4];
-        for (&argb, pixel) in self.row.iter().zip(rgba.as_chunks_mut::<4>().0) {
+        let mut rgba = vec![0; width * geometry.height * 4];
+        let inked = self
+            .row
+            .chunks(geometry.width)
+            .flat_map(|row| &row[..width]);
+        for (&argb, pixel) in inked.zip(rgba.as_chunks_mut::<4>().0) {
             let [a, r, g, b] = argb.to_be_bytes();
             if a != 0 {
                 let a32 = u32::from(a);

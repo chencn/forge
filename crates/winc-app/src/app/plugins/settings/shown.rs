@@ -58,8 +58,10 @@ fn other_system(hidden: Hidden) -> bool {
 }
 
 impl App {
-    /// 按当前标签重新判断打开着的插件设置页中各按钮和命令是否显示，内容改变时重绘。
+    /// 按当前标签重新判断打开着的插件设置页中各按钮和命令是否显示，并重新列出「打开文件」一组，
+    /// 内容改变时重绘。
     pub(crate) fn refresh_plugin_shown(&mut self) {
+        self.refresh_plugin_file_pages();
         let page = self
             .settings
             .listed

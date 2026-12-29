@@ -1,7 +1,7 @@
 use super::*;
 
 fn expand(source: &str) -> Expansion {
-    Snippet::parse(source).expand("", "    ", |_| Variable::Unknown)
+    Snippet::parse(source).expand("", "    ", "\n", |_| Variable::Unknown)
 }
 
 #[test]
@@ -22,5 +22,33 @@ fn snippet_expansion_stops_growing_at_its_limits() {
         let expanded = expand(&source);
         assert!(expanded.text.len() < 4 << 20, "{}", expanded.text.len());
         assert!(expanded.stops.len() < 4000, "{}", expanded.stops.len());
+    }
+    let big_indent = " ".repeat(4096);
+    let many_lines = format!("a{}", "\nb".repeat(1000));
+    let indented =
+        Snippet::parse(&many_lines).expand(&big_indent, "    ", "\n", |_| Variable::Unknown);
+    assert!(indented.text.len() <= 1 << 20, "{}", indented.text.len());
+    let many_choices: String = (1..=20)
+        .map(|n| format!("${{{n}|{}|}}", "opt".repeat(2000)))
+        .collect();
+    let choices = expand(&many_choices);
+    let choice_bytes: usize = choices
+        .stops
+        .iter()
+        .flat_map(|s| &s.choices)
+        .map(String::len)
+        .sum();
+    assert!(choice_bytes <= 64 * 1024, "{choice_bytes}");
+}
+
+#[test]
+fn snippet_reports_variables_that_exceed_the_text_limit() {
+    let value = "x".repeat(1 << 20);
+    for source in ["$NAME", "${NAME/x/y/}"] {
+        let expand = |value: &str| {
+            Snippet::parse(source).expand("", "    ", "\n", |_| Variable::Value(value.to_owned()))
+        };
+        assert!(!expand(&value).truncated, "{source}");
+        assert!(expand(&format!("{value}x")).truncated, "{source}");
     }
 }

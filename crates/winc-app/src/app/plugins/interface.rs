@@ -16,6 +16,7 @@ use winc_keymap::Action;
 
 mod bars;
 mod builtin_icons;
+mod git_menus;
 mod icons;
 mod overflow;
 mod root;
@@ -28,17 +29,19 @@ mod tree_menu;
 
 pub(crate) use bars::VisibleButton;
 pub(super) use bars::WindowInterface;
-use builtin_icons::builtin_icon;
+pub(in crate::app) use builtin_icons::builtin_icon;
+pub(crate) use git_menus::{GitMenuTarget, GitObject};
 pub(crate) use icons::ICON_EDGE;
 pub(crate) use icons::IconResult;
-pub(super) use icons::{Icon, load_icons};
+pub(crate) use icons::{Icon, IconPixels};
+pub(super) use icons::{load_file_icons, load_icons, load_page_icons};
 pub(crate) use overflow::MORE_BUTTON;
 pub(super) use root::Listings;
 pub(crate) use root::RootEntries;
 pub(crate) use selection::LargeSelection;
 
 pub(crate) use targets::OwnedPluginTarget;
-pub(in crate::app) use targets::PluginTarget;
+pub(in crate::app) use targets::{PickedItem, PluginTarget};
 use tree_menu::TreeTargets;
 
 /// 每个插件在一个栏上最多提供的按钮数，也是一个栏上同时显示的插件按钮数。
@@ -51,6 +54,10 @@ enum Target {
     Command(usize),
     Snippet(String),
     Dialog(usize),
+    /// 代码插件的页面或主进程动作。
+    Code(code::CodeTarget),
+    /// 快速打开面板的来源。
+    Picker(usize),
 }
 
 impl Target {
@@ -76,6 +83,10 @@ impl Target {
                 .then(|| Self::Snippet(id.clone())),
             KeybindingTarget::Dialog(id) => all.dialog_ids.get(id).copied().map(Self::Dialog),
             KeybindingTarget::InlineSnippet(_) | KeybindingTarget::Steps(_) => None,
+            KeybindingTarget::Page(_) | KeybindingTarget::Main(_) => code::CodeTarget::of(value)
+                .filter(|target| all.code_usable(target))
+                .map(Self::Code),
+            KeybindingTarget::Picker(id) => all.picker_index(id).map(Self::Picker),
         }
     }
 }
@@ -263,12 +274,13 @@ struct Entry {
     when: Conditions,
 }
 
-/// 按钮的稳定标识：提供按钮的插件 id 与清单中按钮目标的标识。插件重新载入后按钮在栏上的序号
-/// 可能改变，标识不变。
+/// 按钮的稳定标识：提供按钮的插件 id、目标标识以及按钮在清单中的序号。插件重新载入后
+/// 按钮在栏上的全局序号可能改变，但同一目标的不同按钮不会在溢出菜单中冲突。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct ButtonKey {
     plugin: String,
     target: String,
+    row: usize,
 }
 
 #[derive(Debug, PartialEq)]
@@ -369,7 +381,13 @@ impl Interface {
                     let skipped = (all.skipped_commands.values()).find(|(id, _)| {
                         matches!(&button.target, KeybindingTarget::Command(target) if target == id)
                     });
-                    let reason = skipped.map_or(Hidden::Target, |&(_, reason)| reason);
+                    // 页面和主进程动作的目标因主进程不可用而未收集时，以此为原因。
+                    let blocked = code::CodeTarget::of(&button.target)
+                        .and_then(|target| all.code_blocked.get(target.plugin()).copied());
+                    let reason = skipped
+                        .map(|&(_, reason)| reason)
+                        .or(blocked)
+                        .unwrap_or(Hidden::Target);
                     out.skipped.insert((index, row), reason);
                     continue;
                 };
@@ -416,6 +434,7 @@ impl Interface {
                     key: ButtonKey {
                         plugin: plugin.id.clone(),
                         target: button.target.id().to_owned(),
+                        row,
                     },
                     svg: installed.assets.icons.get(row).cloned().flatten(),
                 });
@@ -438,6 +457,7 @@ fn target_platforms(target: &Target, all: &Contributions) -> Vec<Platforms> {
             .map(|dialog| dialog.platforms)
             .into_iter()
             .collect(),
+        Target::Picker(index) => vec![all.pickers[index].platforms()],
         _ => Vec::new(),
     }
 }
@@ -450,7 +470,7 @@ fn union(a: Platforms, b: Platforms) -> Platforms {
 /// 命令是否随选区改变可用状态：引用了选中的文本，或从选区读取输入、用输出替换选区。
 fn uses_selection(command: &PluginCommand) -> bool {
     command.needs_selection
-        || command.command.stdin == winc_config::plugin::CommandStdin::Selection
+        || command.command.stdin.needs_selection()
         || command.command.output.replaces_selection()
 }
 
@@ -463,7 +483,9 @@ impl App {
         let (name, language, directory) = match target {
             PluginTarget::Active => self.editor.active().map_or((None, None, false), |doc| {
                 (
-                    doc.path.as_deref().and_then(winc_editor::file_name),
+                    (doc.path.as_deref())
+                        .or_else(|| self.plugin_page_file(doc.id))
+                        .and_then(winc_editor::file_name),
                     Some(doc.highlighter.language().id),
                     false,
                 )
@@ -490,6 +512,11 @@ impl App {
             }
             PluginTarget::Folder(path) => (winc_editor::file_name(path), None, true),
             PluginTarget::Multiple(_) => (None, None, false),
+            PluginTarget::Git(git) => match git.file() {
+                Some(path) => return self.interface_input(PluginTarget::File(path), platform),
+                None => (None, None, false),
+            },
+            PluginTarget::Picked(item) => return self.interface_input(item.document(), platform),
         };
         let lower_name = (!directory)
             .then(|| name.as_deref().map(str::to_lowercase))
@@ -512,9 +539,7 @@ impl App {
                 .plugins
                 .as_ref()
                 .and_then(|p| p.interface.root_git_hosts(self.editor.root())),
-            remote: self.editor.root().is_some_and(|root| {
-                winc_backend::is_remote(root) || winc_editor::wsl::locate_here(root).is_some()
-            }),
+            remote: self.editor.root().is_some_and(winc_backend::is_remote),
             platform,
         }
     }
@@ -531,7 +556,7 @@ impl App {
 
     /// 在第 `index` 个命令及同一标识的其他条目中找出在 `at` 处可以运行的一个。都不能运行时
     /// 返回其中一个条目的序号和原因：优先取支持运行主机系统的条目。命令不存在时为 `None`。
-    fn interface_command_or_need(
+    pub(super) fn interface_command_or_need(
         &self,
         index: usize,
         at: PluginTarget<'_>,
@@ -591,14 +616,31 @@ impl App {
                 (!matches_platform(dialog.platforms, platform))
                     .then_some(Hidden::Platform(dialog.platforms))
             }
+            Target::Code(ref target) => (!self.code_available(target)).then_some(Hidden::Target),
+            Target::Picker(index) => {
+                let Some(source) = self.contributions().and_then(|all| all.pickers.get(index))
+                else {
+                    return Some(Hidden::Target);
+                };
+                let platform = self.plugin_command_context().platform();
+                (!matches_platform(source.platforms(), platform))
+                    .then_some(Hidden::Platform(source.platforms()))
+            }
         }
     }
 
     pub(super) fn run_dialog_builtin_action(&mut self, action: Action) {
-        self.run_interface_target(Target::Action(action), PluginTarget::Active, false);
+        let source = code::CodeSource::Button;
+        self.run_interface_target(Target::Action(action), PluginTarget::Active, source, false);
     }
 
-    fn run_interface_target(&mut self, target: Target, at: PluginTarget<'_>, force_dialog: bool) {
+    fn run_interface_target(
+        &mut self,
+        target: Target,
+        at: PluginTarget<'_>,
+        source: code::CodeSource,
+        force_dialog: bool,
+    ) {
         match target {
             Target::Action(action) | Target::ShellAction(action, true)
                 if self.action_available(action) =>
@@ -620,6 +662,12 @@ impl App {
             }
             Target::Dialog(index) => {
                 self.open_plugin_dialog(index, at);
+            }
+            Target::Code(target) => {
+                self.run_code_target(&target, source, at);
+            }
+            Target::Picker(index) => {
+                self.open_picker_source(index);
             }
             _ => {}
         }
@@ -649,7 +697,14 @@ impl App {
                 PluginTarget::Folder(self.editor.root()?),
                 MenuLocation::Project,
             )),
-            MenuTarget::Editor(id) if self.editor.active().is_some_and(|doc| doc.id == *id) => {
+            MenuTarget::Editor(id)
+                if self.editor.active().is_some_and(|doc| doc.id == *id)
+                    && !self
+                        .git
+                        .merge
+                        .menu_part
+                        .is_some_and(|p| p != 1 && self.merge_panes_for(*id).is_some()) =>
+            {
                 Some((PluginTarget::Active, MenuLocation::Editor))
             }
             _ => None,
@@ -722,9 +777,24 @@ impl App {
         menu: &MenuTarget,
         entries: &mut Vec<MenuEntry>,
     ) {
-        let Some((at, location)) = self.plugin_menu_target(menu) else {
-            return;
-        };
+        let lists = (
+            self.git.branches.as_slice(),
+            self.git.stashes.as_slice(),
+            self.git.tags.as_slice(),
+        );
+        self.with_plugin_menu_target(all, menu, lists, |at, location| {
+            self.add_plugin_menu_at(all, at, location, entries);
+        });
+    }
+
+    /// 把位于 `location`、作用于 `at` 的插件菜单项中可以显示的各项加入 `entries`。
+    fn add_plugin_menu_at(
+        &self,
+        all: &Contributions,
+        at: PluginTarget<'_>,
+        location: MenuLocation,
+        entries: &mut Vec<MenuEntry>,
+    ) {
         let selection = location == MenuLocation::Editor
             && self
                 .editor
@@ -776,22 +846,40 @@ impl App {
             .as_deref()
             .unwrap_or_else(|| match &entry.target {
                 Target::Action(action) | Target::ShellAction(action, _) => action.title(),
-                Target::Command(index) => self
-                    .overlays
-                    .context_menu
-                    .as_ref()
-                    .and_then(|menu| self.plugin_menu_target(&menu.target))
-                    .and_then(|(at, _)| self.interface_command(*index, at))
+                Target::Command(index) => (self.overlays.context_menu.as_ref())
+                    .and_then(|menu| {
+                        let lists = (
+                            menu.branches.as_slice(),
+                            menu.stashes.as_slice(),
+                            menu.tags.as_slice(),
+                        );
+                        self.with_plugin_menu_target(all, &menu.target, lists, |at, _| {
+                            self.interface_command(*index, at)
+                        })
+                    })
+                    .flatten()
                     .map_or("", |index| all.commands[index].command.run.name.as_str()),
                 Target::Snippet(id) => all.snippets.names[id].name.as_str(),
                 Target::Dialog(index) => all
                     .dialogs
                     .get(*index)
                     .map_or("", |dialog| dialog.dialog.title.as_str()),
+                Target::Code(target) => all.code_title(target),
+                Target::Picker(index) => &all.pickers[*index].title,
             })
     }
 
-    pub(in crate::app) fn run_plugin_menu(&mut self, menu: MenuTarget, index: usize) {
+    /// 执行菜单 `menu` 中第 `index` 个插件菜单项。`lists` 为弹出菜单时的分支、储藏和标签列表。
+    pub(in crate::app) fn run_plugin_menu(
+        &mut self,
+        menu: MenuTarget,
+        index: usize,
+        lists: (
+            &[winc_editor::git::Branch],
+            &[winc_editor::git::Stash],
+            &[String],
+        ),
+    ) {
         if let Some(workspace) = self.multiple_plugin_menu_workspace(&menu) {
             if let Some(targets) = TreeTargets::read(workspace) {
                 self.run_multiple_plugin_menu(index, &targets);
@@ -806,6 +894,13 @@ impl App {
         };
         let target = entry.target.clone();
         let force = self.alt_held();
+        let source = code::CodeSource::Menu;
+        let all = self.contributions();
+        if let Some(git) =
+            all.and_then(|all| self.plugin_git_target(all, &menu, lists.0, lists.1, lists.2))
+        {
+            return self.run_interface_target(target, PluginTarget::Git(&git), source, force);
+        }
         // 树路径保存在菜单中。根目录另取副本，以便启动命令时更新窗口。
         let location = self.plugin_menu_target(&menu).map(|(_, location)| location);
         match menu {
@@ -817,17 +912,19 @@ impl App {
                     } else {
                         PluginTarget::File(&path)
                     };
-                    self.run_interface_target(target, at, force);
+                    self.run_interface_target(target, at, source, force);
                 }
             }
-            MenuTarget::Tab(id) => self.run_interface_target(target, PluginTarget::Tab(id), force),
+            MenuTarget::Tab(id) => {
+                self.run_interface_target(target, PluginTarget::Tab(id), source, force)
+            }
             MenuTarget::Project if location.is_some() => {
                 if let Some(root) = self.editor.root().map(Path::to_path_buf) {
-                    self.run_interface_target(target, PluginTarget::Folder(&root), force);
+                    self.run_interface_target(target, PluginTarget::Folder(&root), source, force);
                 }
             }
             MenuTarget::Editor(_) if location.is_some() => {
-                self.run_interface_target(target, PluginTarget::Active, force)
+                self.run_interface_target(target, PluginTarget::Active, source, force)
             }
             _ => {}
         }

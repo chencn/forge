@@ -13,9 +13,9 @@ use winc_i18n::t;
 
 use super::*;
 
-/// 手动添加仓库的结果：（添加时打开的目录，输入的位置，所在仓库的根目录；不在仓库中时为
+/// 在后台查找所在仓库的结果：（查找时打开的目录，查找的位置，所在仓库的根目录，不在仓库中时为
 /// `None`）。
-pub(super) type Added = (PathBuf, PathBuf, Option<PathBuf>);
+pub(super) type FoundRoot = (PathBuf, PathBuf, Option<PathBuf>);
 
 /// 按字面消去绝对路径 `path` 中的 `.` 和 `..`，不访问文件系统：同一个仓库不因输入的写法不同而
 /// 记成两个路径。
@@ -31,10 +31,144 @@ fn lexical(path: &Path) -> PathBuf {
     out
 }
 
+/// 一个工作区目录生效的 `git.ignoredRepositories` 规则（用户配置与项目配置合并后的结果）。
+#[derive(Clone, Default)]
+pub(in crate::app) struct IgnoredRepositories {
+    patterns: Vec<String>,
+    absolute: Vec<PathBuf>,
+    rules: Option<winc_editor::Rules>,
+}
+
+impl IgnoredRepositories {
+    /// 编译一组忽略模式，返回规则与无法理解的写法。
+    pub(in crate::app) fn compile(folder: &Path, patterns: Vec<String>) -> (Self, Vec<String>) {
+        let mut absolute = Vec::new();
+        let mut relative = Vec::new();
+        for pattern in patterns.iter().map(|p| p.trim()).filter(|p| !p.is_empty()) {
+            let path = Path::new(pattern);
+            if path.is_absolute() {
+                absolute.push(lexical(path));
+            } else {
+                relative.push(pattern.to_owned());
+            }
+        }
+        let (rules, invalid) = if relative.is_empty() {
+            (None, Vec::new())
+        } else {
+            let (rules, invalid) = winc_editor::Rules::compile(folder, &relative);
+            (Some(rules), invalid)
+        };
+        (
+            Self {
+                patterns,
+                absolute,
+                rules,
+            },
+            invalid,
+        )
+    }
+
+    /// 仓库路径 `repo` 是否命中规则（按目录匹配，命中其任一工作区内上级目录时也忽略）。
+    fn matches(&self, folder: &Path, repo: &Path) -> bool {
+        if self
+            .absolute
+            .iter()
+            .any(|path| repo == path || repo.starts_with(path))
+        {
+            return true;
+        }
+        let Some(rules) = &self.rules else {
+            return false;
+        };
+        repo.starts_with(folder) && rules.excludes_path(folder, repo, true)
+    }
+
+    pub(in crate::app) fn patterns(&self) -> &[String] {
+        &self.patterns
+    }
+}
+
 impl App {
-    /// 仓库 `root` 是否被用户从列表中移除了。
+    /// 仓库 `root` 是否命中 `git.ignoredRepositories` 规则。
+    pub(in crate::app) fn git_repository_ignored(&self, repo: &Path) -> bool {
+        let best = self
+            .git
+            .ignored_repositories
+            .iter()
+            .filter(|(folder, _)| repo.starts_with(folder))
+            .max_by_key(|(folder, _)| folder.as_os_str().len());
+        if let Some((folder, rules)) = best {
+            return rules.matches(folder, repo);
+        }
+        self.editor.root().is_some_and(|root| {
+            self.git
+                .ignored_repositories
+                .get(root)
+                .is_some_and(|rules| rules.matches(root, repo))
+        })
+    }
+
+    /// 更新工作区目录 `folder` 生效的 `git.ignoredRepositories` 规则，返回规则是否变化。
+    pub(in crate::app) fn set_ignored_repositories(
+        &mut self,
+        folder: &Path,
+        project: &[String],
+    ) -> bool {
+        let mut patterns = self.config.git_ignored_repositories.clone();
+        patterns.extend(project.iter().cloned());
+        let before = self
+            .git
+            .ignored_repositories
+            .get(folder)
+            .map(IgnoredRepositories::patterns);
+        if before == Some(patterns.as_slice()) || (before.is_none() && patterns.is_empty()) {
+            return false;
+        }
+        if patterns.is_empty() {
+            self.git.ignored_repositories.remove(folder);
+        } else {
+            let (compiled, invalid) = IgnoredRepositories::compile(folder, patterns);
+            self.git
+                .ignored_repositories
+                .insert(folder.to_path_buf(), compiled);
+            if !invalid.is_empty() {
+                let patterns = invalid.join(", ");
+                self.notify(
+                    NoticeKind::Warning,
+                    t!("workspace-exclude-invalid", patterns = patterns),
+                );
+            }
+        }
+        true
+    }
+
+    /// `git.ignoredRepositories` 变化后重新核对并扫描仓库。
+    pub(in crate::app) fn git_ignored_repositories_changed(&mut self) {
+        if !self.git_enabled() || self.editor.root().is_none() {
+            return;
+        }
+        let old_root = self.git.root.clone();
+        self.git_discover();
+        if self
+            .git
+            .root
+            .as_deref()
+            .is_some_and(|root| self.git_repository_removed(root))
+        {
+            let next = self.git.repositories.first().cloned();
+            self.git_set_root(next);
+            if let Some(old) = &old_root {
+                self.git_forget_repositories(std::slice::from_ref(old));
+            }
+        }
+        self.git_scan_repositories();
+    }
+
+    /// 仓库 `root` 是否被用户从列表中移除或被 `git.ignoredRepositories` 忽略（手动添加优先）。
     pub(in crate::app) fn git_repository_removed(&self, root: &Path) -> bool {
         self.git.edits.removed.iter().any(|r| r == root)
+            || (!self.git.edits.added.iter().any(|r| r == root)
+                && self.git_repository_ignored(root))
     }
 
     /// 把 `found` 中尚未列出、未被移除的仓库加在列表末尾，返回是否加入了仓库。

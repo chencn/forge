@@ -111,3 +111,28 @@ fn foreign_project_files_open_read_only() {
         let _ = std::fs::remove_dir_all(dir);
     }
 }
+
+/// 项目文件列出的目录不可用时，打开项目和增减其他目录都不把它从文件中删除。
+#[test]
+fn unavailable_folders_stay_in_the_project_file() {
+    let main = canonical(sample_folder("project-kept-main"));
+    let extra = canonical(sample_folder("project-kept-extra"));
+    // Forge 自己的项目文件扩展名是 `.forge-project`，只有它会被写回。
+    let file = main.join("team.forge-project");
+    let gone = "{ \"path\": \"../project-kept-gone\", \"name\": \"web\" }";
+    let text = format!("{{\n    \"folders\": [{{ \"path\": \".\" }}, {gone}]\n}}\n");
+    std::fs::write(&file, &text).unwrap();
+
+    let mut app = blank_app(false);
+    app.open_path(&main);
+    app.open_from_outside(&file);
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), text);
+
+    app.add_folder(&extra);
+    let saved = std::fs::read_to_string(&file).unwrap();
+    assert!(saved.contains(gone), "{saved}");
+    assert!(saved.contains("project-kept-extra"), "{saved}");
+    for dir in [&main, &extra] {
+        let _ = std::fs::remove_dir_all(dir);
+    }
+}

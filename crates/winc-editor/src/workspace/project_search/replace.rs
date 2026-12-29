@@ -68,6 +68,156 @@ pub fn replace_in_file(
     Ok(count)
 }
 
+/// 同时替换的远端文件数（个）。请求只是各自等待应答，取值限制的是同时留在内存中的文件内容。
+const REPLACE_TOGETHER: usize = 4;
+
+/// 依次用 `replace_in_file` 替换 `targets` 中的各个文件，返回各自的结果，顺序相同。
+///
+/// 其中有远端的文件时同时替换几个：每个文件的读取和保存各要等一次往返。在后台线程上调用。
+pub fn replace_in_files(
+    targets: &[ReplaceTarget],
+    query: &Query,
+    replacement: &str,
+) -> Vec<Result<usize, String>> {
+    let remote = (targets.iter()).any(|target| winc_backend::is_remote(&target.paths[0]));
+    let limit = if remote { REPLACE_TOGETHER } else { 1 };
+    crate::background::together(targets.len(), limit, |index| {
+        let ReplaceTarget { paths, matches } = &targets[index];
+        replace_in_file(&paths[0], query, replacement, matches)
+    })
+}
+
+/// 替换的一个目标：一个真实文件或一份已打开的文档，以及指向它的各个结果。
+pub struct ReplaceTarget {
+    /// 指向该文件的各个路径，读写时使用第一个。
+    pub paths: Vec<PathBuf>,
+    /// 各个结果合并后的匹配，按位置排序，不重复。
+    pub matches: Vec<LineMatch>,
+}
+
+impl ReplaceTarget {
+    /// 创建只有一个结果的目标。
+    pub fn new(path: PathBuf, matches: Vec<LineMatch>) -> Self {
+        Self {
+            paths: vec![path],
+            matches,
+        }
+    }
+
+    /// 并入指向同一个文件的另一个结果。
+    pub fn merge(&mut self, path: PathBuf, matches: Vec<LineMatch>) {
+        self.paths.push(path);
+        self.matches.extend(matches);
+        let place = |m: &LineMatch| (m.line, m.cols.start, m.cols.end);
+        self.matches.sort_by_key(place);
+        self.matches.dedup_by_key(|m| place(m));
+    }
+}
+
+/// 真实文件的标识，经符号链接或硬链接指向同一个文件的路径得到相同的值。
+#[derive(PartialEq, Eq, Hash)]
+enum RealFile {
+    /// 设备和 inode 编号。
+    Inode(u64, u64),
+    /// 没有 inode 编号时使用规范化后的路径。
+    Path(PathBuf),
+}
+
+/// 返回各个路径所指真实文件的标识，与 `paths` 一一对应。访问文件系统，在后台线程上调用。
+fn real_files(paths: &[&Path]) -> Vec<RealFile> {
+    let found = winc_backend::fs::metadata_many(paths);
+    (paths.iter().zip(found))
+        .map(|(path, found)| match found.ok().and_then(|m| m.unix) {
+            Some(unix) => RealFile::Inode(unix.dev, unix.ino),
+            None => RealFile::Path(crate::canonical_path(path)),
+        })
+        .collect()
+}
+
+/// 一次替换涉及的未打开文件。之后的替换据此找出指向同一个真实文件、尚未重新搜索的结果。
+pub struct ReplacedFiles {
+    /// 被替换的各个结果的路径。
+    pub paths: Vec<PathBuf>,
+    /// 实际写入的真实文件，写完后才有。
+    written: OnceLock<HashSet<RealFile>>,
+}
+
+impl ReplacedFiles {
+    /// 创建对 `paths` 的替换的记录。
+    pub fn new(paths: Vec<PathBuf>) -> Self {
+        Self {
+            paths,
+            written: OnceLock::new(),
+        }
+    }
+
+    /// 记下实际写入的文件 `written`，没有写入时为空。替换结束后在后台线程上调用，之后的替换在等待
+    /// 这一步。
+    pub fn finish(&self, written: &[&Path]) {
+        let _ = (self.written).set(real_files(written).into_iter().collect());
+    }
+
+    /// 指向 `file` 的结果 `path` 是否因这次替换而过时。替换尚未结束时等待它结束。
+    fn outdates(&self, path: &Path, file: &RealFile) -> bool {
+        self.written.wait().contains(file) && !self.paths.iter().any(|known| known == path)
+    }
+}
+
+/// 把未打开文件的结果按真实文件合并，每个真实文件只替换一次。`open` 是已在文档中替换的文件，
+/// 指向它们的结果不再写盘。因 `earlier` 中的替换而过时的结果不替换，其处数随返回值给出。
+///
+/// 在后台线程上调用，等待 `earlier` 中的替换结束。须在写入其中任何文件之前调用：保存可能更换
+/// 文件的 inode。
+pub fn replace_targets(
+    files: Vec<(PathBuf, Vec<LineMatch>)>,
+    open: &[PathBuf],
+    earlier: &[Arc<ReplacedFiles>],
+) -> (Vec<ReplaceTarget>, usize) {
+    for replaced in earlier {
+        replaced.written.wait();
+    }
+    let paths: Vec<&Path> = (open.iter())
+        .chain(files.iter().map(|(path, _)| path))
+        .map(PathBuf::as_path)
+        .collect();
+    let mut real = real_files(&paths).into_iter();
+    let mut seen: HashMap<RealFile, Option<usize>> = real
+        .by_ref()
+        .take(open.len())
+        .map(|key| (key, None))
+        .collect();
+    let mut targets: Vec<ReplaceTarget> = Vec::new();
+    let mut stale = 0;
+    for ((path, matches), key) in files.into_iter().zip(real) {
+        if earlier
+            .iter()
+            .any(|replaced| replaced.outdates(&path, &key))
+        {
+            stale += matches.len();
+            continue;
+        }
+        match seen.get(&key) {
+            Some(Some(index)) => targets[*index].merge(path, matches),
+            Some(None) => {}
+            None => {
+                seen.insert(key, Some(targets.len()));
+                targets.push(ReplaceTarget::new(path, matches));
+            }
+        }
+    }
+    (targets, stale)
+}
+
+/// 返回结果 `others` 中因 `replaced` 的替换而过时的路径。访问文件系统，在后台线程上调用。
+pub fn outdated_paths(replaced: &[Arc<ReplacedFiles>], mut others: Vec<PathBuf>) -> Vec<PathBuf> {
+    let paths: Vec<&Path> = others.iter().map(PathBuf::as_path).collect();
+    let mut real = real_files(&paths).into_iter();
+    others.retain(|path| {
+        (real.next()).is_some_and(|key| replaced.iter().any(|r| r.outdates(path, &key)))
+    });
+    others
+}
+
 /// 结果列表中显示的「替换后」文本：正则模式下展开分组引用。
 ///
 /// 仅用于显示：在预览文本内原地展开（环视可以看到前后的字符）；展开失败时只按匹配到的那一段展开。
@@ -92,7 +242,10 @@ impl ReplacePreview {
             .then(|| Pattern::new(&query.text, !query.case_sensitive, false).ok())
             .flatten();
         let template = match regex {
-            Some(regex) => PreviewTemplate::Regex(regex, Replacement::new(replacement, "\n")),
+            Some(regex) => {
+                let template = Replacement::new(replacement, "\n", &regex);
+                PreviewTemplate::Regex(regex, template)
+            }
             None => PreviewTemplate::Literal(replacement.to_owned()),
         };
 

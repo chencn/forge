@@ -9,7 +9,7 @@ use super::{Shared, Vim};
 use crate::command::Mode;
 use crate::host::{Host, Input, Message};
 use crate::key::{Code, Key, Mods, Named, notation};
-use crate::register::{Content, Kind};
+use crate::register::Kind;
 
 /// 一次按键引发的回放可以处理的按键数上限（个）。
 ///
@@ -23,6 +23,9 @@ pub(super) const MAX_TIME: Duration = Duration::from_secs(2);
 
 /// 队列中等待回放的按键数上限（个）；次数使按键超过上限时命令不执行。
 const MAX_QUEUE: usize = 1_000_000;
+
+/// `:normal` 与宏相互执行时的嵌套层数上限。
+const MAX_DEPTH: usize = 16;
 
 /// 回放的预算：从最外层的一次按键开始计。
 #[derive(Debug, Clone, Copy)]
@@ -38,8 +41,8 @@ pub(super) struct Budget {
 pub(super) struct Recording {
     /// 寄存器名；大写表示追加。
     name: char,
-    /// 已记录的按键。
-    keys: Vec<Key>,
+    /// 已记录的按键，以及各按键是否经过用户的映射。
+    keys: Vec<(Key, bool)>,
 }
 
 /// 返回按键 `key` 在寄存器中的写法：产生字符的按键是该字符，`Ctrl` 组合是控制字符，其余的
@@ -64,17 +67,11 @@ fn key_text(key: Key, out: &mut String) {
 /// 返回 `text` 开头的尖括号记法所表示的按键与记法的长度：只识别在寄存器中写成记法的按键
 /// 与表示 `<` 的 `<lt>`。
 fn noted(text: &str) -> Option<(Key, usize)> {
-    let end = text.find('>')?;
-    if !text.starts_with('<') {
-        return None;
-    }
-    let [key] = notation::parse(&text[..=end])[..] else {
-        return None;
-    };
+    let (key, length) = notation::special(text)?;
     let mut written = String::new();
     key_text(key, &mut written);
     let special = written.len() > 1 && written.starts_with('<');
-    (special || key == Key::char('<')).then_some((key, end + 1))
+    (special || key == Key::char('<')).then_some((key, length))
 }
 
 /// 把寄存器中的文本 `text` 转换成按键：换行是回车，尖括号中的功能键名是该功能键。
@@ -97,9 +94,9 @@ pub(super) fn text_keys(text: &str) -> Vec<Key> {
 }
 
 /// 把记录的按键 `keys` 写成寄存器中的文本；键入的 `<` 之后恰好构成按键记法时写成 `<lt>`。
-fn keys_text(keys: &[Key]) -> String {
+fn keys_text(keys: &[(Key, bool)]) -> String {
     let pieces: Vec<String> = (keys.iter())
-        .map(|key| {
+        .map(|(key, _)| {
             let mut piece = String::new();
             key_text(*key, &mut piece);
             piece
@@ -107,8 +104,7 @@ fn keys_text(keys: &[Key]) -> String {
         .collect();
     let mut text = String::new();
     for (index, piece) in pieces.iter().enumerate() {
-        let ahead: String = pieces[index..].concat();
-        if piece == "<" && noted(&ahead).is_some() {
+        if piece == "<" && noted(&pieces[index..].concat()).is_some() {
             text.push_str("<lt>");
         } else {
             text.push_str(piece);
@@ -117,16 +113,34 @@ fn keys_text(keys: &[Key]) -> String {
     text
 }
 
+/// 返回寄存器 `name` 的文本 `text` 所表示的按键，以及各按键是否经过用户的映射。文本是记录的宏时
+/// 与记录时相同，否则都经过。
+fn register_keys(shared: &Shared, name: char, text: &str) -> Vec<(Key, bool)> {
+    match shared.unmapped.get(&name.to_ascii_lowercase()) {
+        Some((recorded, keys)) if recorded == text => keys.clone(),
+        _ => text_keys(text).into_iter().map(|key| (key, true)).collect(),
+    }
+}
+
 impl Vim {
     /// 返回正在记录的宏的寄存器名；没有在记录时返回 `None`。
     pub fn recording(&self) -> Option<char> {
         self.recording.as_ref().map(|recording| recording.name)
     }
 
-    /// 记录一次键入的按键。
-    pub(super) fn record(&mut self, key: Key) {
+    /// 记录一次键入的按键，`remap` 表示它是否经过用户的映射。
+    pub(super) fn record(&mut self, key: Key, remap: bool) {
         if let Some(recording) = &mut self.recording {
-            recording.keys.push(key);
+            recording.keys.push((key, remap));
+        }
+    }
+
+    /// 记录宿主在插入模式中自行执行的输入：`keys` 是产生同样文字的按键，回放时不经过映射。
+    pub fn record_keys(&mut self, keys: impl IntoIterator<Item = Key>) {
+        if let Some(recording) = &mut self.recording {
+            recording
+                .keys
+                .extend(keys.into_iter().map(|key| (key, false)));
         }
     }
 
@@ -137,10 +151,11 @@ impl Vim {
         };
         match text {
             Some(text) => {
-                recording.keys.extend(text.chars().map(Key::char));
-                recording.keys.push(Key::named(Named::Enter));
+                let keys = text.chars().map(Key::char);
+                let keys = keys.chain([Key::named(Named::Enter)]);
+                recording.keys.extend(keys.map(|key| (key, true)));
             }
-            None => recording.keys.push(Key::named(Named::Esc)),
+            None => recording.keys.push((Key::named(Named::Esc), true)),
         }
     }
 
@@ -170,14 +185,21 @@ impl Vim {
         };
         self.parser.reset();
         // 键入的 `q` 已被记录，不属于宏。
-        if recording.keys.last() == Some(&key) {
-            recording.keys.pop();
-        }
-        let content = Content {
-            kind: Kind::Charwise,
-            text: keys_text(&recording.keys),
+        recording.keys.pop_if(|(last, _)| *last == key);
+        let name = recording.name;
+        let text = keys_text(&recording.keys);
+        let mut keys = match shared.registers.get(Some(name)) {
+            Some(old) if name.is_ascii_uppercase() => register_keys(shared, name, &old.text),
+            _ => Vec::new(),
         };
-        shared.registers.set_macro(recording.name, content);
+        keys.append(&mut recording.keys);
+        let stored = shared.registers.set_macro(name, text);
+        let slot = name.to_ascii_lowercase();
+        if keys.iter().all(|(_, remap)| *remap) {
+            shared.unmapped.remove(&slot);
+        } else {
+            (shared.unmapped).insert(slot, (stored.to_owned(), keys));
+        }
         true
     }
 
@@ -190,6 +212,10 @@ impl Vim {
         count: Option<u32>,
         name: Option<char>,
     ) {
+        if self.sandboxed {
+            self.failed = true;
+            return;
+        }
         let times = count.map_or(1, |n| usize::try_from(n).unwrap_or(usize::MAX));
         let name = match name {
             Some('@') => shared.last_macro,
@@ -221,13 +247,13 @@ impl Vim {
         if content.kind == Kind::Linewise {
             text.push('\n');
         }
-        let keys = text_keys(&text);
+        let keys = register_keys(shared, name, &text);
         if keys.len().saturating_mul(times) > MAX_QUEUE.saturating_sub(self.typeahead.len()) {
             return self.error(host, Message::TooLarge);
         }
         for _ in 0..times {
             for key in keys.iter().rev() {
-                self.typeahead.push_front((*key, true));
+                self.typeahead.push_front(*key);
             }
         }
     }
@@ -237,7 +263,7 @@ impl Vim {
         self.limits = (steps, time);
     }
 
-    /// 消耗一步预算；步数或时间用尽时提示、丢弃全部待回放的按键并返回假。
+    /// 消耗一步预算。步数或时间用尽、嵌套过深时提示，丢弃全部待回放的按键并返回假。
     pub(super) fn spend(&mut self, host: &mut impl Host) -> bool {
         if self.aborted {
             return false;
@@ -250,7 +276,7 @@ impl Vim {
         budget.steps = budget.steps.saturating_sub(1);
         // 时间每隔若干步核对一次。
         let expired = budget.steps.is_multiple_of(64) && budget.started.elapsed() > time;
-        if budget.steps == 0 || expired {
+        if budget.steps == 0 || expired || self.play_depth > MAX_DEPTH {
             self.aborted = true;
             self.typeahead.clear();
             self.parser.reset();
@@ -276,6 +302,11 @@ impl Vim {
             self.failed = false;
             shared.failed = false;
             self.type_key(shared, host, key, remap);
+            // 下一个按键不经过映射时，等待后续按键的映射先按已有的按键执行。
+            let ahead = self.typeahead.front().filter(|_| remap);
+            if self.typeahead.len() > base && ahead.is_some_and(|(_, remap)| !remap) {
+                self.map_timeout(shared, host);
+            }
             if self.failed || shared.failed {
                 self.failed = true;
                 let extra = self.typeahead.len().saturating_sub(base);
@@ -298,9 +329,11 @@ impl Vim {
         for key in keys.iter().rev() {
             self.typeahead.push_front((*key, remap));
         }
+        self.play_depth += 1;
         self.drain(shared, host, base);
         // 回放结束时仍在等待后续按键的映射按已有的按键执行。
         self.map_timeout(shared, host);
+        self.play_depth -= 1;
     }
 
     /// 按键入的方式处理按键 `key`：等待输入时进入行内的输入，插入模式下没有定义的按键作为
@@ -339,7 +372,7 @@ impl Vim {
     ///
     /// 宿主没有输入框时调用；回放按键时状态机也经此处理。
     pub fn prompt_key(&mut self, shared: &mut Shared, host: &mut impl Host, key: Key) {
-        self.record(key);
+        self.record(key, true);
         self.line_key(shared, host, key);
         self.finish_key(shared, host);
     }

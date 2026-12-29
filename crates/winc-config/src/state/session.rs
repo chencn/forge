@@ -5,8 +5,10 @@ use std::path::PathBuf;
 
 use super::aux_layout::{aux_json, read_aux};
 use super::chosen::{chosen_json, read_chosen};
+use super::file_pages::{page_tabs_json, read_page_tabs};
 use super::places::read_views;
 use super::repositories::read_repositories;
+use super::sections::{read_sections, sections_json};
 use super::terminal::read_terminal_groups;
 use super::{
     Json, Session, Tab, TerminalSession, panes_json, read_panes, repositories_json,
@@ -17,7 +19,7 @@ use super::{
 pub(super) fn session_json(session: &Session) -> Json {
     let path = |p: &PathBuf| Json::String(p.to_string_lossy().into_owned());
     let tab = |tab: &Tab| match tab {
-        Tab::File(file) => path(file),
+        Tab::File(file) => crate::files::tab_path_json(file),
         Tab::Untitled(name) => Json::object(vec![("untitled", Json::String(name.clone()))]),
     };
     let mut items = vec![("files", Json::Array(session.tabs.iter().map(tab).collect()))];
@@ -57,13 +59,10 @@ pub(super) fn session_json(session: &Session) -> Json {
         items.push(("outline", Json::Object(files.collect())));
     }
     if let Some(t) = &session.terminal {
-        let number = |n: f32| Json::Number(f64::from(n));
         let mut fields = vec![
             ("tabs", Json::Array(t.tabs.iter().map(path).collect())),
             ("active", Json::Number(t.active as f64)),
             ("open", Json::Bool(t.open)),
-            ("height", number(t.height)),
-            ("width", number(t.width)),
         ];
         // 没有最大化时不写。
         if t.maximized {
@@ -74,10 +73,6 @@ pub(super) fn session_json(session: &Session) -> Json {
         }
         if t.other_maximized {
             fields.push(("otherMaximized", Json::Bool(true)));
-        }
-        // 竖向列表没有拖过时不写。
-        if t.list_width > 0.0 {
-            fields.push(("listWidth", number(t.list_width)));
         }
         if let Some(right) = t.right {
             fields.push(("right", Json::Bool(right)));
@@ -129,8 +124,21 @@ pub(super) fn session_json(session: &Session) -> Json {
         let files = session.pinned.iter().map(&path);
         items.push(("pinned", Json::Array(files.collect())));
     }
+    if !session.recent_files.is_empty() {
+        let files = session.recent_files.iter().map(&path);
+        items.push(("recentFiles", Json::Array(files.collect())));
+    }
     items.extend(chosen_json(&session.languages).map(|json| ("languages", json)));
     items.extend(chosen_json(&session.encodings).map(|json| ("encodings", json)));
+    items.extend(page_tabs_json(&session.page_tabs).map(|json| ("pageTabs", json)));
+    if !session.lsp_origins.is_empty() {
+        let map: BTreeMap<String, Json> = session
+            .lsp_origins
+            .iter()
+            .map(|(file, root)| (file.to_string_lossy().into_owned(), path(root)))
+            .collect();
+        items.push(("lspOrigins", Json::Object(map)));
+    }
     if let Some(name) = &session.name {
         items.push(("name", Json::String(name.clone())));
     }
@@ -144,11 +152,11 @@ pub(super) fn session_json(session: &Session) -> Json {
     if session.outline_open {
         items.push(("outlineOpen", Json::Bool(true)));
     }
-    if session.outline_height > 0.0 {
-        items.push((
-            "outlineHeight",
-            Json::Number(f64::from(session.outline_height)),
-        ));
+    if !session.sections.is_empty() {
+        items.push(("sections", sections_json(&session.sections)));
+    }
+    if session.open_editors {
+        items.push(("openEditors", Json::Bool(true)));
     }
     if let Some(frame) = &session.window {
         items.push(("window", window_json(frame)));
@@ -274,9 +282,6 @@ pub(super) fn read_session(
             shells: shells.unwrap_or_default(),
             outputs: outputs.unwrap_or_default(),
             open: t.get("open").and_then(Json::as_bool).unwrap_or(false),
-            height: number("height").unwrap_or(0.0) as f32,
-            width: number("width").unwrap_or(0.0) as f32,
-            list_width: number("listWidth").unwrap_or(0.0) as f32,
             maximized: t.get("maximized").and_then(Json::as_bool).unwrap_or(false),
             other_open: t.get("otherOpen").and_then(Json::as_bool).unwrap_or(false),
             other_maximized: t
@@ -311,9 +316,22 @@ pub(super) fn read_session(
     .filter_map(Json::as_str)
     .map(PathBuf::from)
     .collect();
+    let mut recent_files = Vec::new();
+    for path in (s
+        .get("recentFiles")
+        .and_then(Json::as_array)
+        .into_iter()
+        .flatten())
+    .filter_map(Json::as_str)
+    .filter(|p| !p.is_empty())
+    .map(PathBuf::from)
+    {
+        if !recent_files.contains(&path) && recent_files.len() < super::MAX_RECENT_FILES {
+            recent_files.push(path);
+        }
+    }
     Some(Session {
         folder,
-        tabs,
         active,
         bookmarks: marked_lines(s, "bookmarks"),
         breakpoints: marked_lines(s, "breakpoints"),
@@ -334,21 +352,27 @@ pub(super) fn read_session(
         project: s.get("project").and_then(Json::as_str).map(PathBuf::from),
         sidebar_hidden: (s.get("sidebarHidden").and_then(Json::as_bool)).unwrap_or(false),
         outline_open: (s.get("outlineOpen").and_then(Json::as_bool)).unwrap_or(false),
-        outline_height: (s.get("outlineHeight").and_then(Json::as_number))
-            .filter(|n| n.is_finite() && *n > 0.0)
-            .map_or(0.0, |n| n as f32),
+        sections: read_sections(s.get("sections")),
+        open_editors: (s.get("openEditors").and_then(Json::as_bool)).unwrap_or(false),
         window: (s.get("window").and_then(Json::as_object)).and_then(window_frame),
         panes: s.get("panes").and_then(read_panes),
         repositories: read_repositories(s),
         aux: read_aux(s),
+        page_tabs: read_page_tabs(s, tabs.len()),
+        tabs,
+        lsp_origins: read_chosen(s, "lspOrigins")
+            .into_iter()
+            .map(|(file, root)| (file, PathBuf::from(root)))
+            .collect(),
+        recent_files,
     })
 }
 
-/// 读出现场中的一个标签：已保存的文件写成路径字符串，未保存过的新文件写成
+/// 读出现场中的一个标签，已保存的文件记录路径，未保存过的新文件写成
 /// `{"untitled": 备份文件名}`。
 fn read_tab(value: &Json) -> Option<Tab> {
-    if let Some(path) = value.as_str() {
-        return (!path.is_empty()).then(|| Tab::File(PathBuf::from(path)));
+    if let Some(path) = crate::files::read_tab_path(value) {
+        return Some(Tab::File(path));
     }
     let name = value.as_object()?.get("untitled")?.as_str()?;
     (!name.is_empty()).then(|| Tab::Untitled(name.to_owned()))

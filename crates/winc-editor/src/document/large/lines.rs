@@ -72,10 +72,20 @@ impl Lines for LargeText {
         &self,
         from: usize,
         max_bytes: usize,
+        f: impl FnMut(usize, usize, &str) -> ControlFlow<()>,
+    ) -> Option<usize> {
+        self.visit_lines_filtered(from, max_bytes, |_, _, _| ControlFlow::Continue(false), f)
+    }
+
+    fn visit_lines_filtered(
+        &self,
+        from: usize,
+        max_bytes: usize,
+        skip_chunk: impl FnMut(usize, usize, &str) -> ControlFlow<(), bool>,
         mut f: impl FnMut(usize, usize, &str) -> ControlFlow<()>,
     ) -> Option<usize> {
         let cap = self.cap().min(max_bytes);
-        self.visit_capped(from, cap, false, |line, start, content| {
+        self.visit_capped(from, cap, false, skip_chunk, |line, start, content| {
             f(line, start, content.unwrap_or_default())
         })
     }
@@ -89,9 +99,13 @@ impl Lines for LargeText {
         // 多取 4 字节（UTF-8 字符的最大长度）：超过 `max_bytes` 字节的行要么取满上限、不交出
         // 内容，要么交出的内容长于 `max_bytes`。
         let cap = self.cap().min(max_bytes.saturating_add(4));
-        self.visit_capped(from, cap, true, |line, start, content| {
-            f(line, start, content.filter(|text| text.len() <= max_bytes))
-        })
+        self.visit_capped(
+            from,
+            cap,
+            true,
+            |_, _, _| ControlFlow::Continue(false),
+            |line, start, content| f(line, start, content.filter(|text| text.len() <= max_bytes)),
+        )
     }
 }
 
@@ -113,6 +127,7 @@ impl LargeText {
         from: usize,
         cap: usize,
         skip: bool,
+        mut skip_chunk: impl FnMut(usize, usize, &str) -> ControlFlow<(), bool>,
         mut f: impl FnMut(usize, usize, Option<&str>) -> ControlFlow<()>,
     ) -> Option<usize> {
         if from >= self.line_count() {
@@ -138,7 +153,7 @@ impl LargeText {
                 }
                 line += 1;
             }
-            match self.visit_run(line, cap, skip, &mut f) {
+            match self.visit_run(line, cap, skip, &mut skip_chunk, &mut f) {
                 Run::Stopped(at) => return Some(at),
                 Run::Ended => return None,
                 Run::Skipped(at) if at >= last => return None,
@@ -160,6 +175,7 @@ impl LargeText {
         from: usize,
         cap: usize,
         skip: bool,
+        skip_chunk: &mut impl FnMut(usize, usize, &str) -> ControlFlow<(), bool>,
         f: &mut impl FnMut(usize, usize, Option<&str>) -> ControlFlow<()>,
     ) -> Run {
         let (loc, start) = self.locate_line(from);
@@ -171,7 +187,8 @@ impl LargeText {
         self.stream(loc, |chunk| {
             // 每块都在完整字符处结束。整块是合法 UTF-8 时，按换行切出的每一段也合法，只需校验一次。
             // 块内没有换行时整块属于同一个超长行，交出的内容另行校验，不必校验整块。
-            let valid = memchr::memchr(b'\n', chunk).and_then(|_| std::str::from_utf8(chunk).ok());
+            let first_nl = memchr::memchr(b'\n', chunk);
+            let valid = first_nl.and_then(|_| std::str::from_utf8(chunk).ok());
             let count = |bytes: &[u8]| {
                 if valid.is_some() {
                     count_valid(bytes)
@@ -181,34 +198,58 @@ impl LargeText {
             };
             let mut at = 0;
 
+            // 上一块留有半行时先处理完这一行；此后若块内仍有 `\n`，`carry` 必为空，
+            // 既可整块预筛，后续逐行循环也无需再分支判断 `carry`。
+            if !carry.is_empty()
+                && let Some(i) = first_nl
+            {
+                let chars = count(&chunk[..i]) as usize + char_count(&carry) as usize;
+                push_capped(&mut carry, &chunk[..i], cap);
+                let flow = emit_line(f, (line, start), &carry, None, true, cap, &mut scratch);
+                carry.clear();
+                if flow.is_break() {
+                    result = Some(Run::Stopped(line));
+                    return ControlFlow::Break(());
+                }
+                (line, start) = (line + 1, start + chars + 1);
+                at = i + 1;
+            }
+
+            if carry.is_empty()
+                && let Some(text) = valid
+                && let Some(rel) = memchr::memrchr(b'\n', &chunk[at..])
+            {
+                let end = at + rel + 1;
+                let whole = &text[at..end];
+                if whole.len() <= cap {
+                    match skip_chunk(line, start, whole) {
+                        ControlFlow::Break(()) => {
+                            result = Some(Run::Stopped(line));
+                            return ControlFlow::Break(());
+                        }
+                        ControlFlow::Continue(true) => {
+                            line += memchr::memchr_iter(b'\n', whole.as_bytes()).count();
+                            start += count_valid(whole.as_bytes()) as usize;
+                            at = end;
+                        }
+                        ControlFlow::Continue(false) => {}
+                    }
+                }
+            }
+
+            // 若 `first_nl` 为 `None`，块内无 `\n`，此循环不会进入；否则 `carry` 已在上面清空。
             while let Some(i) = memchr::memchr(b'\n', &chunk[at..]).map(|i| at + i) {
                 // 字符数按整行统计才能得到准确的行首位置；交给 `f` 的内容只保留前 `cap` 字节。
-                // `carry` 不足 `cap` 字节，含有这一行此前的全部字节，在行尾一并统计；
-                // 取满 `cap` 字节的行由索引给出下一行的行首，不必统计。
-                let chars = count(&chunk[at..i]) as usize
-                    + if carry.is_empty() {
-                        0
-                    } else {
-                        char_count(&carry) as usize
-                    };
-
-                let flow = if carry.is_empty() {
-                    emit_line(
-                        f,
-                        (line, start),
-                        &chunk[at..i],
-                        valid.map(|t| &t[at..i]),
-                        true,
-                        cap,
-                        &mut scratch,
-                    )
-                } else {
-                    push_capped(&mut carry, &chunk[at..i], cap);
-                    let flow = emit_line(f, (line, start), &carry, None, true, cap, &mut scratch);
-                    carry.clear();
-                    flow
-                };
-
+                let chars = count(&chunk[at..i]) as usize;
+                let flow = emit_line(
+                    f,
+                    (line, start),
+                    &chunk[at..i],
+                    valid.map(|t| &t[at..i]),
+                    true,
+                    cap,
+                    &mut scratch,
+                );
                 if flow.is_break() {
                     result = Some(Run::Stopped(line));
                     return ControlFlow::Break(());
@@ -302,7 +343,9 @@ impl EditBuffer for LargeText {
 /// 把依次修改的 `changes` 换算成改动之前的位置（起点、终点、插入的文字），按位置从前往后排列。
 ///
 /// 各处既不是从前往后、也不是从后往前互不重叠地排列时返回 `None`。
-fn sorted_ranges<'a>(changes: &[(usize, usize, &'a str)]) -> Option<Vec<(u64, u64, &'a str)>> {
+pub(crate) fn sorted_ranges<'a>(
+    changes: &[(usize, usize, &'a str)],
+) -> Option<Vec<(u64, u64, &'a str)>> {
     let len = |s: &str| s.chars().count();
     let ascending = changes.windows(2).all(|w| w[1].0 >= w[0].0 + len(w[0].2));
     if ascending {

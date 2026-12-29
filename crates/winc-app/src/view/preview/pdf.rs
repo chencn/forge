@@ -2,8 +2,8 @@
 //!
 //! 页面的位置由 `PdfPreview::lay_out` 排出；只请求视口内和视口上下各半屏范围内的页，离视口中线近的
 //! 先渲染（见 `App::request_pdf_pages`）。尚未渲染的页有缩略图时先放大显示缩略图，否则显示白色底；
-//! 渲染失败的页在页面中央显示原因。缩放后新尺寸的位图渲染完成之前，先把旧位图缩放显示。左侧是
-//! 缩略图栏，右下角是自动隐藏的工具栏。
+//! 渲染失败的页在页面中央显示原因。缩放或文件改变后，新的位图渲染完成之前先把旧位图缩放显示。左侧
+//! 是缩略图栏，右下角是自动隐藏的工具栏。
 
 use cpui_render::{Font, Frame, Rect};
 
@@ -11,9 +11,9 @@ use crate::app::preview::pdf::{GAP, PdfTool, ZOOM_RANGE};
 use crate::app::{App, Hover};
 use winc_theme::{Palette, RADIUS_POPUP};
 
-/// 页面与缩略图的占位底色：深色主题贴合编辑器底色，浅色主题保持纸张纯白。
-fn page_bg(p: &Palette) -> cpui_render::Color {
-    if p.dark {
+/// 页面与缩略图的占位底色：启用页面深色重着色时贴合编辑器底色，保持原色或浅色主题时保持纸张纯白。
+fn page_bg(p: &Palette, dark_pages: bool) -> cpui_render::Color {
+    if dark_pages {
         p.editor_bg
     } else {
         cpui_render::Color::hex(0xffffff)
@@ -43,10 +43,15 @@ pub(in crate::view) fn draw(app: &mut App, frame: &mut Frame<'_>, area: Rect) {
     let Some(Ok(pages)) = app.preview.pdf.pages.clone() else {
         return;
     };
-    let (border, bg) = (p.border, page_bg(p));
+    let is_pptx = app
+        .editor
+        .active()
+        .is_some_and(|d| d.unsupported == Some(winc_editor::Unsupported::Pptx));
+    let dark_pages = p.dark && !app.state.pdf_original_colors && !is_pptx;
+    let (border, bg) = (p.border, page_bg(p, dark_pages));
     app.preview
         .pdf
-        .sync_dark_theme(p.dark.then_some((p.editor_bg, p.text)));
+        .sync_dark_theme(dark_pages.then_some((p.editor_bg, p.text)));
     let scale = frame.scale();
     // 位图按物理像素对齐：位置和大小都取整到物理像素，绘制时不经插值，线条和文字保持清晰。
     let snap = |v: f32| (v * scale).round() / scale;
@@ -108,7 +113,8 @@ pub(in crate::view) fn draw(app: &mut App, frame: &mut Frame<'_>, area: Rect) {
         // 页面四周一圈细边框与背景区分，裁剪到正文区域内：滚出顶部的页不画到标签栏上。
         frame.rect_clipped(page.inset(-1.0, -1.0), 0.0, border, body);
         frame.rect_clipped(page, 0.0, bg, body);
-        match app.preview.pdf.rendered.get(&i) {
+        let pdf = &app.preview.pdf;
+        match (pdf.rendered.get(&i)).or_else(|| pdf.previous.get(&(i, false))) {
             Some(pixels) if (pixels.width, pixels.height) == (dw, dh) => {
                 frame.pixels((page.x, page.y), dw, dh, &pixels.rgba, body);
             }
@@ -117,7 +123,7 @@ pub(in crate::view) fn draw(app: &mut App, frame: &mut Frame<'_>, area: Rect) {
             }
             None => {
                 if let Some(reason) = app.preview.pdf.failed.get(&(i, w)) {
-                    draw_failure(app, frame, page.intersect(body), reason);
+                    draw_failure(app, frame, page.intersect(body), reason, dark_pages);
                 } else if let Some(thumb) = app.preview.pdf.thumbs.get(&i) {
                     // 缩略图栏已有这一页：渲染完成前先放大显示，不显示空白底。
                     frame.pixels_scaled(page, thumb.width, thumb.height, &thumb.rgba, body);
@@ -130,13 +136,27 @@ pub(in crate::view) fn draw(app: &mut App, frame: &mut Frame<'_>, area: Rect) {
     let thumbs = if shown > 0.0 {
         let strip = Rect::new(body.x - STRIP_WIDTH, area.y, STRIP_WIDTH, area.h);
         let visible = Rect::new(area.x, area.y, shown, area.h);
-        draw_strip(app, frame, (strip, visible), &pages, &rects, current)
+        draw_strip(
+            app,
+            frame,
+            (strip, visible),
+            &pages,
+            &rects,
+            current,
+            dark_pages,
+        )
     } else {
         Vec::new()
     };
     app.request_pdf_pages(&wanted, &thumbs);
     app.preview.pdf.page = Some((current, pages.len()));
-    draw_toolbar(app, frame, body, strip_fits.then_some(open));
+    draw_toolbar(
+        app,
+        frame,
+        body,
+        strip_fits.then_some(open),
+        (app.palette.dark && !is_pptx).then_some(dark_pages),
+    );
     let owner = app.editor.active().map_or(0, |doc| doc.id.0);
     let bar = crate::view::ScrollArea::Pdf;
     crate::view::draw_scrollbar(app, frame, bar, owner, area, scroll, height);
@@ -153,6 +173,7 @@ fn draw_strip(
     pages: &[winc_preview::pdf::PageSize],
     rects: &[Rect],
     current: usize,
+    dark_pages: bool,
 ) -> Vec<(usize, u32, u32)> {
     let (sidebar_bg, border, accent, text_color, text_muted, thumb_bg) = {
         let p = &*app.palette;
@@ -162,7 +183,7 @@ fn draw_strip(
             p.accent,
             p.text,
             p.text_muted,
-            page_bg(p),
+            page_bg(p, dark_pages),
         )
     };
     frame.surface_clipped(strip, 0.0, sidebar_bg, visible);
@@ -220,7 +241,10 @@ fn draw_strip(
         frame.rect_clipped(thumb, 0.0, thumb_bg, visible);
         let ready =
             |px: &&std::sync::Arc<winc_preview::image::Pixels>| px.width == w && px.height == h;
-        if let Some(pixels) = app.preview.pdf.thumbs.get(&i).filter(ready) {
+        let pdf = &app.preview.pdf;
+        let pixels = (pdf.thumbs.get(&i).filter(ready))
+            .or_else(|| pdf.previous.get(&(i, true)).filter(ready));
+        if let Some(pixels) = pixels {
             frame.pixels((thumb.x, thumb.y), w, h, &pixels.rgba, visible);
         }
         let text = (i + 1).to_string();
@@ -246,7 +270,7 @@ fn draw_strip(
 const FAILURE_TEXT: u32 = 0x6e6e73;
 
 /// 在渲染失败的页面 `page`（窗口坐标，已裁剪到预览区域）中央画失败的原因，过长时截短。
-fn draw_failure(app: &App, frame: &mut Frame<'_>, page: Rect, reason: &str) {
+fn draw_failure(app: &App, frame: &mut Frame<'_>, page: Rect, reason: &str, dark_pages: bool) {
     if page.w <= 0.0 || page.h <= 0.0 {
         return;
     }
@@ -256,7 +280,7 @@ fn draw_failure(app: &App, frame: &mut Frame<'_>, page: Rect, reason: &str) {
     let tw = frame.measure(Font::ui(size), &text);
     let row = Rect::new(page.x, page.y + page.h / 2.0 - 12.0, page.w, 24.0);
     let baseline = crate::view::ui_baseline(app, row, size);
-    let color = if app.palette.dark {
+    let color = if dark_pages {
         app.palette.text_muted
     } else {
         cpui_render::Color::hex(FAILURE_TEXT)
@@ -279,15 +303,24 @@ const INSET: f32 = 16.0;
 /// 工具栏按钮与工具栏边缘、按钮与分隔线之间的间距（逻辑像素）。
 const TOOL_PAD: f32 = 4.0;
 
-/// 在正文区域 `body` 的右下角画工具栏：缩略图栏的开关、缩小、当前倍数（点击后还原）和放大。
-/// 工具栏按显示状态淡入、淡出，显示时按钮的位置记入 `Hits::pdf_tools`。
+/// 在正文区域 `body` 的右下角画工具栏：缩略图栏的开关、缩小、当前倍数（点击后还原）、放大，以及
+/// 深色主题下的页面配色（深色/原色）切换开关。工具栏按显示状态淡入、淡出，显示时按钮的位置记入
+/// `Hits::pdf_tools`。
 ///
-/// `strip` 为缩略图栏是否显示，没有缩略图栏可用时为 `None`，此时没有开关。
-fn draw_toolbar(app: &mut App, frame: &mut Frame<'_>, body: Rect, strip: Option<bool>) {
+/// `strip` 为缩略图栏是否显示，没有缩略图栏可用时为 `None`；`colors` 为深色主题下当前是否启用了页面
+/// 深色重着色，浅色主题下为 `None`。
+fn draw_toolbar(
+    app: &mut App,
+    frame: &mut Frame<'_>,
+    body: Rect,
+    strip: Option<bool>,
+    colors: Option<bool>,
+) {
     // 开关与缩放按钮之间以竖线分隔。
     let gap = TOOL_PAD * 2.0 + 1.0;
     let toggle = if strip.is_some() { BUTTON + gap } else { 0.0 };
-    let inner = toggle + BUTTON * 2.0 + PERCENT;
+    let color_toggle = if colors.is_some() { gap + BUTTON } else { 0.0 };
+    let inner = toggle + BUTTON * 2.0 + PERCENT + color_toggle;
     let (w, h) = (inner + TOOL_PAD * 2.0, BUTTON + TOOL_PAD * 2.0);
     // 位置取整：图标和文字各自对齐到整像素，外框不在整像素上时两者会上下错开。
     let (x, y) = (body.right() - INSET - w, body.bottom() - INSET - h);
@@ -297,7 +330,7 @@ fn draw_toolbar(app: &mut App, frame: &mut Frame<'_>, body: Rect, strip: Option<
     if opacity > 0.0 {
         let shown = app.preview.pdf.tools.shown;
         frame.with_opacity(opacity, |frame| {
-            paint_toolbar(app, frame, (body, bar), strip, shown);
+            paint_toolbar(app, frame, (body, bar), strip, colors, shown);
         });
     }
 }
@@ -308,6 +341,7 @@ fn paint_toolbar(
     frame: &mut Frame<'_>,
     (body, bar): (Rect, Rect),
     strip: Option<bool>,
+    colors: Option<bool>,
     shown: bool,
 ) {
     let p = &*app.palette;
@@ -331,13 +365,28 @@ fn paint_toolbar(
         (PdfTool::ZoomOut, BUTTON, true),
         (PdfTool::ZoomReset, PERCENT, true),
         (PdfTool::ZoomIn, BUTTON, true),
+        (PdfTool::Colors, BUTTON, colors.is_some()),
     ];
     for (tool, w, present) in tools {
         if !present {
             continue;
         }
+        if tool == PdfTool::Colors {
+            separator(frame, x);
+            x += gap;
+        }
         let r = Rect::new(x, bar.y + TOOL_PAD, w, BUTTON);
-        if app.pointer.hover == Hover::PdfTool(tool) {
+        let hovered = app.pointer.hover == Hover::PdfTool(tool);
+        let active = tool == PdfTool::Colors && colors == Some(true);
+        if active {
+            frame.rect_clipped(
+                r,
+                RADIUS_POPUP - TOOL_PAD,
+                p.accent
+                    .alpha(p.accent.a * if hovered { 0.22 } else { 0.14 }),
+                body,
+            );
+        } else if hovered {
             frame.rect_clipped(r, RADIUS_POPUP - TOOL_PAD, p.hover, body);
         }
         let center = (r.x + r.w / 2.0, r.y + r.h / 2.0);
@@ -361,6 +410,14 @@ fn paint_toolbar(
                 let baseline = crate::view::ui_baseline(app, r, size);
                 let at = (center.0 - tw / 2.0).round();
                 frame.text(Font::ui(size), (at, baseline), &text, p.text, body);
+            }
+            PdfTool::Colors => {
+                let color = match (active, hovered) {
+                    (true, _) => p.accent,
+                    (false, true) => p.text,
+                    (false, false) => p.text_muted,
+                };
+                crate::icons::appearance(frame, center, color, body);
             }
         }
         if shown {

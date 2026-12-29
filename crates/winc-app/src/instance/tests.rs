@@ -163,6 +163,60 @@ fn oversized_messages_are_dropped() {
     drop(listener);
 }
 
+/// 回归 #2848：4 个并发命令行转交在首位尚未应答前必须同时抵达分发端，证明监听端并行处理
+/// 而非串行排队阻塞（确定性同步，无定时等待与抖动）。
+#[cfg(unix)]
+#[test]
+fn concurrent_handoffs_do_not_block_each_other() {
+    let dir = std::env::temp_dir();
+    let path = dir.join(format!("winc-concurrent-{}.sock", std::process::id()));
+    let (tx, rx) = std::sync::mpsc::channel();
+    let pending = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let listener = Listener::bind_at(path.clone(), {
+        let pending = pending.clone();
+        move |launch, answer| {
+            let mut guard = pending.lock().unwrap();
+            guard.push((launch.folders, answer));
+            if guard.len() == INSTANCE_WORKERS {
+                for (folders, answer) in guard.drain(..) {
+                    if answer.send(true).is_ok() {
+                        let _ = tx.send(folders);
+                    }
+                }
+            }
+        }
+    })
+    .unwrap();
+
+    let workers: Vec<_> = (0..INSTANCE_WORKERS)
+        .map(|i| {
+            let path = path.clone();
+            std::thread::spawn(move || {
+                let launch = Launch {
+                    folders: vec![PathBuf::from(format!("/remote/{i}"))],
+                    ..Launch::default()
+                };
+                imp::forward_to(&path, &launch)
+            })
+        })
+        .collect();
+    for worker in workers {
+        assert_eq!(worker.join().unwrap(), Handoff::Accepted);
+    }
+    let mut got = Vec::new();
+    for _ in 0..INSTANCE_WORKERS {
+        got.extend(rx.recv_timeout(std::time::Duration::from_secs(2)).unwrap());
+    }
+    got.sort();
+    assert_eq!(
+        got,
+        (0..INSTANCE_WORKERS)
+            .map(|i| PathBuf::from(format!("/remote/{i}")))
+            .collect::<Vec<_>>()
+    );
+    drop(listener);
+}
+
 /// 回归：消息不限长度时会全部读进内存；管道上的长度前缀超过上限时不读消息，也不交给界面线程。
 #[cfg(windows)]
 #[test]

@@ -189,7 +189,7 @@ impl App {
                 } else {
                     let message = t!(
                         "terminal-port-forward-failed",
-                        host = target.as_str(),
+                        host = target.display_name(),
                         remote = remote,
                         error = error
                     );
@@ -233,12 +233,21 @@ impl App {
 
     /// 点击状态栏的远程按钮：打开着远端目录且连接可用时弹出转发的菜单，否则打开主机面板。
     pub(in crate::app) fn open_remote_status(&mut self) {
-        let Some(target) = self.port_host() else {
-            return self.open_remote_picker();
-        };
         let button = BarButtonId::Builtin(winc_keymap::Action::RemoteConnect);
         let Some(rect) = self.bar_button_rect(button) else {
-            return;
+            return self.open_remote_picker();
+        };
+        self.open_remote_menu_at(MenuButton::Bar(button), rect);
+    }
+
+    /// 在状态栏区域 `rect` 处弹出远程菜单（端口转发 / 切换主机 / 断开连接），连接不可用时打开主机面板。
+    pub(in crate::app) fn open_remote_menu_at(
+        &mut self,
+        button: MenuButton,
+        rect: cpui_render::Rect,
+    ) {
+        let Some(target) = self.port_host() else {
+            return self.open_remote_picker();
         };
         let forwards = remote::port_forwards(&target);
         let pending = (self.remote.unrestored.iter())
@@ -246,11 +255,7 @@ impl App {
             .map(|(_, port)| port.clone())
             .collect();
         let at = (rect.x - MENU_TITLE_INSET, rect.y);
-        self.open_button_menu(
-            MenuButton::Bar(button),
-            MenuTarget::Ports(target, forwards, pending),
-            at,
-        );
+        self.open_button_menu(button, MenuTarget::Ports(target, forwards, pending), at);
         // 窗口内的菜单附在状态栏上方，不遮挡状态栏。
         let bar = self.layout.status;
         self.align_popup(rect.x, Some((bar.y, bar.bottom())));
@@ -369,7 +374,7 @@ impl App {
                 self.flash(t!(
                     "workspace-port-forgotten",
                     remote = remote,
-                    host = target.as_str()
+                    host = target.display_name()
                 ));
             }
             _ => {}

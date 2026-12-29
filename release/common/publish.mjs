@@ -6,6 +6,7 @@ import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 
 import { releaseAssets, releasePlatforms, requireFile } from "./collect-assets.mjs";
+import { channelOf } from "./config.mjs";
 import { serverAsset, serverSystems } from "./servers.mjs";
 import { workspaceVersion } from "./version.mjs";
 
@@ -87,19 +88,56 @@ function existingDraft(releases, tag) {
   return matches[0];
 }
 
-function releaseNotes(version) {
-  return `### ⏬ Download
+export function releaseNotes(version, { tag = `v${version}`, repository = "chencn/forge" } = {}) {
+  const stem = `Forge-${version}`;
+  const base = `https://github.com/${repository}/releases/download/${encodeURIComponent(tag)}`;
+  const link = (label, file) => `[${label}](${base}/${encodeURIComponent(file)})`;
+  const archX64 = releaseAssets("linux-x64", version).find((asset) => asset.directory === "arch");
+  const archArm64 = releaseAssets("linux-arm64", version).find((asset) => asset.directory === "arch");
+  const linuxX64 = [
+    link("AppImage", `${stem}-linux-x64.AppImage`),
+    link(".deb", `${stem}-linux-x64.deb`),
+    link(".rpm", `${stem}-linux-x64.rpm`),
+    ...(archX64 ? [link("Arch", archX64.name)] : []),
+  ].join(" · ");
+  const linuxArm64 = [
+    link("AppImage", `${stem}-linux-arm64.AppImage`),
+    link(".deb", `${stem}-linux-arm64.deb`),
+    link(".rpm", `${stem}-linux-arm64.rpm`),
+    ...(archArm64 ? [link("Arch", archArm64.name)] : []),
+  ].join(" · ");
+  const header = channelOf(version) === "stable"
+    ? `<!-- Write English release notes above <details> and Simplified Chinese inside <details>. -->
 
-| Platform | Download |
+<details>
+<summary>中文更新日志</summary>
+
+</details>
+
+`
+    : "";
+  return `${header}### ⏬ Download
+
+#### Windows
+
+| Architecture | Installer (Recommended) | MSI | Portable |
+| --- | --- | --- | --- |
+| x86_64 | ${link("Setup (.exe)", `Forge_${version}_x64-setup.exe`)} | ${link("MSI (.msi)", `${stem}-windows-x64.msi`)} | ${link("Portable (.zip)", `${stem}-windows-x64-portable.zip`)} |
+
+#### macOS
+
+| Architecture | Installer |
 | --- | --- |
-| Windows · x86_64 | \`Forge_${version}_x64-setup.exe\` |
-| Windows · x86_64 · MSI | \`Forge-${version}-windows-x64.msi\` |
-| Windows · x86_64 · Portable | \`Forge-${version}-windows-x64-portable.zip\` |
-| macOS · Apple Silicon | \`Forge-${version}-macos-arm64.dmg\` |
-| Linux · x86_64 | \`Forge-${version}-linux-x64.AppImage\`, \`.deb\`, \`.rpm\` or \`forge-${version}-1-x86_64.pkg.tar.zst\` |
-| Linux · ARM64 | \`Forge-${version}-linux-arm64.AppImage\`, \`.deb\`, \`.rpm\` or \`forge-${version}-1-aarch64.pkg.tar.zst\` |
+| Apple Silicon (arm64) | ${link(`${stem}-macos-arm64.dmg`, `${stem}-macos-arm64.dmg`)} |
 
-Checksums are in \`SHA256SUMS\`. \`latest.json\` is the update manifest for Windows, macOS and Linux installations, the signed \`appcast-*.xml\` feeds drive in-app updates, and the \`winc-server-*\` files are the remote servers downloaded from the update channel for SSH hosts.
+#### Linux
+
+| Architecture | Packages |
+| --- | --- |
+| x86_64 | ${linuxX64} |
+| ARM64 | ${linuxArm64} |
+
+Checksums are in ${link("SHA256SUMS", "SHA256SUMS")}. \`latest.json\` is the update manifest for Windows, macOS and Linux installations, the signed \`appcast-*.xml\` feeds drive in-app updates, and the \`winc-server-*\` files are the remote servers downloaded from the update channel for SSH hosts.
 `;
 }
 
@@ -112,10 +150,15 @@ async function main() {
   const tag = value("--tag");
   const sha = value("--sha");
   if (!/^[0-9a-f]{40}$/.test(sha)) throw new Error("--sha must be an immutable Git commit");
+  const publish = args.includes("--publish");
+  const keepNightly = args.includes("--keep-nightly") ? Number(value("--keep-nightly")) : 0;
   const repository = process.env.GH_REPO;
   const directory = value("--dir");
   const metadataDirectory = value("--metadata-dir");
   const version = workspaceVersion(process.cwd());
+  if ((publish || keepNightly > 0)) {
+    throw new Error("--publish and --keep-nightly are not supported: Forge releases are draft-only");
+  }
   if (metadataDirectory && existsSync(metadataDirectory)) {
     mergeUpdatePlatforms({ directory, metadataDirectory });
   }
@@ -126,22 +169,50 @@ async function main() {
     return;
   }
   const gh = (args, input) => execFileSync("gh", args, { encoding: "utf8", input, maxBuffer: 16 * 1024 * 1024 });
-  // Resolve the actual tag, including annotated tags, never a same-named branch.
-  const commit = JSON.parse(gh(["api", `repos/${repository}/commits/${encodeURIComponent(`refs/tags/${tag}`)}`]));
-  if (commit.sha !== sha) throw new Error(`${tag} moved since the build started (${sha} -> ${commit.sha})`);
+  const ref = process.env.GITHUB_REF ?? "";
+  let tagSha = null;
+  try {
+    // Resolve the actual tag, including annotated tags, never a same-named branch.
+    const commit = JSON.parse(gh(["api", `repos/${repository}/commits/${encodeURIComponent(`refs/tags/${tag}`)}`]));
+    tagSha = commit.sha;
+  } catch {
+    tagSha = null;
+  }
+  const untaggedMain = ref === "refs/heads/main";
+  if (ref === `refs/tags/${tag}`) {
+    if (!tagSha) throw new Error(`${tag} does not exist on GitHub`);
+    if (tagSha !== sha) throw new Error(`${tag} moved since the build started (${sha} -> ${tagSha})`);
+  } else if (untaggedMain) {
+    if (publish) throw new Error("--publish requires a tag ref; main builds always assemble a draft release");
+    if (tagSha) throw new Error(`${tag} is already tagged on GitHub (${tagSha}); raise VERSION before releasing`);
+  } else {
+    throw new Error(`refusing to publish ${tag} from ${ref || "(unknown ref)"}; expected refs/heads/main or refs/tags/${tag}`);
+  }
   const pages = JSON.parse(gh(["api", `repos/${repository}/releases?per_page=100`, "--paginate", "--slurp"]));
-  let release = existingDraft(pages.flat(), tag);
+  const allReleases = pages.flat();
+  let release = existingDraft(allReleases, tag);
   const unexpected = (release?.assets ?? []).filter(({ name }) => !files.includes(name));
   if (unexpected.length) {
     throw new Error(`draft contains assets outside this build; remove or reconcile them before retrying: ${unexpected.map(({ name }) => name).join(", ")}`);
   }
   if (!release) {
-    // The tag already exists and was verified above. An explicit target_commitish
-    // can require workflow-write permission, which GITHUB_TOKEN cannot grant.
-    release = JSON.parse(gh(["api", "--method", "POST", `repos/${repository}/releases`, "--input", "-"], JSON.stringify({
+    // On `refs/heads/main`, the Git tag does not exist yet: setting `target_commitish` to the
+    // immutable commit SHA keeps the release in Draft without publishing a tag, and GitHub creates
+    // the tag atomically when a maintainer publishes the draft.
+    const body = {
       tag_name: tag, name: tag, draft: true,
-      prerelease: version.includes("-"), body: releaseNotes(version),
-    })));
+      prerelease: version.includes("-"), body: releaseNotes(version, { tag, repository }),
+      ...(untaggedMain ? { target_commitish: sha } : {}),
+    };
+    release = JSON.parse(gh(["api", "--method", "POST", `repos/${repository}/releases`, "--input", "-"], JSON.stringify(body)));
+  } else if (untaggedMain) {
+    // Keep target_commitish pinned to this verified commit, and populate default download notes if
+    // the maintainer created an empty draft manually (e.g. to upload locally signed macOS DMGs).
+    const patch = {
+      target_commitish: sha,
+      ...(!release.body?.trim() ? { body: releaseNotes(version, { tag, repository }) } : {}),
+    };
+    release = JSON.parse(gh(["api", "--method", "PATCH", `repos/${repository}/releases/${release.id}`, "--input", "-"], JSON.stringify(patch)));
   }
   gh(["release", "upload", tag, ...files.map((name) => join(directory, name)), "--repo", repository, "--clobber"]);
   // 只建草稿 Release，不自动正式发布；正式发布由人工确认后操作。

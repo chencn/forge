@@ -32,6 +32,21 @@ fn relative_path_directories_are_ignored() {
     std::fs::remove_dir_all(root).unwrap();
 }
 
+/// 测试用的语言服务器。
+#[cfg(unix)]
+fn sample_servers() -> winc_config::plugin::Servers {
+    let manifest = r#"{"manifestVersion":1,"type":"declarative","id":"a.b","name":"A","version":"1.0.0","winc":">=0.4.0",
+        "permissions":["process"],"contributes":{"languageServers":[
+        {"language":"python","command":"basedpyright-langserver","args":["--stdio"]},
+        {"language":"python","command":"pyright-langserver","args":["--stdio"]},
+        {"language":"rust","command":"rust-analyzer","versionArgs":["--version"],
+        "install":[{"via":"rustup","command":"rustup component add rust-analyzer"}]},
+        {"language":"lua","command":"lua-language-server"}]}}"#;
+    winc_config::plugin::Servers::official(&[
+        winc_config::plugin::Plugin::parse(manifest, "0.4.0").unwrap()
+    ])
+}
+
 /// 验证语言服务器命令复用格式化工具的环境，且自定义命令优先。
 #[cfg(unix)]
 #[test]
@@ -45,12 +60,13 @@ fn lsp_commands_use_formatter_environment_and_override_arguments() {
         ("PATH".into(), std::env::join_paths([bin]).unwrap()),
         ("WINC_LSP_TEST".into(), "value".into()),
     ]);
-    let command = shell.lsp_command("python", &root, None).unwrap();
+    let servers = sample_servers();
+    let command = shell.lsp_command(&servers, "python", &root, None).unwrap();
     assert_eq!(command.get_program(), preferred);
     assert_eq!(command.get_args().collect::<Vec<_>>(), ["--stdio"]);
     // 此前启动失败的程序排在其他候选之后；没有别的候选时仍选它，失败的原因才看得到。
     let skipping = |failed: &[PathBuf]| {
-        let command = shell.lsp_command_skipping("python", &root, None, failed);
+        let command = shell.lsp_command_skipping(&servers, "python", &root, None, failed);
         command.unwrap().get_program().to_owned()
     };
     assert_eq!(skipping(std::slice::from_ref(&preferred)), pyright);
@@ -58,7 +74,7 @@ fn lsp_commands_use_formatter_environment_and_override_arguments() {
     std::fs::remove_file(preferred).unwrap();
     assert_eq!(
         shell
-            .lsp_command("python", &root, None)
+            .lsp_command(&servers, "python", &root, None)
             .unwrap()
             .get_program(),
         pyright
@@ -66,7 +82,7 @@ fn lsp_commands_use_formatter_environment_and_override_arguments() {
 
     let configured = format!(r#""{}" "--flag value""#, custom.display());
     let command = shell
-        .lsp_command("python", &root, Some(&configured))
+        .lsp_command(&servers, "python", &root, Some(&configured))
         .unwrap();
     assert_eq!(command.get_program(), custom);
     assert_eq!(command.get_args().collect::<Vec<_>>(), ["--flag value"]);
@@ -78,13 +94,15 @@ fn lsp_commands_use_formatter_environment_and_override_arguments() {
     // 相对路径不按项目根目录解析：否则会运行各个项目自带的同名程序。
     assert_eq!(
         shell
-            .lsp_command("python", &root, Some(r#""custom tools/server""#))
+            .lsp_command(&servers, "python", &root, Some(r#""custom tools/server""#))
             .unwrap_err()
             .to_string(),
         winc_i18n::t!("lsp-command-relative")
     );
     // 拆分命令的错误说明前写明出错的是语言服务器命令。
-    let invalid = shell.lsp_command("python", &root, Some("'")).unwrap_err();
+    let invalid = shell
+        .lsp_command(&servers, "python", &root, Some("'"))
+        .unwrap_err();
     assert_eq!(invalid.kind(), ErrorKind::InvalidInput);
     let error = crate::tools::format::command::split("'", None).unwrap_err();
     assert_eq!(
@@ -92,7 +110,7 @@ fn lsp_commands_use_formatter_environment_and_override_arguments() {
         winc_i18n::t!("lsp-command-invalid", error = error.as_str())
     );
     let missing = shell
-        .lsp_command("python", &root, Some("/winc-missing/server"))
+        .lsp_command(&servers, "python", &root, Some("/winc-missing/server"))
         .unwrap_err();
     assert_eq!(missing.kind(), ErrorKind::NotFound);
     assert_eq!(
@@ -102,7 +120,7 @@ fn lsp_commands_use_formatter_environment_and_override_arguments() {
     // 错误说明直接显示在界面上，按界面语言写出。
     assert_eq!(
         shell
-            .lsp_command("lua", &root, None)
+            .lsp_command(&servers, "lua", &root, None)
             .unwrap_err()
             .to_string(),
         winc_i18n::t!("lsp-missing-local", servers = "lua-language-server")
@@ -155,7 +173,7 @@ fn lsp_command_validation_only_reads_the_text() {
 fn drive_relative_lsp_commands_are_rejected() {
     let root = std::env::temp_dir();
     let error = Shell::with_vars(Vec::new())
-        .lsp_command("python", &root, Some("C:server"))
+        .lsp_command(&Default::default(), "python", &root, Some("C:server"))
         .unwrap_err();
     assert_eq!(error.to_string(), winc_i18n::t!("lsp-command-relative"));
 }
@@ -193,7 +211,8 @@ fn an_unavailable_rustup_component_can_be_installed_but_other_version_failures_c
     let analyzer = fake_tool(&bin, "rust-analyzer", "exit 1");
     let rustup = fake_tool(&bin, "rustup", "printf '%s\\n' rustc-example-target");
     let shell = Shell::with_vars(vec![("PATH".into(), bin.into_os_string())]);
-    let check = || shell.check_lsp("rust", &root, Some("rust-analyzer"));
+    let servers = sample_servers();
+    let check = || shell.check_lsp(&servers, "rust", &root, Some("rust-analyzer"));
     let missing = check();
     assert_eq!(missing.program.unwrap(), analyzer);
     assert!(missing.missing);

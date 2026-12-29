@@ -74,14 +74,16 @@ impl App {
             return None;
         };
         let list = self.lsp.completion.list.as_ref()?;
-        let (key, from) = list.sources.get(index)?.clone();
+        let Source::Server(key, from) = list.sources.get(index)? else {
+            return None;
+        };
         // 只取说明，范围按服务器自己的编码发回；无法换算时同样请求，说明不依赖范围。
         let item = list.items.get(index)?.clone();
-        let item = converted(item.clone(), &list.text, list.encoding, from).unwrap_or(item);
+        let item = converted(item.clone(), &list.text, list.encoding, *from).unwrap_or(item);
         let (doc, feature) = (list.cursor.doc, Feature::CompletionDoc { serial, index });
         let make =
             move |_: &Document, _: &Capabilities| Some(Request::Resolve(Box::new(item.clone())));
-        if !self.request_lsp_to(doc, key, feature, make) {
+        if !self.request_lsp_to(doc, key.as_ref().clone(), feature, make) {
             self.lsp_completion_doc_result(serial, index, None);
         }
         None
@@ -138,11 +140,14 @@ impl App {
     /// 返回提供当前补全说明的服务器唤醒标识。
     pub(in crate::app::lsp) fn lsp_completion_doc_wake(&self) -> Option<u64> {
         let completion = &self.lsp.completion;
-        let (key, _) = completion
+        let Source::Server(key, _) = completion
             .list
             .as_ref()?
             .sources
-            .get(completion.doc.shown?)?;
+            .get(completion.doc.shown?)?
+        else {
+            return None;
+        };
         Some(self.link.shared.lsp.borrow().get(key)?.wake)
     }
 
@@ -186,7 +191,11 @@ impl App {
             .get(index)
             .is_some_and(|item| item.documentation.is_none() && item.resolvable())
             && !list.resolved.get(index).copied().unwrap_or(true);
-        pending && (list.sources.get(index)).is_some_and(|(key, _)| self.lsp_server_resolves(key))
+        pending
+            && matches!(
+                list.sources.get(index),
+                Some(Source::Server(key, _)) if self.lsp_server_resolves(key)
+            )
     }
 
     /// 以第 `index` 项的签名和文档替换卡片内容。

@@ -30,6 +30,8 @@ pub(super) fn draw(
     let tops: Vec<(usize, f64)> = if view.is_unified() {
         let side = view.unified_row(pos.floor() as usize).map(|(side, _)| side);
         side.map(|side| (side, pos)).into_iter().collect()
+    } else if view.is_aligned() {
+        vec![(LEFT, pos), (RIGHT, pos)]
     } else {
         scroll.rows.into_iter().enumerate().collect()
     };
@@ -84,7 +86,7 @@ fn pinned_rows(
     let row = if view.is_unified() {
         view.unified_row(first).map(|(_, row)| row)
     } else {
-        Some(first)
+        Some(side_row(view, side, first))
     };
     let part = match row.and_then(|row| view.rows[side].get(row)) {
         Some(&SideRow::Line { part, .. }) => part,
@@ -92,10 +94,17 @@ fn pinned_rows(
     };
     let partial = part > 0 || top.fract() > 0.0;
     let tab_width = app.editor.active_tab_width();
-    let (scopes, settled) = view
+    let (mut scopes, settled) = view
         .side_mut(side)
         .sticky_scopes(&lines, partial, max, tab_width);
     app.caches.highlight_pending |= !settled;
+    // 留空处取的是下方的行：这一行自己是块头时还在屏幕上，没有滚到顶部，不固定。
+    if view.is_aligned() {
+        let depth = scopes.len().saturating_sub(1) as f64;
+        scopes.pop_if(|scope| {
+            view.pos_of(side, view.row_of(side, scope.start) as f64) >= top + depth
+        });
+    }
     let lh = app.fonts.line_height;
     place_sticky_rows(&scopes, lh, |last| {
         ((first + last) as f64 - top) as f32 * lh
@@ -105,13 +114,13 @@ fn pinned_rows(
 /// 返回自显示行 `first` 起最多 `count` 个显示行各自对应的第 `side` 侧的文件行。
 ///
 /// 每个显示行对应一项，自动换行时同一行重复出现：与屏幕上的位置一一对应，固定行据此判断
-/// 哪些块仍在屏幕上。单栏时另一侧的行同样占用显示行：未改动的行取该侧对应的行；只在另一侧
-/// 的新增或删除的行取上方最近的一行，它们在该侧的文件中位于这两行之间，所属的块相同。顶部的
-/// 显示行不属于该侧时返回空表。
+/// 哪些块仍在屏幕上。按改动对齐时留空处取下方的行。单栏时另一侧的行同样占用显示行：未改动的
+/// 行取该侧对应的行；只在另一侧的新增或删除的行取上方最近的一行，它们在该侧的文件中位于这
+/// 两行之间，所属的块相同。顶部的显示行不属于该侧时返回空表。
 fn screen_lines(view: &DiffView, side: usize, first: usize, count: usize) -> Vec<usize> {
     if !view.is_unified() {
         return (first..first + count)
-            .map_while(|row| view.line_at(side, row))
+            .map_while(|row| view.line_at(side, side_row(view, side, row)))
             .collect();
     }
     let mut lines: Vec<usize> = Vec::with_capacity(count);
@@ -132,6 +141,16 @@ fn screen_lines(view: &DiffView, side: usize, first: usize, count: usize) -> Vec
         }
     }
     lines
+}
+
+/// 返回并排时自第 `side` 侧顶部起的第 `row` 项对应的显示行：在视口中线对齐时就是 `row`；按改动
+/// 对齐时 `row` 是滚动位置，留空处取下方的行。
+fn side_row(view: &DiffView, side: usize, row: usize) -> usize {
+    if view.is_aligned() {
+        view.row_at(side, row as f64) as usize
+    } else {
+        row
+    }
 }
 
 /// 绘制第 `side` 侧的固定行：行号（单栏中未改动的行同时显示左侧行号）和带语法着色的文字。

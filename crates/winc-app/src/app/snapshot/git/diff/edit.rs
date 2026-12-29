@@ -120,3 +120,125 @@ fn the_inline_layout_can_be_toggled_and_edits_only_new_lines() {
 
     std::fs::remove_dir_all(&dir).unwrap();
 }
+
+/// 对齐未更改的行：长段删除使右侧留空后，右侧与左侧同行同高的点击准确写入对应行，留空下方的块头
+/// 不会提前吸顶，且保存、Git 刷新及视图模式往返切换后对齐状态不丢失。
+#[test]
+fn aligned_side_by_side_diff_routes_edits_and_survives_refreshes() {
+    use winc_editor::diff_view::{LEFT, RIGHT};
+
+    let dir = search_folder("git-diff-align");
+    let build = |body: &mut dyn Iterator<Item = usize>| -> String {
+        let mut out = String::from("fn outer() {\n");
+        for i in body {
+            out.push_str(&format!("    if v_{i} == {i} {{ call_{i}(); }}\n"));
+        }
+        out.push_str("}\n");
+        out
+    };
+    let path = dir.join("src/main.rs");
+    std::fs::write(&path, build(&mut (0..80))).unwrap();
+    if !make_repo(&dir) {
+        return;
+    }
+    // 删去中间 45 行，使右侧产生整屏以上的留空区。
+    std::fs::write(&path, build(&mut (0..5).chain(50..80))).unwrap();
+    let path = winc_editor::canonical_path(&path);
+    let mut app = app_with(&path, false);
+    app.settings_toggle(Setting::GitModule);
+    if git_unusable(&app) {
+        return;
+    }
+    app.git_refresh();
+    app.fetch_changes(&path, Target::Open);
+    paint(&mut app);
+
+    let state = |app: &App| {
+        let doc = app.editor.active().unwrap();
+        let view = doc.diff.as_deref().unwrap();
+        let visible = f64::from(app.diff_parts(view).body.h / app.fonts.line_height);
+        let top = |side| view.side_scroll(side, doc.scroll_line, visible) as usize;
+        (
+            view.is_aligned(),
+            [LEFT, RIGHT].map(|side| view.line_at(side, top(side))),
+        )
+    };
+    app.settings_toggle(Setting::DiffCollapse);
+    app.set_active_scroll(2.5);
+    let top = [Some(2); 2];
+    assert_eq!(state(&app), (false, top));
+    app.settings_toggle(Setting::DiffAlign);
+    assert_eq!(state(&app), (true, top));
+    paint(&mut app);
+
+    // 留空区下方的 `if v_50` 仍在 40 多行之外，不得提前吸顶；外层 `fn outer()` 正常吸顶。
+    let pinned = |app: &App, side: usize| -> Vec<usize> {
+        app.hits
+            .diff
+            .iter()
+            .filter_map(|(_, target)| match *target {
+                DiffTarget::Sticky(at, line) if at == side => Some(line),
+                _ => None,
+            })
+            .collect()
+    };
+    assert_eq!(
+        (pinned(&app, LEFT), pinned(&app, RIGHT)),
+        (vec![0], vec![0])
+    );
+
+    // 滚到未更改段后，点击右侧与左侧 `v_52`（左侧第 53 行）同一纵坐标处并输入，应准确写入 `v_52`。
+    app.set_active_scroll(48.0);
+    paint(&mut app);
+    let type_beside_left_line = |app: &mut App, left_line: usize, marker: &str| {
+        let doc = app.editor.active().unwrap();
+        let view = doc.diff.as_deref().unwrap();
+        let parts = app.diff_parts(view);
+        let row = view.pos_of(LEFT, view.row_of(LEFT, left_line) as f64) - doc.scroll_line;
+        let y = parts.body.y + (row as f32 + 0.5) * app.fonts.line_height;
+        let x = parts.panes[RIGHT].text.x + crate::app::diff::DIFF_TEXT_PAD;
+        app.pointer.last_click = None;
+        click(app, (x, y));
+        assert!(app.diff_edit_text(marker));
+        paint(app);
+        app.editor
+            .documents
+            .iter()
+            .find(|d| d.path.as_deref() == Some(&path))
+            .unwrap()
+            .text()
+            .rope()
+            .unwrap()
+            .to_string()
+            .lines()
+            .find(|l| l.contains(marker))
+            .map(str::to_owned)
+    };
+    assert_eq!(
+        type_beside_left_line(&mut app, 53, "/*hit52*/").as_deref(),
+        Some("/*hit52*/    if v_52 == 52 { call_52(); }")
+    );
+    // 点击右侧留空处靠近 `v_4` 的位置，写入上面的 `v_4`，不写入留空之下的 `v_50`。
+    app.set_active_scroll(0.0);
+    paint(&mut app);
+    assert_eq!(
+        type_beside_left_line(&mut app, 8, "/*hit4*/").as_deref(),
+        Some("/*hit4*/    if v_4 == 4 { call_4(); }")
+    );
+
+    // 保存、Git 暂存刷新及切换合并差异/单栏再切回后，对齐设置与同行定位依然保持。
+    assert!(app.run_action(Action::SaveWithoutFormatting));
+    git_in(&dir, &["add", "src/main.rs"]);
+    app.git_refresh();
+    paint(&mut app);
+    assert!(state(&app).0);
+    for setting in [Setting::GitCombinedDiff, Setting::DiffInline] {
+        app.settings_toggle(setting);
+        paint(&mut app);
+        app.settings_toggle(setting);
+        paint(&mut app);
+        assert!(state(&app).0, "{setting:?}");
+    }
+
+    std::fs::remove_dir_all(&dir).unwrap();
+}

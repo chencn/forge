@@ -10,7 +10,11 @@ impl App {
     /// 写回配置，界面字号不变。
     pub(in crate::app) fn step_font_size(&mut self, up: Option<bool>) {
         // 当前标签是 PDF 或图片时缩放预览。
-        if !self.focus.in_terminal() && (self.zoom_pdf(up, None) || self.zoom_picture(up, None)) {
+        if !self.focus.in_terminal()
+            && (self.zoom_pdf(up, None)
+                || self.zoom_picture(up, None)
+                || self.plugins.is_some() && self.document_zoom(up, None))
+        {
             return;
         }
         self.step_font_size_in(self.focus.in_terminal(), up);
@@ -349,6 +353,7 @@ impl App {
         choice: winc_config::BracketGuides,
     ) {
         match setting {
+            Setting::IndentGuides => self.config.indent_guides = Some(choice),
             Setting::BracketGuides => self.config.bracket_pair_guides = Some(choice),
             Setting::BracketGuidesHorizontal => {
                 self.config.bracket_pair_guides_horizontal = Some(choice)
@@ -356,7 +361,8 @@ impl App {
             _ => return,
         }
         // 大文件不解析括号对：在此文档中打开引导线时说明原因。
-        if self.bracket_pair_guides() != winc_config::BracketGuides::Off
+        if setting != Setting::IndentGuides
+            && self.bracket_pair_guides() != winc_config::BracketGuides::Off
             && self.editor.active().is_some_and(|doc| doc.is_large())
         {
             self.flash(t!("editor-bracket-guides-large"));

@@ -18,11 +18,20 @@ pub(super) struct FindText {
 /// 代数，内容变了查找重新开始。
 const FIND_SIDE: usize = 2;
 
+impl CombinedTab {
+    /// 某一段的文字被编辑之后调用：查找用的快照作废。
+    pub(super) fn section_edited(&mut self) {
+        self.generation += 1;
+        self.find = None;
+    }
+}
+
 impl App {
     /// 在「未提交的更改」中推进一个时间片的查找，返回（标签的标识，当前匹配的选区）；当前标签
     /// 不是它时返回 `None`。
     ///
-    /// 查找的是各段接成的快照（见 [`FindText`]），段的内容变了重新接、重新开始查找。
+    /// 查找的是各段接成的快照（见 [`FindText`]），段的内容变了重新接、重新开始查找。编辑引起的变化
+    /// 之后从光标处继续。
     pub(in crate::app) fn update_combined_find(&mut self) -> Option<(DocumentId, Selection)> {
         if !self.combined_active() {
             return None;
@@ -33,14 +42,19 @@ impl App {
             .as_ref()
             .is_none_or(|f| f.generation != tab.generation)
         {
+            let edited = tab.find.is_none() && tab.found.is_some();
             tab.find = Some(find_text(&tab.sections, tab.generation));
             tab.found = None;
+            if edited {
+                let caret = self.combined_find_caret(None);
+                self.git.combined.as_mut()?.found = caret;
+            }
         }
+        let tab = self.git.combined.as_ref()?;
         let token = FIND_SIDE + tab.generation as usize;
         let selection = tab
             .found
             .map_or_else(Selection::default, |(a, b)| Selection::new(a, b));
-        let tab = self.git.combined.as_ref()?;
         let doc = self.editor.document(tab.doc)?;
         if self.bars.search.snapshot_side(doc) != Some(token) {
             self.bars.find.pending_jump = None;
@@ -50,6 +64,32 @@ impl App {
             .search
             .update_snapshot(doc, token, tab.generation, text);
         Some((doc.id, selection))
+    }
+
+    /// 返回当前段的光标或选区在查找快照中的范围，光标不在查找的一侧时返回 `None`。
+    /// 预填查找词时，起点改用该词在当前段内的起点。
+    pub(in crate::app) fn combined_find_caret(
+        &self,
+        start: Option<usize>,
+    ) -> Option<(usize, usize)> {
+        let tab = self.git.combined.as_ref()?;
+        let section = tab.current?;
+        let parts = &tab.find.as_ref()?.parts;
+        let at = parts.binary_search_by_key(&section, |part| part.0).ok()?;
+        let (_, side, base) = parts[at];
+        let Body::Ready(view) = &tab.sections[section].body else {
+            return None;
+        };
+        let (from, to) = match view.read_selection {
+            Some(read) if read.side == side => read.range,
+            None if view.editing == Some(side) => {
+                let selection = self.diff_editing_doc(view)?.selection;
+                (selection.from(), selection.to())
+            }
+            _ => return None,
+        };
+        let len = view.side(side).text.len_chars();
+        Some((base + start.unwrap_or(from).min(len), base + to.min(len)))
     }
 
     /// 返回该段查找的一侧及文字在快照中的起点。
@@ -94,6 +134,7 @@ impl App {
             return;
         };
         let range = (start - base, end - base);
+        view.editing = None;
         view.read_selection = Some(winc_editor::diff_view::ReadSelection { side, range });
         let text = &view.side(side).text;
         let (line, col) = text.pos_to_line_col(range.0);
@@ -141,8 +182,7 @@ fn find_text(sections: &[Section], generation: u64) -> FindText {
             text.insert(end, separator);
         }
         parts.push((i, side, text.len_chars()));
-        let end = text.len_chars();
-        text.insert(end, &view.side(side).text.to_string());
+        text.append(view.side(side).text.clone());
     }
     FindText {
         generation,

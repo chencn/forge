@@ -19,10 +19,6 @@ pub struct AuxSession {
     pub bottom: AuxPanel,
     /// 右侧的辅助栏。
     pub right: AuxPanel,
-    /// 下方辅助栏的高度（逻辑像素），0 表示默认值。
-    pub height: f32,
-    /// 右侧辅助栏的宽度（逻辑像素），0 表示默认值。
-    pub width: f32,
 }
 
 /// 辅助标签的种类。
@@ -70,6 +66,10 @@ pub struct AuxSearch {
     pub query: String,
     /// 文件筛选的文字。
     pub mask: String,
+    /// 不搜索的文件的文字。
+    pub exclude: String,
+    /// 是否也搜索被忽略的文件。
+    pub include_ignored: bool,
     /// 是否按文件筛选。
     pub mask_on: bool,
     /// 是否只在 `dir` 中搜索。
@@ -87,7 +87,6 @@ pub struct AuxSearch {
 /// 返回辅助栏 `aux` 在状态文件中的写法。
 pub(super) fn aux_json(aux: &AuxSession) -> Json {
     let path = |p: &PathBuf| Json::String(p.to_string_lossy().into_owned());
-    let number = |n: f32| Json::Number(f64::from(n));
     let tabs = aux.tabs.iter().map(|&(kind, right)| {
         let kind = ("kind", Json::String(kind.key().to_owned()));
         Json::object(vec![kind, ("right", Json::Bool(right))])
@@ -106,13 +105,13 @@ pub(super) fn aux_json(aux: &AuxSession) -> Json {
         ("tabs", Json::Array(tabs.collect())),
         ("bottom", panel(&aux.bottom)),
         ("right", panel(&aux.right)),
-        ("height", number(aux.height)),
-        ("width", number(aux.width)),
     ];
     if let Some(s) = &aux.search {
         let mut search = vec![
             ("query", Json::String(s.query.clone())),
             ("mask", Json::String(s.mask.clone())),
+            ("exclude", Json::String(s.exclude.clone())),
+            ("ignored", Json::Bool(s.include_ignored)),
             ("maskOn", Json::Bool(s.mask_on)),
             ("inDir", Json::Bool(s.in_dir)),
             ("case", Json::Bool(s.case_sensitive)),
@@ -134,10 +133,6 @@ pub(super) fn read_aux(s: &BTreeMap<String, Json>) -> Option<AuxSession> {
     let a = s.get("aux").and_then(Json::as_object)?;
     let flag =
         |o: &BTreeMap<String, Json>, key: &str| o.get(key).and_then(Json::as_bool) == Some(true);
-    let number = |key: &str| {
-        let n = a.get(key).and_then(Json::as_number);
-        n.filter(|n| n.is_finite() && *n >= 0.0).unwrap_or(0.0) as f32
-    };
     let panel = |key: &str| {
         let Some(p) = a.get(key).and_then(Json::as_object) else {
             return AuxPanel::default();
@@ -161,6 +156,8 @@ pub(super) fn read_aux(s: &BTreeMap<String, Json>) -> Option<AuxSession> {
         AuxSearch {
             query: text("query"),
             mask: text("mask"),
+            exclude: text("exclude"),
+            include_ignored: flag(s, "ignored"),
             mask_on: flag(s, "maskOn"),
             in_dir: flag(s, "inDir"),
             dir: s.get("dir").and_then(Json::as_str).map(PathBuf::from),
@@ -190,7 +187,5 @@ pub(super) fn read_aux(s: &BTreeMap<String, Json>) -> Option<AuxSession> {
         bookmarks,
         bottom: panel("bottom"),
         right: panel("right"),
-        height: number("height"),
-        width: number("width"),
     })
 }

@@ -2,13 +2,13 @@
 //! 快捷键取当前键位表中的键；键位、界面语言或模块的开关变化时重建（菜单见
 //! `crate::macos::set_command_menus`）。完整的命令列表仍在命令面板中。
 
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 
 use winc_i18n::{Revision, t};
 
 use super::*;
 use crate::macos::{CommandItem, CommandMenu, CommandMenuKind};
-use winc_keymap::{Action, Context, Lookup, Module, Stroke};
+use winc_keymap::{Action, Context, Lookup, Module, Os, Stroke};
 
 /// 各命令菜单和其中的命令，`None` 是分隔线；关掉的模块的命令不列出。
 const MENUS: [(CommandMenuKind, &[Option<Action>]); 5] = {
@@ -104,12 +104,15 @@ const TAG_STRIDE: isize = 100;
 /// 建菜单时的状态：键位表、界面文字的版本和各模块的开关；与上次相同时不重建。
 type Built = (usize, Revision, [bool; 5]);
 
+/// 计算菜单项让出的按键时的状态：键位表、焦点所在的区域、已按下的第一段，和用户为插件目标指定的
+/// 可用按键。与上次相同时不重新计算。
+type Released = (usize, Context, Option<Stroke>, Vec<Stroke>);
+
 thread_local! {
     /// 上次建菜单时的状态；还没建过时为 `None`。只在主线程上使用。
     static BUILT: Cell<Option<Built>> = const { Cell::new(None) };
-    /// 上次计算组合键按键时的键位表、焦点所在的区域和已按下的第一段；尚未计算时为 `None`。
-    /// 只在主线程上使用。
-    static CHORDS: Cell<Option<(usize, Context, Option<Stroke>)>> = const { Cell::new(None) };
+    /// 上次计算菜单项让出的按键时的状态，尚未计算时为 `None`。只在主线程上使用。
+    static CHORDS: RefCell<Option<Released>> = const { RefCell::new(None) };
 }
 
 impl App {
@@ -136,52 +139,66 @@ impl App {
         crate::macos::set_command_menus(&self.command_menus());
     }
 
-    /// 让菜单项让出组合键中即将按下的按键（见 `crate::macos::release_chord_keys`）：未按下第一段
-    /// 时为焦点所在区域中各组合键的第一段，等待第二段时为可与第一段组合的第二段。
+    /// 让菜单项让出由键位表处理的按键（见 `crate::macos::release_chord_keys`）：未按下第一段时为
+    /// 焦点所在区域中各组合键的第一段和用户指定的单段按键，等待第二段时为可与第一段组合的第二段。
+    /// 方案自带的单段按键不让出。
     ///
-    /// 键位表、区域和等待状态与上次相同时不做任何事。没有窗口时（测试中）不做。
+    /// 窗口没有焦点或模态界面打开时按键不经过键位表，菜单项保持原样。状态与上次相同时不做任何
+    /// 事。没有窗口时（测试中）不做。
     pub(crate) fn sync_chord_menu_keys(&self) {
         if self.window.handle.is_none() {
+            return;
+        }
+        let modal =
+            self.settings.open || self.overlays.has_dialog() || self.overlays.alert.is_some();
+        if modal || !self.window.focused {
+            Self::clear_chord_menu_keys();
             return;
         }
         let table = winc_keymap::current();
         let context = self.key_context();
         let pending = self.pending_stroke();
+        let plugin = self.plugin_user_strokes(pending);
         let state = (
             std::sync::Arc::as_ptr(&table).cast::<()>() as usize,
             context,
             pending,
+            plugin.clone(),
         );
-        if CHORDS.get() == Some(state) {
+        if CHORDS.with_borrow(|last| last.as_ref() == Some(&state)) {
             return;
         }
         CHORDS.set(Some(state));
+        let preset = winc_keymap::current_preset().bindings(Os::CURRENT);
+        let bound = table.iter().filter_map(|b| match (pending, b.second) {
+            (None, Some(_)) => (winc_keymap::lookup(&table, b.first, None, context)
+                == Lookup::Chord)
+                .then_some(b.first),
+            (None, None) => (!preset.contains(b)
+                && matches!(
+                    winc_keymap::lookup(&table, b.first, None, context),
+                    Lookup::Run(run) if run.contains(&b.action)
+                ))
+            .then_some(b.first),
+            (Some(first), Some(second)) => (b.first == first
+                && matches!(
+                    winc_keymap::lookup(&table, second, pending, context),
+                    Lookup::Run(run) if !run.is_empty()
+                ))
+            .then_some(second),
+            (Some(_), None) => None,
+        });
         let mut keys: Vec<(String, usize)> = Vec::new();
-        for b in table.iter() {
-            let Some(second) = b.second else {
-                continue;
-            };
-            let next = match pending {
-                None => (winc_keymap::lookup(&table, b.first, None, context) == Lookup::Chord)
-                    .then_some(b.first),
-                Some(first) => (b.first == first
-                    && matches!(
-                        winc_keymap::lookup(&table, second, pending, context),
-                        Lookup::Run(run) if !run.is_empty()
-                    ))
-                .then_some(second),
-            };
-            if let Some(key) = next.and_then(crate::macos::key_equivalent)
-                && !keys.contains(&key)
-            {
+        for key in bound.chain(plugin).filter_map(crate::macos::key_equivalent) {
+            if !keys.contains(&key) {
                 keys.push(key);
             }
         }
         crate::macos::release_chord_keys(&keys);
     }
 
-    /// 没有窗口时恢复为组合键去掉的菜单项快捷键：按键没有可送达的窗口，「退出」等菜单项仍须
-    /// 处理。之后出现窗口时由 [`Self::sync_chord_menu_keys`] 重新计算。
+    /// 恢复 [`Self::sync_chord_menu_keys`] 去掉的菜单项快捷键：没有窗口处理按键时，「退出」等
+    /// 菜单项仍须处理。
     pub(crate) fn clear_chord_menu_keys() {
         CHORDS.set(None);
         crate::macos::release_chord_keys(&[]);
@@ -235,10 +252,14 @@ impl App {
             .and_then(|(_, actions)| actions.get(usize::try_from(item).ok()?).copied()?);
         if let Some(action) = action {
             // 设置、对话框、提示框是模态的：菜单栏的命令不作用于它们下方的内容。
-            let modal = self.settings.open
-                || self.overlays.form_dialog.is_some()
-                || self.overlays.alert.is_some();
+            let modal =
+                self.settings.open || self.overlays.has_dialog() || self.overlays.alert.is_some();
             if modal && !matches!(action, Action::KeyboardShortcuts | Action::ReleaseNotes) {
+                // 插件对话框的输入框持有焦点时，编辑命令仍作用于该输入框。
+                if self.focus == Focus::PluginInput && self.overlays.alert.is_none() {
+                    self.run_field_action(action);
+                    self.request_redraw();
+                }
                 return;
             }
             self.run_action(self.keyboard_action(action));

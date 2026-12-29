@@ -27,11 +27,10 @@ fn registry_source(repository: &str) -> winc_config::PluginSource {
 #[test]
 fn standalone_community_install_keeps_errors_visible_and_accepts_retry_and_cancel() {
     let dir = search_folder("settings-community-install");
-    let mut app = super::git::plugin_app(&dir, &dir.join("plugins"));
+    let mut app = plugin_app(&dir, &dir.join("plugins"));
     app.window.settings_only = true;
     let fail_download = |app: &mut App| {
-        let dialog = app.overlays.form_dialog.as_ref().unwrap();
-        let job = dialog.running.unwrap();
+        let job = app.downloading_registry_job().unwrap();
         app.plugin_git_finished(
             job,
             PluginGitOutcome::Failed(crate::web::Failure::Network.message()),
@@ -42,29 +41,21 @@ fn standalone_community_install_keeps_errors_visible_and_accepts_retry_and_cance
     app.load_community_body_for_test(COMMUNITY_SAMPLE);
     click_part(&mut app, SettingsPart::Action(Setting::CommunityPlugin(0)));
     assert!(!app.window.hidden);
-    assert_eq!(app.focus, Focus::Dialog);
-    fail_download(&mut app);
-    paint(&mut app);
-    let dialog = app.overlays.form_dialog.as_ref().unwrap();
-    assert!(dialog.error.is_some());
-    assert!(dialog.confirm_width.is_some());
-    shoot_if_asked(&mut app, "settings-community-install-error");
-
-    // 重新提交会再次返回错误；取消后同一个插件列表仍可操作。
-    app.overlays.form_dialog.as_mut().unwrap().error = None;
-    let confirm = app.dialog_layout().confirm;
-    click(
-        &mut app,
-        (confirm.x + confirm.w / 2.0, confirm.y + confirm.h / 2.0),
-    );
-    fail_download(&mut app);
-    assert!(app.overlays.form_dialog.as_ref().unwrap().error.is_some());
-    let cancel = app.dialog_layout().cancel;
-    click(
-        &mut app,
-        (cancel.x + cancel.w / 2.0, cancel.y + cancel.h / 2.0),
-    );
     assert!(app.overlays.form_dialog.is_none());
+    assert_eq!(app.focus, Focus::Settings);
+    assert_eq!(app.downloading_registry_plugin(), Some("acme.zig"));
+    paint(&mut app);
+    fail_download(&mut app);
+    assert!(app.downloading_registry_plugin().is_none());
+    assert!(app.overlays.alert.is_some());
+    assert!(app.alert_key(&Key::Named(NamedKey::Escape), false));
+    assert!(app.overlays.alert.is_none());
+
+    // 再次点击安装可重试，下载中再次点击同一按钮即可取消，列表仍可操作。
+    click_part(&mut app, SettingsPart::Action(Setting::CommunityPlugin(0)));
+    assert_eq!(app.downloading_registry_plugin(), Some("acme.zig"));
+    click_part(&mut app, SettingsPart::Action(Setting::CommunityPlugin(0)));
+    assert!(app.downloading_registry_plugin().is_none());
     assert_eq!(app.focus, Focus::Settings);
     assert!(!app.window.hidden);
     assert_eq!(app.settings_layout().page, SettingsPage::Plugins);
@@ -384,7 +375,7 @@ fn stale_index_and_restart_cannot_reactivate_a_revoked_commit() {
     let root = dir.join("plugins");
     let id = "acme.zig";
     super::git::write_manifest(&root.join(id), id, "Zig", "0.9.0");
-    let mut app = super::git::plugin_app(&dir, &root);
+    let mut app = plugin_app(&dir, &root);
     let mut source = registry_source("acme/winc-zig");
     source.commit = "c".repeat(40);
     app.state.record_plugin_source(id, source);
@@ -404,10 +395,46 @@ fn stale_index_and_restart_cannot_reactivate_a_revoked_commit() {
     app.load_community_body_for_test(&old);
     assert!(!app.plugin_on(0));
 
-    let mut restarted = super::git::plugin_app(&dir, &root);
+    let mut restarted = plugin_app(&dir, &root);
     restarted.state = winc_config::State::parse(&app.state.to_json());
     restarted.config.plugins_active.insert(id.into(), true);
-    super::git::reload_plugins(&mut restarted, &root);
+    reload_plugins(&mut restarted, &root);
     assert!(!restarted.plugin_on(0));
     delete_for_test(&dir).unwrap();
+}
+
+#[test]
+fn tall_in_app_alert_scrolls_within_window_and_tracks_keyboard_focus() {
+    use crate::app::AlertButton;
+
+    let mut app = blank_app(false);
+    let detail = (0..60)
+        .map(|i| format!("Permission detail line {i}"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    app.show_in_app_alert(
+        "Enable plugin?",
+        &detail,
+        vec![AlertButton::new("Enable"), AlertButton::cancel("Cancel")],
+        Some(("I understand", false)),
+        true,
+        |_, _| None,
+    );
+    paint(&mut app);
+    let alert = app.overlays.alert.as_ref().unwrap();
+    assert!(!alert.keyboard);
+    assert!(alert.parts.max_scroll > 0.0);
+    assert!(alert.parts.buttons[0].bottom() <= app.layout.window.bottom());
+    assert_eq!(
+        app.scroll_target_at(320.0, 160.0),
+        crate::app::ScrollTarget::Dialog
+    );
+
+    app.alert_wheel(-120.0);
+    assert!(app.overlays.alert.as_ref().unwrap().scroll > 0.0);
+
+    assert!(app.alert_key(&Key::Named(NamedKey::Tab), false));
+    assert!(app.overlays.alert.as_ref().unwrap().keyboard);
+    assert!(app.alert_mouse_down());
+    assert!(!app.overlays.alert.as_ref().unwrap().keyboard);
 }

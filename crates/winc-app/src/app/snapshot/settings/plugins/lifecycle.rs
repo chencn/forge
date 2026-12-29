@@ -1,6 +1,6 @@
 //! 插件的安装、替换与移除：同一标识的多份插件、来源变化与插件目录中的文件夹。
 
-use super::git::{plugin_app, write_manifest};
+use super::git::write_manifest;
 use super::*;
 
 const COMMIT: &str = "0123456789abcdef0123456789abcdef01234567";
@@ -161,8 +161,74 @@ fn a_development_plugin_stays_on_when_its_version_and_permissions_change() {
     );
     assert_eq!(notice.text, expected);
     let id = notice.id;
+    let historical = notice.action.clone().unwrap();
     app.run_notice_action(id);
     assert!(on(&app) && formatter(&app));
+
+    use winc_config::plugin::Permission;
+    app.state.set_plugin_grant(
+        key,
+        "1.2.0",
+        &[Permission::Process],
+        &Permission::Process,
+        false,
+    );
+    app.refresh_plugins();
+    assert!(!formatter(&app));
+    app.perform_notice_action(historical.clone());
+    assert!(!formatter(&app));
+
+    write("1.2.0", "[]");
+    reload(&mut app, &root);
+    write("1.2.0", r#"["process"]"#);
+    reload(&mut app, &root);
+    app.perform_notice_action(historical);
+    assert!(!formatter(&app));
+    let id = app.notices.top().unwrap().id;
+    app.run_notice_action(id);
+    assert!(formatter(&app));
+    delete_for_test(&dir).unwrap();
+}
+
+#[test]
+fn disabled_development_plugin_rejects_an_old_permission_prompt() {
+    let dir = search_folder("plugin-dev-disabled-grant");
+    let root = dir.join("plugins");
+    let dev = dir.join("source");
+    let write = |version: &str, permissions: &str| {
+        let json = format!(
+            r#"{{"id":"acme.dev","name":"Dev","version":"{version}","winc":">=0.2.0",
+            "permissions":{permissions},
+            "contributes":{{"formatters":[{{"language":"python","command":"ruff format -"}}]}}}}"#
+        );
+        winc_backend::fs::create_dir_all(&dev).unwrap();
+        winc_backend::fs::write(dev.join("plugin.json"), json.as_bytes()).unwrap();
+    };
+    write("1.0.0", "[]");
+    let mut app = plugin_app(&dir, &root);
+    app.config.plugins_dev = vec![dev.clone()];
+    app.config.plugins_active.insert("acme.dev".into(), true);
+    let key = winc_config::ApprovalKey {
+        id: "acme.dev",
+        development: Some(&dev),
+    };
+    app.state.approve_plugin(key, "1.0.0", &[]);
+    let on =
+        |app: &App| app.settings.listed.plugin_details[0].starts_with(t!("settings-plugin-on"));
+    let formatter = |app: &App| app.format_command(Task::Format, "python", None).2.is_some();
+
+    write("1.2.0", r#"["process"]"#);
+    reload(&mut app, &root);
+    assert!(on(&app) && !formatter(&app));
+    let id = app.notices.top().unwrap().id;
+    let historical = app.notices.top().unwrap().action.clone().unwrap();
+    app.set_plugin(0, false);
+    assert!(!on(&app));
+    app.run_notice_action(id);
+    assert!(!on(&app));
+    app.perform_notice_action(historical);
+    app.set_plugin(0, true);
+    assert!(on(&app) && !formatter(&app));
     delete_for_test(&dir).unwrap();
 }
 
@@ -203,5 +269,73 @@ fn a_development_checkout_leaves_the_installed_approval_alone() {
     reload(&mut app, &root);
     assert!(app.config.plugins_dev.is_empty());
     assert!(on(&app));
+    delete_for_test(&dir).unwrap();
+}
+
+#[test]
+fn project_prompt_is_bound_to_the_approved_plugin_instance() {
+    let dir = search_folder("project-prompt-plugin-instance");
+    let root = dir.join("plugins");
+    let dev = dir.join("development");
+    let project = dir.join("project");
+    let installed = root.join("tool");
+    for (folder, name) in [(&installed, "Installed"), (&dev, "Development")] {
+        winc_backend::fs::create_dir_all(folder).unwrap();
+        let manifest =
+            format!(r#"{{"id":"tool","name":"{name}","version":"1.0.0","winc":">=0.2.0"}}"#);
+        winc_backend::fs::write(folder.join("plugin.json"), manifest).unwrap();
+    }
+    winc_backend::fs::create_dir_all(project.join(".winc")).unwrap();
+    winc_backend::fs::write(
+        project.join(".winc/config.json"),
+        br#"{"plugins":{"active":{"tool":true}}}"#,
+    )
+    .unwrap();
+    let mut app = app_with(&project, false);
+    app.config.plugins_enabled = Some(true);
+    app.config.plugins_active.insert("tool".into(), false);
+    app.state.approve_plugin("tool", "1.0.0", &[]);
+    let dev = winc_editor::canonical_path(&dev);
+    app.state.approve_plugin(
+        winc_config::ApprovalKey {
+            id: "tool",
+            development: Some(&dev),
+        },
+        "1.0.0",
+        &[],
+    );
+    let key = app.editor.root().unwrap().join(".winc/plugins/tool");
+    app.state.approve_command_only(&key, "on");
+    reload(&mut app, &root);
+    assert!(!app.plugin_on(0));
+    let old = app.notices.top().unwrap();
+    assert!(old.text.contains("Installed"));
+    let old = old.id;
+    app.open_notice_history();
+    app.config.plugins_dev = vec![dev];
+    reload(&mut app, &root);
+    let development = (0..)
+        .map_while(|index| app.plugin_row(index).map(|(name, _)| (index, name)))
+        .find(|(_, name)| *name == "Development")
+        .unwrap()
+        .0;
+    let current = app.notices.top().unwrap();
+    assert!(current.text.contains("Development"));
+    let current = current.id;
+    app.notice_history_accept();
+    assert!(!app.plugin_on(development));
+    app.run_notice_action(old);
+    assert!(!app.plugin_on(development));
+    app.run_notice_action(current);
+    assert!(app.plugin_on(development));
+    let decision = dir.join("state.json");
+    app.state.save_to(&decision).unwrap();
+    app.store.state_path = Some(decision);
+    app.reload_state();
+    assert!(app.plugin_on(development));
+    app.config.plugins_dev.clear();
+    reload(&mut app, &root);
+    assert!(!app.plugin_on(0));
+    assert!(app.notices.top().unwrap().text.contains("Installed"));
     delete_for_test(&dir).unwrap();
 }

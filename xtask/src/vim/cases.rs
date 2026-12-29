@@ -1132,6 +1132,15 @@ fn blocks(full: bool) -> Group {
             b.some(buffer, 3, keys);
         }
     }
+    for keys in [
+        "yl<C-v>jj2lp",
+        "yj<C-v>jlp",
+        "vjy<C-v>jlp",
+        "<C-v>jly<C-v>jj2lp",
+        "yl<C-v>jlP",
+    ] {
+        b.each(&BLOCK, keys);
+    }
     b.finish(
         "blocks",
         "按块的可视模式：操作符、插入、粘贴与点重复，以及可视模式下的 I 与 A。",

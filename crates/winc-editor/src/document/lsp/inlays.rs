@@ -103,7 +103,7 @@ impl Inlays {
 
     /// 以 `fresh` 中位于 `lines` 行范围（从 0 起，末端不含）内的提示替换服务器 `server` 的全部
     /// 提示，按 `text` 重建索引；超长的行上的提示略去。范围外的旧提示一并移除：保留的提示限于
-    /// 最近一次请求的范围，内存和每次修改的耗时不随浏览过的范围增长。返回提示有变化的行的范围；
+    /// 最近一次请求的范围，内存和每次修改的耗时不随浏览过的范围增长。返回新旧提示所在的行号，
     /// 没有变化时为 `None`。
     pub fn replace(
         &mut self,
@@ -111,7 +111,7 @@ impl Inlays {
         server: u64,
         lines: Range<usize>,
         fresh: Vec<Inlay>,
-    ) -> Option<Range<usize>> {
+    ) -> Option<Vec<usize>> {
         let shown = |at: usize| {
             let line = text.char_to_line(at.min(text.len_chars()));
             let long = text.line(line).len_chars() > LINE_LIMIT;
@@ -124,18 +124,16 @@ impl Inlays {
         let old: Vec<Inlay> = (self.items)
             .extract_if(.., |item| item.server == server)
             .collect();
-        let same = old == fresh;
-        let line = |at: usize| text.char_to_line(at.min(text.len_chars()));
-        let touched = old.iter().chain(&fresh).map(|item| line(item.at));
-        let range = touched
-            .clone()
-            .min()
-            .zip(touched.max())
-            .map(|(a, b)| a..b + 1);
+        let touched = (old != fresh).then(|| {
+            old.iter()
+                .chain(&fresh)
+                .map(|item| text.char_to_line(item.at.min(text.len_chars())))
+                .collect()
+        });
         self.items.extend(fresh);
         self.items.sort_by_key(|item| (item.at, item.server));
         self.reindex(text);
-        range.filter(|_| !same)
+        touched
     }
 
     /// 以服务器补充了详情的 `hint` 更新第 `line` 行第 `nth` 条提示（序号同 [`Inlays::within`]）；
@@ -171,37 +169,24 @@ impl Inlays {
         true
     }
 
-    /// 移除服务器 `server` 的全部提示（`None` 为全部服务器），返回提示原来所在的行的范围；没有
-    /// 移除任何提示时为 `None`。
-    pub fn remove(&mut self, text: &Rope, server: Option<u64>) -> Option<Range<usize>> {
+    /// 移除服务器 `server` 的全部提示（`None` 为全部服务器），返回原行号，未移除时为 `None`。
+    pub fn remove(&mut self, text: &Rope, server: Option<u64>) -> Option<Vec<usize>> {
         let mine = |item: &Inlay| server.is_none_or(|server| item.server == server);
-        let lines = (self.items.iter().zip(&self.spots))
+        let lines: Vec<_> = (self.items.iter().zip(&self.spots))
             .filter(|(item, _)| mine(item))
-            .map(|(_, &(line, _))| line);
-        let range = lines
-            .clone()
-            .min()
-            .zip(lines.max())
-            .map(|(a, b)| a..b + 1)?;
+            .map(|(_, &(line, _))| line)
+            .collect();
+        if lines.is_empty() {
+            return None;
+        }
         self.items.retain(|item| !mine(item));
         self.reindex(text);
-        Some(range)
+        Some(lines)
     }
 
-    /// 返回有提示或色块的行的范围。都没有时为 `None`。
-    pub fn lines(&self, text: &Rope) -> Option<Range<usize>> {
-        let first = [
-            self.items.first().map(|i| i.at),
-            self.swatches.first().map(|s| s.at),
-        ];
-        let last = [
-            self.items.last().map(|i| i.at),
-            self.swatches.last().map(|s| s.at),
-        ];
-        let line = |at: usize| text.char_to_line(at.min(text.len_chars()));
-        let first = first.into_iter().flatten().min()?;
-        let last = last.into_iter().flatten().max()?;
-        Some(line(first)..line(last) + 1)
+    /// 返回各处虚拟宽度所在的行号，按行号升序排列。
+    pub fn lines(&self) -> &[usize] {
+        &self.lines
     }
 
     /// 按当前文本 `text` 重新计算各提示和色块所在的行和列，以及各行合并后的虚拟宽度。位置超出

@@ -434,8 +434,9 @@ pub(crate) fn parse(text: &str) -> Result<Line<'_>, Message> {
     };
     let rest = &rest[used..];
     let (bang, rest) = match rest.strip_prefix('!') {
-        Some(rest) => (true, rest),
-        None => (false, rest),
+        // `:s` 之后的 `!` 是模式的分隔符。
+        Some(rest) if cmd != Cmd::Substitute => (true, rest),
+        _ => (false, rest),
     };
     Ok(line(cmd, bang, rest))
 }

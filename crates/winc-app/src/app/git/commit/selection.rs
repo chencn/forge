@@ -143,19 +143,23 @@ impl App {
             commit.selected = Some(path.clone());
             commit.cursor = group.map(|g| (path.clone(), g));
             if !context {
-                self.preview_commit_selection(path.clone());
+                self.preview_commit_selection(path.clone(), false);
             }
         }
         self.request_redraw();
         Some(path)
     }
 
-    pub(super) fn preview_commit_selection(&mut self, path: PathBuf) {
-        let Some(root) = &self.git.commit.selection_root else {
-            return self.select_commit_file(path);
+    /// 在预览标签里打开选中的 `path` 的差异。`compare` 的含义同 [`App::select_commit_file_in`]。
+    pub(super) fn preview_commit_selection(&mut self, path: PathBuf, compare: bool) {
+        let Some(root) = self.git.commit.selection_root.clone() else {
+            return self.select_commit_file_in(path, None, compare);
         };
+        if !compare && self.preview_untracked(&path) {
+            return;
+        }
         let Some((kind, conflict)) = self
-            .status_in(root, |status| {
+            .status_in(&root, |status| {
                 let entry = status.entries.iter().find(|e| e.path == path)?;
                 let kind = if !self.git.commit.staging() || entry.conflicted() {
                     DiffKind::Whole

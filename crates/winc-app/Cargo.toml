@@ -28,23 +28,28 @@ winc-keymap.workspace = true
 winc-layout.workspace = true
 winc-version.workspace = true
 winit.workspace = true
+zeno.workspace = true
 ropey.workspace = true
 arboard.workspace = true
-notify.workspace = true
 unicode-segmentation.workspace = true
+roxmltree.workspace = true
 tempfile = "3"
-# SHA-256：核对下载的远端服务进程（remote/programs.rs）和 Windows 的更新包。签名库已经带着这个
-# 包，版本与它保持一致。
+# SHA-256：核对下载的远端服务进程（remote/programs.rs）、更新包和插件压缩包。
 sha2 = { version = "0.10", default-features = false }
 # 更新清单 latest.json 与 minisign 签名（Blake2b-512 预哈希）。
 serde_json = "1"
 blake2 = { version = "0.10", default-features = false }
 # 全平台更新都用 Forge minisign 公钥验签（macOS 不再走 Sparkle），故不限平台。
+# Ed25519：核对应用内更新包与官方插件安全风险清单的签名。
 ed25519-dalek = { version = "2", default-features = false, features = ["std"] }
 
-# 全局分配器（large_alloc.rs，仅 macOS）的 mmap、munmap，测量（bench.rs）的 getrusage。
+# 全局分配器（large_alloc.rs，仅 macOS）的 mmap、munmap，测量（bench.rs）的 getrusage，
+# 插件终端退出信号的名字。
 [target.'cfg(unix)'.dependencies]
 libc.workspace = true
+
+[target.'cfg(not(windows))'.dependencies]
+notify.workspace = true
 
 [target.'cfg(target_os = "macos")'.dependencies]
 objc2 = "0.6"
@@ -81,10 +86,13 @@ arboard = { workspace = true, features = ["wayland-data-control"] }
 # 一致，避免重复链接同一个库。
 [target.'cfg(windows)'.dependencies]
 rfd = { version = "0.15", default-features = false }
+# 目录监视，版本与其他系统不同，原因见根目录的 `Cargo.toml`。
+notify = { version = "9.0.1", default-features = false }
 # 跳转列表、快捷方式图标、拖出文件等 COM 接口；版本与 winc-preview 保持一致。
 windows = { version = "0.62", default-features = false, features = [
     "std",
     "Win32_Foundation",
+    "Win32_Graphics_Gdi",
     "Win32_Storage_FileSystem",
     "Win32_System_Com",
     "Win32_System_Com_StructuredStorage",
@@ -129,7 +137,6 @@ windows-sys = { workspace = true, features = [
 # 的读写都直接走系统剪贴板，不开该项，不带进图片编解码库。
 [target.'cfg(not(target_os = "macos"))'.dependencies]
 arboard = { workspace = true, features = ["image-data"] }
-
 
 [dev-dependencies]
 winc-backend = { workspace = true, features = ["test-support"] }

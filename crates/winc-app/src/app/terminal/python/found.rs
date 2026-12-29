@@ -284,7 +284,7 @@ fn conda_version(root: &Path) -> Option<String> {
 /// 目录名（pyenv 的 `versions/3.12.1`，Windows 上的 `Python312`）。
 fn system_version(python: &Path) -> Option<String> {
     let real = winc_config::files::canonicalize(python).unwrap_or_else(|_| python.to_path_buf());
-    let name = real.file_stem().and_then(OsStr::to_str).unwrap_or_default();
+    let name = real.file_name().and_then(OsStr::to_str).unwrap_or_default();
     if let Some(version) = name.strip_prefix("python").and_then(numeric) {
         return Some(version);
     }
@@ -294,9 +294,11 @@ fn system_version(python: &Path) -> Option<String> {
         _ => dir,
     };
     let name = dir.file_name().and_then(OsStr::to_str)?;
-    if let Some(digits) = name.strip_prefix("Python").filter(|d| d.len() >= 2) {
+    let digits = (name.strip_prefix("Python"))
+        .filter(|d| d.len() >= 2 && d.bytes().all(|b| b.is_ascii_digit()));
+    if let Some(digits) = digits {
         let (major, minor) = digits.split_at(1);
-        return (digits.chars().all(|c| c.is_ascii_digit())).then(|| format!("{major}.{minor}"));
+        return Some(format!("{major}.{minor}"));
     }
     numeric(name)
 }

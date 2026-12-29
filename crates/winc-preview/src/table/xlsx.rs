@@ -137,8 +137,33 @@ pub(super) enum NumberFormat {
         time: bool,
         seconds: bool,
     },
+    /// 经过的时间（`[h]:mm`）：从单位 `first` 写到 `last`，满一天也不进位。
+    Elapsed { first: TimeUnit, last: TimeUnit },
     /// 百分比，括号中是小数位数。
     Percent(usize),
+}
+
+/// 时间的单位。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum TimeUnit {
+    Hours,
+    Minutes,
+    Seconds,
+}
+
+impl TimeUnit {
+    /// 方括号中的文字 `inner` 全是同一个 `h`、`m` 或 `s` 时返回对应的单位。
+    fn of(inner: &str) -> Option<Self> {
+        let first = inner.chars().next()?;
+        let unit = match first.to_ascii_lowercase() {
+            'h' => Self::Hours,
+            'm' => Self::Minutes,
+            's' => Self::Seconds,
+            _ => return None,
+        };
+        let same = inner.chars().all(|c| c.eq_ignore_ascii_case(&first));
+        same.then_some(unit)
+    }
 }
 
 /// 共享字符串表：每项是一段文字，由 `<si>` 中各段 `<t>` 连成，不含注音 `<rPh>`。
@@ -221,7 +246,11 @@ fn builtin(id: u32) -> NumberFormat {
         // 14–17 是日期；27–36、50–58 是东亚语言版本中的日期。
         14..=17 | 27..=36 | 50..=58 => date(true, false, false),
         18 | 20 => date(false, true, false),
-        19 | 21 | 45..=47 => date(false, true, true),
+        19 | 21 | 45 | 47 => date(false, true, true),
+        46 => NumberFormat::Elapsed {
+            first: TimeUnit::Hours,
+            last: TimeUnit::Seconds,
+        },
         22 => date(true, true, false),
         _ => NumberFormat::General,
     }
@@ -251,11 +280,15 @@ const MAX_MERGES: usize = 10_000;
 /// 还会失败。30 位是电子表格软件的数字格式允许的最大小数位数。
 const MAX_DECIMALS: usize = 30;
 
+/// 日期序列号的上限（天，不含）：最后一天 9999-12-31 是 2958465。
+const SERIAL_END: f64 = 2_958_466.0;
+
 /// 自定义格式代码 `code` 对应的格式：去掉引号中的文字、方括号中的条件和颜色、转义的字符后，
-/// 有年、日或月是日期，有时、秒是时间，有 `%` 是百分比。
+/// 有年、日或月是日期，有时、秒是时间，有 `%` 是百分比。方括号中只有时、分或秒的是经过的时间。
 pub(super) fn classify(code: &str) -> NumberFormat {
     // 正数、负数、零各一段时只看第一段。
     let mut plain = String::new();
+    let mut elapsed = None;
     let mut chars = code.chars();
     while let Some(c) = chars.next() {
         match c {
@@ -267,11 +300,8 @@ pub(super) fn classify(code: &str) -> NumberFormat {
                 }
             }
             '[' => {
-                for c in chars.by_ref() {
-                    if c == ']' {
-                        break;
-                    }
-                }
+                let inner: String = chars.by_ref().take_while(|&c| c != ']').collect();
+                elapsed = TimeUnit::of(&inner).or(elapsed);
             }
             '\\' | '_' | '*' => {
                 chars.next();
@@ -281,6 +311,16 @@ pub(super) fn classify(code: &str) -> NumberFormat {
         }
     }
     let has = |c: char| plain.contains(c);
+    if let Some(first) = elapsed {
+        let last = if has('s') {
+            TimeUnit::Seconds
+        } else if has('m') {
+            TimeUnit::Minutes
+        } else {
+            first
+        };
+        return NumberFormat::Elapsed { first, last };
+    }
     let time = has('h') || has('s');
     let date = has('y') || has('d') || (has('m') && !time);
     if date || time {
@@ -318,20 +358,20 @@ struct Cell {
 ///
 /// 行、单元格通常按行号、列号升序写出，逐行追加；行号小于已有行数的行先记下，读完后放回
 /// 所在的位置。
-pub(super) fn worksheet(xml: &str, name: String, context: &Context) -> Option<Sheet> {
+pub(super) fn worksheet<'a>(xml: &str, name: String, context: &'a Context) -> Option<Sheet> {
     let mut rows = Rows::default();
     let mut truncated = false;
-    let mut late: BTreeMap<usize, Vec<String>> = BTreeMap::new();
+    let mut late = BTreeMap::new();
     let mut merges: Vec<Area> = Vec::new();
     // 当前行各列的文字，逐行重复使用；`used` 是当前行用到的列数。
-    let (mut cells, mut used): (Vec<String>, usize) = (Vec::new(), 0);
+    let (mut cells, mut used): (Vec<Cow<'_, str>>, usize) = (Vec::new(), 0);
     // 当前行的行号，不在行中或该行超出上限时为 `None`；`next` 是没有写行号、列号时的默认值。
     let (mut row, mut next_row, mut next_column) = (None, 0usize, 0usize);
     let mut cell: Option<Cell> = None;
     let (mut in_value, mut in_inline, mut in_text, mut phonetic) = (false, false, false, 0usize);
     // 已保存的有内容的单元格数和空单元格数，见 `PADDING_BASE`。
     let (mut filled, mut padding, mut sparse) = (0usize, 0usize, false);
-    let mut end_row = |index: usize, cells: &mut [String], rows: &mut Rows| {
+    let mut end_row = |index: usize, cells: &[Cow<'a, str>], rows: &mut Rows| {
         let written = cells.iter().filter(|cell| !cell.is_empty()).count();
         filled += written;
         padding += cells.len() - written;
@@ -363,12 +403,12 @@ pub(super) fn worksheet(xml: &str, name: String, context: &Context) -> Option<Sh
                     .and_then(|r| r.checked_sub(1))
                     .unwrap_or(next_row);
                 next_row = index + 1;
-                cells[..used].iter_mut().for_each(String::clear);
+                cells[..used].fill(Cow::Borrowed(""));
                 (used, next_column) = (0, 0);
                 row = (index < MAX_ROWS).then_some(index);
                 truncated |= row.is_none();
                 if let Some(index) = row.filter(|_| empty) {
-                    end_row(index, &mut cells[..0], &mut rows);
+                    end_row(index, &[], &mut rows);
                     row = None;
                 }
             }
@@ -448,17 +488,17 @@ pub(super) fn worksheet(xml: &str, name: String, context: &Context) -> Option<Sh
             Token::Close("rPh") => phonetic = phonetic.saturating_sub(1),
             Token::Close("c") => {
                 if let Some(cell) = cell.take() {
-                    if cells.len() <= cell.column {
-                        cells.resize(cell.column + 1, String::new());
+                    let column = cell.column;
+                    if cells.len() <= column {
+                        cells.resize(column + 1, Cow::Borrowed(""));
                     }
-                    used = used.max(cell.column + 1);
-                    cells[cell.column].clear();
-                    write_cell(&mut cells[cell.column], &cell, context);
+                    used = used.max(column + 1);
+                    cells[column] = cell_text(cell, context);
                 }
             }
             Token::Close("row") => {
                 if let Some(index) = row.take() {
-                    end_row(index, &mut cells[..used], &mut rows);
+                    end_row(index, &cells[..used], &mut rows);
                 }
             }
             _ => {}
@@ -510,31 +550,31 @@ pub(super) fn column_of(reference: &str) -> Option<usize> {
     letters.checked_sub(1)
 }
 
-/// 把单元格 `cell` 按 `context` 中的共享字符串和样式显示的文字写入 `out`。
-fn write_cell(out: &mut String, cell: &Cell, context: &Context) {
+/// 单元格的显示文字。共享字符串在写入工作表并核对文字总量时才复制。
+fn cell_text(cell: Cell, context: &Context) -> Cow<'_, str> {
     let value = cell.value.as_str();
     match cell.kind.as_str() {
         "s" => {
             let shared = value.trim().parse::<usize>().ok();
-            out.push_str(
+            Cow::Borrowed(
                 shared
                     .and_then(|i| context.shared.get(i))
                     .map_or("", String::as_str),
-            );
+            )
         }
-        "inlineStr" => out.push_str(&cell.inline),
-        "b" => out.push_str(match value.trim() {
-            "1" => "TRUE",
-            "0" => "FALSE",
-            other => other,
-        }),
-        "str" | "e" | "d" => out.push_str(value),
+        "inlineStr" => Cow::Owned(cell.inline),
+        "b" => match value.trim() {
+            "1" => Cow::Borrowed("TRUE"),
+            "0" => Cow::Borrowed("FALSE"),
+            other => Cow::Owned(other.to_owned()),
+        },
+        "str" | "e" | "d" => Cow::Owned(cell.value),
         _ => {
             let format = (cell.style.and_then(|s| context.formats.get(s)).copied())
                 .unwrap_or(NumberFormat::General);
             match value.trim().parse::<f64>() {
-                Ok(number) => out.push_str(&format_number(number, format, context.date1904)),
-                Err(_) => out.push_str(value),
+                Ok(number) => Cow::Owned(format_number(number, format, context.date1904)),
+                Err(_) => Cow::Owned(cell.value),
             }
         }
     }
@@ -544,13 +584,46 @@ fn write_cell(out: &mut String, cell: &Cell, context: &Context) {
 pub(super) fn format_number(number: f64, format: NumberFormat, date1904: bool) -> String {
     match format {
         NumberFormat::General => general(number),
-        NumberFormat::Percent(decimals) => format!("{:.*}%", decimals, number * 100.0),
+        NumberFormat::Percent(decimals) => percent(number, decimals),
         NumberFormat::Date {
             date,
             time,
             seconds,
         } => date_time(number, date1904, date, time, seconds).unwrap_or_else(|| general(number)),
+        NumberFormat::Elapsed { first, last } => {
+            elapsed(number, first, last).unwrap_or_else(|| general(number))
+        }
     }
+}
+
+/// 按 `decimals` 位小数写出百分数：先取 15 位有效数字，恰好一半时远离零舍入，0.125 写成 13%。
+fn percent(number: f64, decimals: usize) -> String {
+    let scale = 10f64.powi(decimals as i32);
+    let scaled = format!("{:.14e}", number * 100.0 * scale).parse::<f64>();
+    let value = match scaled {
+        Ok(scaled) if scaled.is_finite() => scaled.round() / scale,
+        _ => number * 100.0,
+    };
+    format!("{value:.decimals$}%")
+}
+
+/// 把天数 `days` 写成经过的时间：从 `first` 写到 `last`，`first` 不进位。超出范围时返回 `None`。
+fn elapsed(days: f64, first: TimeUnit, last: TimeUnit) -> Option<String> {
+    if !(-SERIAL_END..SERIAL_END).contains(&days) {
+        return None;
+    }
+    let total = (days * 86_400.0).round() as i64;
+    let sign = if total < 0 { "-" } else { "" };
+    let total = total.abs();
+    let (h, m, s) = (total / 3600, total / 60, total % 60);
+    Some(match (first, last) {
+        (TimeUnit::Hours, TimeUnit::Hours) => format!("{sign}{h}"),
+        (TimeUnit::Hours, TimeUnit::Minutes) => format!("{sign}{h}:{:02}", m % 60),
+        (TimeUnit::Hours, TimeUnit::Seconds) => format!("{sign}{h}:{:02}:{s:02}", m % 60),
+        (TimeUnit::Minutes, TimeUnit::Seconds) => format!("{sign}{m}:{s:02}"),
+        (TimeUnit::Minutes, _) => format!("{sign}{m}"),
+        (TimeUnit::Seconds, _) => format!("{sign}{total}"),
+    })
 }
 
 /// 按常规格式写出 `number`：最多 15 位有效数字，去掉末尾的 0，`0.1 + 0.2` 写成 `0.3`。
@@ -572,8 +645,8 @@ pub(super) fn date_time(
     time: bool,
     seconds: bool,
 ) -> Option<String> {
-    // 序列号的范围是 0 到 9999-12-31（2958465 天）；超出时按常规数字显示。
-    if !(0.0..2_958_466.0).contains(&serial) {
+    // 超出范围时按常规数字显示。
+    if !(0.0..SERIAL_END).contains(&serial) {
         return None;
     }
     let mut total = (serial * 86_400.0).round() as i64;

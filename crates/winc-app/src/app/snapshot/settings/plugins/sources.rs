@@ -8,10 +8,7 @@ use winc_config::PluginSource;
 use winc_editor::format::Cancel;
 use winit::keyboard::{Key, NamedKey};
 
-use super::git::{
-    file_url, git_commit_all, init_repo, local_git, plugin_app, reload_plugins, temp_dirs,
-    write_manifest,
-};
+use super::git::{file_url, git_commit_all, init_repo, local_git, temp_dirs, write_manifest};
 use super::*;
 
 fn write_plugin(dir: &Path, id: &str, version: &str) {

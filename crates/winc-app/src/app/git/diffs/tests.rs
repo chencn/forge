@@ -11,6 +11,7 @@ impl App {
             oid: None,
             kind: DiffKind::Whole,
             target: Target::Open,
+            submodule: false,
             view: Err("读不出来".into()),
         });
         self.poll_git_content();

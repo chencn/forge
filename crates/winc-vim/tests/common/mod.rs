@@ -111,9 +111,16 @@ impl TestHost {
     /// 标记一并删除。
     fn commit(&mut self, transaction: Transaction) {
         // 修改按位置从后往前排列，各处的起点都是修改之前的位置。
+        // 字符数与各换行符的位置和种类都不变的替换不影响标记。
+        let resized: Vec<Change> = (transaction.changes.iter())
+            .filter(|change| {
+                !winc_core::text::same_line_breaks(change.removed.chars(), change.inserted.chars())
+            })
+            .cloned()
+            .collect();
         let rope = &self.rope;
         let removed_line = |pos: usize| {
-            transaction.changes.iter().any(|change| {
+            resized.iter().any(|change| {
                 let (from, to) = (change.start, change.start + change.removed.chars().count());
                 let line = rope.line_of(pos);
                 let (start, end) = (rope.line_start(line), rope.line_end(line));
@@ -125,8 +132,7 @@ impl TestHost {
         self.marks.retain(|_, pos| !removed_line(*pos));
         self.tracked.retain(|pos| !removed_line(*pos));
         transaction.apply(&mut self.rope);
-        let moved =
-            |pos: usize| edit::shift_selection(Selection::point(pos), &transaction.changes).head;
+        let moved = |pos: usize| edit::shift_selection(Selection::point(pos), &resized).head;
         for pos in self.marks.values_mut() {
             *pos = moved(*pos);
         }
@@ -447,6 +453,10 @@ impl Host for TestHost {
 
     fn scroll_margin(&self) -> usize {
         self.margin
+    }
+
+    fn prepare_query(&mut self, query: &Query) -> bool {
+        fancy_regex::Regex::new(&query.regex).is_ok()
     }
 
     fn find(&mut self, query: &Query, from: usize, forward: bool) -> Option<(usize, usize)> {

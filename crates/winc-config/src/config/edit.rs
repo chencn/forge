@@ -33,6 +33,50 @@ pub struct Backup {
     pub comments: bool,
 }
 
+/// 服务器命令的修改与磁盘上的内容冲突，是 [`Config::save_to`] 返回的错误的内层错误。
+#[derive(Debug)]
+pub struct CommandConflict {
+    message: String,
+    disk: Box<Config>,
+}
+
+impl std::fmt::Display for CommandConflict {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.message)
+    }
+}
+
+impl std::error::Error for CommandConflict {}
+
+impl CommandConflict {
+    /// 给 [`prepare_command_save`] 的错误附上文件 `text` 中的配置。
+    pub(super) fn wrap(error: &io::Error, text: &str) -> io::Error {
+        io::Error::other(Self {
+            message: error.to_string(),
+            disk: Box::new(Config::parse(text).0),
+        })
+    }
+
+    /// 返回写入错误 `error` 中的冲突，其他错误返回 `None`。
+    pub fn of(error: &io::Error) -> Option<&Self> {
+        error.get_ref()?.downcast_ref()
+    }
+
+    /// 放弃 `config` 相对 `base` 对服务器命令的修改，两者都改用磁盘上的值，其他修改保留。
+    ///
+    /// 主机表整体写回，因此主机的命令冲突时整个主机表都改用磁盘上的值，以免覆盖文件中的主机。
+    pub fn discard(&self, config: &mut Config, base: &mut Config) {
+        if config.lsp_commands != base.lsp_commands {
+            config.lsp_commands.clone_from(&self.disk.lsp_commands);
+            base.lsp_commands.clone_from(&self.disk.lsp_commands);
+        }
+        if !host_commands(config).eq(host_commands(base)) {
+            config.remote_hosts.clone_from(&self.disk.remote_hosts);
+            base.remote_hosts.clone_from(&self.disk.remote_hosts);
+        }
+    }
+}
+
 fn quoted(key: &str) -> String {
     Json::String(key.to_owned()).compact()
 }
@@ -118,7 +162,7 @@ pub fn server_settings_span(text: &str, server: &str, inside: &[&str]) -> Option
 
 /// 移动指定服务器的选项，返回按字节位置倒序排列的修改。目标已存在时保留原项。
 pub fn move_server_options(text: &str, server: &str, project: bool) -> Vec<Edit> {
-    move_options_into(text, server, project, servers::section(server))
+    move_options_into(text, server, project, servers::section(server).as_deref())
 }
 
 pub(super) fn move_options_into(

@@ -95,9 +95,15 @@ impl ProcessJob {
             .map(|handle| Self(Target::Process(handle)))
     }
 
-    /// 远端服务断开时还要随作业关闭清理全部子进程。
+    /// 远端服务断开时还要随作业关闭清理全部子进程；作业对象不可用时退回子进程句柄。
     pub(crate) fn for_server(child: &Child) -> Option<Self> {
-        Self::create(child, true)
+        Self::create(child, true).or_else(|| {
+            child
+                .as_handle()
+                .try_clone_to_owned()
+                .ok()
+                .map(|handle| Self(Target::Process(handle)))
+        })
     }
 
     #[allow(unsafe_code)]

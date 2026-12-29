@@ -521,8 +521,7 @@ impl MarkdownPreview {
         self.drag.session.is_none()
             && shows_handles(app)
             && self.area.contains(x, y)
-            && !self.toc_list.card.contains(x, y)
-            && !self.toc_list.track.contains(x, y)
+            && !app.over_markdown_toc(x, y)
             && !self.drag.is_dismissed(x, y)
     }
 
@@ -944,6 +943,15 @@ pub(crate) fn gutter(numbers: f32) -> f32 {
     }
 }
 
+/// 返回正文左侧当前实际占用的辅助列宽度（启用块拖动把手时含把手与折叠槽位，否则仅行号栏宽度）。
+pub(crate) fn left_gutter(app: &App, numbers: f32) -> f32 {
+    if shows_handles(app) {
+        gutter(numbers)
+    } else {
+        numbers
+    }
+}
+
 /// 返回把手方块的左边（窗口坐标）。正文左边是 `left`，左侧预留由 [`gutter`] 给出；
 /// 把手再向左让出 [`HANDLE_LEFT_OFFSET`]，与折叠箭头拉开距离。
 pub(crate) fn handle_left(left: f32, numbers: f32) -> f32 {
@@ -968,6 +976,14 @@ impl App {
     /// 按着把手或正在拖动块时保持按下时的状态：按住期间不重新显示插入按钮和目标块高亮。
     pub(in crate::app) fn track_markdown_drag_hover(&mut self, x: f32, y: f32) {
         if self.pointer.drag == Drag::MarkdownBlock {
+            return;
+        }
+        if !matches!(self.pointer.drag, Drag::None) {
+            if self.preview.markdown.drag.hover.take().is_some()
+                | self.preview.markdown.drag.gutter.take().is_some()
+            {
+                self.request_redraw();
+            }
             return;
         }
         self.preview.markdown.drag.clear_dismissed_if_moved(x, y);

@@ -7,7 +7,7 @@
 //! 收发各用一个带锁的队列而不用 `std::sync::mpsc`：通道每种元素类型都要带上一整套实现，本模块的
 //! 用法简单，自己实现的代码更少。
 
-use std::collections::VecDeque;
+use std::collections::{BTreeMap, VecDeque};
 use std::io::{self, Read, Write};
 use std::path::Path;
 use std::process::{Command, Stdio};
@@ -15,7 +15,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::thread;
 
-use crate::protocol::{Decoder, FromHelper, Message, ToHelper};
+use crate::protocol::{Decoder, FromHelper, Message, RemoteRequest, ToHelper};
 
 /// 待写给辅助进程的字节。
 #[derive(Default)]
@@ -43,9 +43,32 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 ///
 /// 丢弃连接时关闭辅助进程的 stdin，辅助进程挂断所有终端后退出。
 pub struct Client {
-    outbox: Arc<(Mutex<Outbox>, Condvar)>,
+    sender: Sender,
     inbox: Arc<Mutex<Inbox>>,
     woken: Arc<AtomicBool>,
+    remotes: Remotes,
+}
+
+/// 处理一个远端终端的请求的函数，见 [`Client::serve_remote`]。
+pub type RemoteHandler = Box<dyn FnMut(RemoteRequest) + Send>;
+
+/// 各个远端终端的处理函数，键是标签号。
+type Remotes = Arc<Mutex<BTreeMap<u16, RemoteHandler>>>;
+
+/// 给辅助进程发消息的一端，可以在其他线程上使用。
+#[derive(Clone)]
+pub struct Sender(Arc<(Mutex<Outbox>, Condvar)>);
+
+impl Sender {
+    /// 发一条消息，见 [`Client::send`]。
+    pub fn send(&self, message: &ToHelper) {
+        let (outbox, ready) = &*self.0;
+        let mut outbox = lock(outbox);
+        if !outbox.closed {
+            message.encode(&mut outbox.bytes);
+            ready.notify_one();
+        }
+    }
 }
 
 /// [`Client::poll`] 的结果。
@@ -91,11 +114,14 @@ impl Client {
 
         let inbox = Arc::new(Mutex::new(Inbox::default()));
         let woken = Arc::new(AtomicBool::new(false));
+        let remotes = Remotes::default();
         let (received, flag) = (Arc::clone(&inbox), Arc::clone(&woken));
+        let handlers = Arc::clone(&remotes);
         thread::Builder::new()
             .name("winc-pty 读".into())
             .spawn(move || {
-                read_messages(stdout, &received, &flag, &wake);
+                read_messages(stdout, &received, &handlers, &flag, &wake);
+                lock(&handlers).clear();
                 // 辅助进程退出了（或者数据不对）：再唤醒一次，让主程序发现并回收辅助进程。
                 lock(&received).closed = true;
                 wake();
@@ -103,9 +129,10 @@ impl Client {
             })?;
 
         Ok(Client {
-            outbox,
+            sender: Sender(outbox),
             inbox,
             woken,
+            remotes,
         })
     }
 
@@ -113,12 +140,20 @@ impl Client {
     ///
     /// 连接已经断开时什么也不做；下一次 [`Client::poll`] 会返回 `Closed`。
     pub fn send(&self, message: &ToHelper) {
-        let (outbox, ready) = &*self.outbox;
-        let mut outbox = lock(outbox);
-        if !outbox.closed {
-            message.encode(&mut outbox.bytes);
-            ready.notify_one();
-        }
+        self.sender.send(message);
+    }
+
+    /// 返回可以在其他线程上发消息的一端。
+    pub fn sender(&self) -> Sender {
+        self.sender.clone()
+    }
+
+    /// 此后远端终端 `tab` 的请求交给 `handler`，须在发送 [`ToHelper::SpawnRemote`] 之前调用。
+    ///
+    /// `handler` 在读线程上调用，不能阻塞。[`RemoteRequest::Close`] 不交给它，而是丢弃它，辅助
+    /// 进程退出时同样丢弃。
+    pub fn serve_remote(&self, tab: u16, handler: RemoteHandler) {
+        lock(&self.remotes).insert(tab, handler);
     }
 
     /// 取一条收到的消息。
@@ -147,7 +182,7 @@ impl Client {
 impl Drop for Client {
     fn drop(&mut self) {
         // 写线程写完剩下的字节就退出，辅助进程的 stdin 随之关闭，挂断终端后退出，读线程回收它。
-        let (outbox, ready) = &*self.outbox;
+        let (outbox, ready) = &*self.sender.0;
         lock(outbox).closed = true;
         ready.notify_one();
     }
@@ -180,10 +215,17 @@ fn write_messages(mut stdin: impl Write, outbox: &(Mutex<Outbox>, Condvar)) {
     }
 }
 
-/// 读线程：把辅助进程发来的字节拼成消息放进队列，每批唤醒一次事件循环。
+/// 读线程：把辅助进程发来的字节拼成消息放进队列，每批唤醒一次事件循环。远端终端的请求不进队列，
+/// 直接交给 `remotes` 中的函数。
 ///
 /// 辅助进程退出、数据不对时返回。
-fn read_messages(mut stdout: impl Read, inbox: &Mutex<Inbox>, woken: &AtomicBool, wake: &dyn Fn()) {
+fn read_messages(
+    mut stdout: impl Read,
+    inbox: &Mutex<Inbox>,
+    remotes: &Mutex<BTreeMap<u16, RemoteHandler>>,
+    woken: &AtomicBool,
+    wake: &dyn Fn(),
+) {
     let mut decoder = Decoder::default();
     // 一次读 64 KiB：辅助进程一轮发的消息通常远小于它，读的次数少。
     let mut buf = vec![0; 64 << 10];
@@ -201,11 +243,22 @@ fn read_messages(mut stdout: impl Read, inbox: &Mutex<Inbox>, woken: &AtomicBool
         let mut batch = Vec::new();
         let result = loop {
             match decoder.next_message::<FromHelper>() {
+                Ok(Some(FromHelper::Remote { tab, request })) => {
+                    let mut remotes = lock(remotes);
+                    if request == RemoteRequest::Close {
+                        remotes.remove(&tab);
+                    } else if let Some(handler) = remotes.get_mut(&tab) {
+                        handler(request);
+                    }
+                }
                 Ok(Some(message)) => batch.push(message),
                 Ok(None) => break Ok(()),
                 Err(error) => break Err(error),
             }
         };
+        if batch.is_empty() && result.is_ok() {
+            continue;
+        }
         lock(inbox).messages.extend(batch);
         if let Err(error) = result {
             eprintln!("winc: {error}");

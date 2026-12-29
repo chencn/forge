@@ -14,7 +14,7 @@ use ropey::Rope;
 use winc_core::movement;
 use winc_editor::definition::{self, Finder, Kind};
 use winc_editor::usages::{self, Filter};
-use winc_editor::{FileResult, MAX_SEARCH_THREADS, ProjectSearch, Query};
+use winc_editor::{FileResult, LARGE_FILE, MAX_SEARCH_THREADS, ProjectSearch, Query};
 use winc_i18n::t;
 use winc_syntax::{Language, Token};
 
@@ -125,8 +125,6 @@ pub struct Places {
     pub anchor: usize,
     /// 选中条目后是否在旁边窗格打开。
     pub beside: bool,
-    /// 全部条目中最宽的「文件名 + 行号」：（界面字号、小字号、宽度），见 [`Places::widest_label`]。
-    widest_label: std::cell::Cell<Option<(f32, f32, f32)>>,
 }
 
 impl Places {
@@ -139,7 +137,6 @@ impl Places {
             origin: String::new(),
             anchor: 0,
             beside: false,
-            widest_label: Default::default(),
         }
     }
 
@@ -154,23 +151,6 @@ impl Places {
     /// 换成条目 `items`，其余（种类、名字、来源）不变。
     pub fn set_items(&mut self, items: Vec<Place>) {
         self.items = items;
-        self.widest_label = Default::default();
-    }
-
-    /// 返回全部条目中最宽的「文件名 + 行号」的宽度（逻辑像素），由 `measure` 量出。
-    ///
-    /// 这一栏的宽度只取决于条目和字号（`sizes`：界面字号、小字号），条目在浮窗打开期间不变，
-    /// 所以量一次记下来，字号变了才重新量；否则浮窗每画一帧（淡入、筛选文字的光标闪烁）都要把
-    /// 成千上万个用法量一遍。
-    pub fn widest_label(&self, sizes: (f32, f32), measure: impl FnOnce(&[Place]) -> f32) -> f32 {
-        match self.widest_label.get() {
-            Some((ui, small, width)) if (ui, small) == sizes => width,
-            _ => {
-                let width = measure(&self.items);
-                self.widest_label.set(Some((sizes.0, sizes.1, width)));
-                width
-            }
-        }
     }
 }
 
@@ -225,11 +205,7 @@ impl App {
     /// 返回预览文字内的着色范围，按原文中的起点换算。
     pub(crate) fn place_highlight(&self, place: &Place) -> Vec<Token> {
         let mut tokens = Vec::new();
-        let open = self
-            .editor
-            .documents
-            .iter()
-            .find(|d| d.path.as_ref() == Some(&place.path));
+        let open = self.result_document(&place.path);
         let indent = match open {
             Some(doc)
                 if place.line < doc.text().line_count()
@@ -464,7 +440,8 @@ impl App {
         let Some(root) = self.editor.root().map(Path::to_path_buf) else {
             return self.no_definition(&name, at_caret);
         };
-        let query = definition::query(&name, filter.ignore_case());
+        let mut query = definition::query(&name, filter.ignore_case());
+        query.include = filter.include_glob();
         let search = DefinitionSearch {
             engine: ProjectSearch::default(),
             name,
@@ -501,22 +478,24 @@ impl App {
         };
         let language = doc.highlighter.language();
         let scope = usages::function_scope(text, language, &blocks, line);
-        let found: Vec<(usize, usize)> = filter
-            .occurrences(text)
-            .into_iter()
-            .filter(|&(at, _)| scope.is_none_or(|(start, end)| (start..=end).contains(&at)))
-            .collect();
+        let found = filter.occurrences(text, scope);
         let keep = filter.usages(language, text, &found);
         let path = doc.path.clone().unwrap_or_default();
         let relative = self.relative_name();
         let name_len = filter.name_len();
-        let mut items: Vec<Place> = found
-            .into_iter()
-            .zip(keep)
-            .filter(|&((at, _), keep)| keep && at != line)
-            .map(|((at, col), _)| local_place(&path, &relative, text, at, col, name_len))
-            .collect();
-        merge_lines(&mut items);
+        // 同一行的几处合并成一项，预览只取一次。
+        let mut items: Vec<Place> = Vec::new();
+        let kept = found.into_iter().zip(keep);
+        for ((at, col), _) in kept.filter(|&((at, _), keep)| keep && at != line) {
+            if let Some(last) = items.last_mut().filter(|last| last.line == at)
+                && let (Some(first), Some(mark)) = (last.col, last.marks.first())
+            {
+                let start = mark.start + (col - first);
+                last.marks.push(start..start + name_len);
+            } else {
+                items.push(local_place(&path, &relative, text, at, col, name_len));
+            }
+        }
         let name = filter.name();
         match items.len() {
             0 => self.hint_at_name(t!("editor-usages-not-found", name = name.as_str())),
@@ -553,6 +532,7 @@ impl App {
             text: name.clone(),
             case_sensitive: !filter.ignore_case(),
             whole_word: true,
+            include: filter.include_glob(),
             ..Query::default()
         };
         let search = DefinitionSearch {
@@ -791,13 +771,22 @@ impl App {
 
     /// 在旁边窗格打开 `place` 所在的文件并选中其中的名字 `name`。
     pub(in crate::app) fn open_place_beside(&mut self, place: &Place, name: &str) {
+        // 未命名文档中的一处只属于当前窗格的这个标签。
+        if place.path.as_os_str().is_empty() {
+            return self.open_place(place, name);
+        }
         self.in_side_pane(|app| app.open_place(place, name));
     }
 
     /// 打开 `place` 所在的文件，并选中其中的名字 `name`；服务器给出的范围跨行时只放光标。
     ///
-    /// 当前是差异、`place` 在其右侧的文件中时，光标移到该处，差异随之滚动，不离开差异。
+    /// 当前是差异、`place` 在其右侧的文件中时，光标移到该处，差异随之滚动，不离开差异。`place`
+    /// 没有路径时位于当前的未命名文档中，直接跳转。
     pub(in crate::app) fn open_place(&mut self, place: &Place, name: &str) {
+        if place.path.as_os_str().is_empty() && place.protocol_range.is_none() {
+            self.jump_to(place.line, place.col.unwrap_or(0), name.chars().count());
+            return;
+        }
         if self.diff_shows(&place.path) {
             let (here, name) = (place.clone(), name.to_owned());
             let moved = self
@@ -898,30 +887,19 @@ impl App {
         let origin = self.relative_name();
         self.finish_name_input();
         self.overlays.picker.places_out = None;
+        self.overlays.picker.preview = Default::default();
         self.jumps.name_hint = None;
         self.overlays.picker.places_wheel = 0.0;
         self.overlays.picker.places_in = self.clock(POPUP_IN);
         self.overlays.picker.log_choices = None;
-        self.overlays.picker.branch_rows = None;
-        self.overlays.picker.location_rows = None;
-        self.overlays.picker.folders = false;
-        self.overlays.picker.recent_files = false;
-        self.overlays.picker.languages = false;
-        self.overlays.picker.wsl_distros = false;
         self.overlays.picker.tab_windows = None;
-        self.overlays.picker.snippets = false;
-        self.overlays.picker.python = None;
-        self.overlays.picker.notices = false;
-        self.overlays.picker.vim_list = None;
-        self.overlays.picker.remote = None;
-        self.overlays.picker.places = Some(Places {
+        self.overlays.picker.mode = crate::app::workspace::picker::PickerMode::Places(Places {
             kind,
             name,
             items,
             origin,
             anchor,
             beside,
-            widest_label: Default::default(),
         });
         self.overlays.picker.open = true;
         self.overlays.picker.doc = self.editor.active().map(|d| d.id);
@@ -935,7 +913,7 @@ impl App {
     /// 按输入框的文字筛选列表：路径或所在行的内容包含输入的文字（不区分大小写）即保留。
     pub(in crate::app) fn places_refresh(&mut self) {
         let query = self.overlays.picker.input.text().trim().to_lowercase();
-        let Some(places) = &self.overlays.picker.places else {
+        let Some(places) = self.overlays.picker.places() else {
             return;
         };
         self.overlays.picker.hits = places
@@ -957,7 +935,15 @@ impl App {
             return;
         };
         // 所选的一项不存在时面板保持打开，列表也留在原处。
-        let Some(mut places) = self.overlays.picker.places.take_if(|p| i < p.items.len()) else {
+        if self
+            .overlays
+            .picker
+            .places()
+            .is_none_or(|p| i >= p.items.len())
+        {
+            return;
+        }
+        let Some(mut places) = self.overlays.picker.take_places() else {
             return;
         };
         let place = places.items.swap_remove(i);
@@ -970,7 +956,7 @@ impl App {
             || (places.kind == PlacesKind::JumpHistory && place.path.as_os_str().is_empty())
         {
             self.open_bookmark(first, &place.path, place.line);
-        } else if places.beside {
+        } else if places.beside || self.pointer.modifiers.alt_key() {
             self.open_place_beside(&place, &places.name);
         } else {
             self.open_place(&place, &places.name);
@@ -1027,17 +1013,44 @@ impl App {
 /// 逐个文件剔除不算数的命中（见 [`Filter::usages`]、[`Filter::definitions`]），返回剩下的结果；
 /// `usages` 为真时找的是用法，否则是定义。
 ///
-/// 每个文件都要读入并做词法分析，常见的名字可能命中数千个文件，因此多个线程并行处理；线程数上限
-/// 与项目搜索相同。结果的顺序不变。
+/// 读盘之前先按语言相关性收敛：查找用法直接剔除已知无关语言的文件；查找定义时若有相关语言文件
+/// 命中，先只过滤相关文件，确有结果时不再读取和词法分析其余无关文件。结果的顺序不变。
 fn filter_results(
     filter: &Filter,
     usages: bool,
     mut results: Vec<FileResult>,
     dirty: &HashMap<PathBuf, Rope>,
 ) -> Vec<FileResult> {
+    if usages {
+        results.retain(|file| file.path.extension().is_none() || filter.is_related(&file.path));
+        run_filter_pool(filter, true, &mut results, dirty);
+        return results;
+    }
+    let (mut related, mut other): (Vec<_>, Vec<_>) = results
+        .into_iter()
+        .partition(|file| filter.is_related(&file.path));
+    run_filter_pool(filter, false, &mut related, dirty);
+    if !related.is_empty() {
+        return related;
+    }
+    run_filter_pool(filter, false, &mut other, dirty);
+    other
+}
+
+/// 在线程池中并行调用 [`filter_file`] 过滤 `results` 并移除已清空的文件。
+fn run_filter_pool(
+    filter: &Filter,
+    usages: bool,
+    results: &mut Vec<FileResult>,
+    dirty: &HashMap<PathBuf, Rope>,
+) {
+    if results.is_empty() {
+        return;
+    }
     let threads = std::thread::available_parallelism()
         .map_or(2, |n| n.get())
-        .min(MAX_SEARCH_THREADS);
+        .min(MAX_SEARCH_THREADS)
+        .min(results.len());
     let files = Mutex::new(results.iter_mut());
     std::thread::scope(|scope| {
         for _ in 0..threads {
@@ -1055,13 +1068,12 @@ fn filter_results(
         }
     });
     results.retain(|file| !file.matches.is_empty());
-    results
 }
 
 /// 剔除一个文件中不算数的命中。
 ///
-/// 有未保存修改的文件按 `dirty` 中的内容判断，其余从磁盘读取并识别编码，与项目搜索相同；读不到
-/// 的文件保留全部命中。
+/// 有未保存修改的文件按 `dirty` 中的内容判断，其余先检查大小再从磁盘读取并识别编码；超过
+/// [`LARGE_FILE`] 的超大文件不整份读入内存（无关语言直接丢弃，相关语言保留粗筛结果）。
 fn filter_file(
     filter: &Filter,
     usages: bool,
@@ -1070,10 +1082,18 @@ fn filter_file(
 ) {
     let text = match dirty.get(&file.path) {
         Some(rope) => rope.clone(),
-        None => match winc_backend::fs::read(&file.path) {
-            Ok(bytes) => Rope::from_str(&winc_editor::encoding::decode_unknown(&bytes).0),
-            Err(_) => return,
-        },
+        None => {
+            if winc_backend::fs::metadata(&file.path).is_ok_and(|meta| meta.len > LARGE_FILE) {
+                if usages || !filter.is_related(&file.path) {
+                    file.matches.clear();
+                }
+                return;
+            }
+            match winc_backend::fs::read(&file.path) {
+                Ok(bytes) => Rope::from_str(&winc_editor::encoding::decode_unknown(&bytes).0),
+                Err(_) => return,
+            }
+        }
     };
     let language = filter.language_of(&file.path, &text);
     let positions: Vec<(usize, usize)> = file

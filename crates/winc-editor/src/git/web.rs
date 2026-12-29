@@ -72,6 +72,7 @@ impl WebRepo {
                 (host, path)
             }
         };
+        let host = super::hosts::forge_host(host);
         let path = path.trim_end_matches('/');
         let path = path.strip_suffix(".git").unwrap_or(path).trim_matches('/');
         if host.is_empty() || !path.contains('/') {

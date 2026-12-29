@@ -105,20 +105,9 @@ impl App {
         }
         self.finish_name_input();
         let picker = &mut self.overlays.picker;
-        picker.places = None;
+        picker.mode = crate::app::workspace::picker::PickerMode::Languages;
         picker.log_choices = None;
-        picker.branch_rows = None;
-        picker.location_rows = None;
-        picker.folders = false;
-        picker.recent_files = false;
-        picker.vim_list = None;
-        picker.remote = None;
-        picker.languages = true;
-        picker.wsl_distros = false;
         picker.tab_windows = None;
-        picker.snippets = false;
-        picker.python = None;
-        picker.notices = false;
         picker.open = true;
         picker.doc = self.editor.active().map(|d| d.id);
         picker.input.set_text("");

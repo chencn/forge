@@ -4,35 +4,6 @@
 use super::super::tests::fixtures::{init_repo, remove_repo};
 use super::*;
 
-/// 配置的目录与仓库不在同一系统中时用默认位置；对发行版中的仓库，`~/` 指发行版内的主目录。
-#[cfg(windows)]
-#[test]
-fn configured_roots_on_another_system_are_not_used() {
-    let main = Path::new(r"\\wsl.localhost\Ubuntu\home\me\winc");
-    let beside = Path::new(r"\\wsl.localhost\Ubuntu\home\me\winc.worktrees");
-    assert_eq!(worktree_parent(main, Some(r"D:\trees"), None), beside);
-    let windows_home = Path::new(r"C:\Users\me");
-    assert_eq!(
-        worktree_parent(main, Some("~/trees"), Some(windows_home)),
-        beside
-    );
-    let linux_home = Path::new(r"\\wsl.localhost\Ubuntu\home\me");
-    assert_eq!(
-        worktree_parent(main, Some("~/trees"), Some(linux_home)),
-        linux_home.join("trees").join("winc")
-    );
-    // 发行版内的绝对路径接在仓库的访问路径上，仍在同一发行版中。
-    assert_eq!(
-        worktree_parent(main, Some("/srv/trees"), None),
-        Path::new(r"\\wsl.localhost\Ubuntu\srv\trees\winc")
-    );
-    let local = Path::new(r"C:\work\winc");
-    assert_eq!(
-        worktree_parent(local, Some(r"\\wsl.localhost\Ubuntu\trees"), None),
-        Path::new(r"C:\work\winc.worktrees")
-    );
-}
-
 /// 新建的工作树复制被忽略、匹配 glob 的文件；移除前数出改动、判断分支是否已合并。
 #[test]
 fn copies_ignored_files_and_checks_before_removing() {

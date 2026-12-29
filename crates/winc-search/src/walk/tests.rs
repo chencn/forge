@@ -116,3 +116,48 @@ fn ignored_repositories_below_a_folder_are_found() {
 
     std::fs::remove_dir_all(&root).unwrap();
 }
+
+/// 指向目录的符号链接在 `probe`、嵌套版本库查找和依赖目录查找中都会跟随，成环链接自动跳过。
+#[cfg(unix)]
+#[test]
+fn symlinked_directories_are_followed_without_cycling() {
+    use std::os::unix::fs::symlink;
+
+    let root = std::env::temp_dir().join(format!("winc-search-sym-root-{}", std::process::id()));
+    let ext = std::env::temp_dir().join(format!("winc-search-sym-ext-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    let _ = std::fs::remove_dir_all(&ext);
+    std::fs::create_dir_all(root.join(".git")).unwrap();
+    std::fs::create_dir_all(ext.join(".git")).unwrap();
+    std::fs::create_dir_all(ext.join("node_modules/pkg")).unwrap();
+    std::fs::write(ext.join("main.rs"), "fn main() {}\n").unwrap();
+    std::fs::write(root.join(".gitignore"), "/linked/\n").unwrap();
+    symlink(&ext, root.join("linked")).unwrap();
+    symlink(&root, root.join("cycle")).unwrap();
+
+    // 被上级忽略的软链版本库仍被识别为嵌套版本库。
+    assert_eq!(
+        nested_repositories(&root, &AtomicBool::new(false)),
+        [root.join("linked")]
+    );
+    // 依赖目录查找能穿透软链目录，且不因成环卡死。
+    assert_eq!(
+        dependency_folders(&root),
+        [root.join("linked/node_modules")]
+    );
+    // `probe` 将有效软链目录视为目录收录，将成环链接视为不收录。
+    let found = probe(
+        &root,
+        &["cycle".to_owned(), "linked".to_owned()],
+        None,
+        &AtomicBool::new(false),
+    );
+    assert_eq!(found[0], Probe::Unlisted);
+    let Probe::Dir { files, .. } = &found[1] else {
+        panic!("expected Probe::Dir for symlinked repo, got {:?}", found[1]);
+    };
+    assert_eq!(files, &["linked/main.rs"]);
+
+    let _ = std::fs::remove_dir_all(&root);
+    let _ = std::fs::remove_dir_all(&ext);
+}

@@ -72,22 +72,15 @@ pub(crate) fn rulers<'a>(config: &'a Config, doc: &'a Document) -> &'a [usize] {
 }
 
 impl App {
-    /// 按插件贡献、本窗口中按语言切换的自动换行和用户设置重建各语言的编辑器默认值表，并交给
-    /// 编辑器中的文档。
+    /// 按插件贡献和用户设置重建各语言的编辑器默认值表，并交给编辑器中的文档。
     ///
-    /// 在插件贡献或设置改变后调用。按语言切换的自动换行取代插件给出的值，用户在配置中设置了的
-    /// 项不进入表中。文档查得的默认值改变时重新排版，使自动换行和制表符宽度随之生效。
+    /// 在插件贡献或设置改变后调用。用户在配置中设置了的项不进入表中。
+    /// 文档查得的默认值改变时重新排版，使自动换行和制表符宽度随之生效。
     pub(in crate::app) fn refresh_language_defaults(&mut self) {
         let config = &self.config;
-        let mut table: BTreeMap<String, EditorDefaults> = (self.contributions().into_iter())
+        let table: BTreeMap<String, EditorDefaults> = (self.contributions().into_iter())
             .flat_map(|active| &active.editor)
-            .map(|(id, defaults)| ((*id).to_owned(), defaults.clone()))
-            .collect();
-        for (id, on) in self.plugins.iter().flat_map(|plugins| &plugins.wraps) {
-            table.entry((*id).to_owned()).or_default().word_wrap = Some(*on);
-        }
-        let table: BTreeMap<String, EditorDefaults> = (table.into_iter())
-            .map(|(id, defaults)| (id, defaults.unset_in(config)))
+            .map(|(id, defaults)| ((*id).to_owned(), defaults.unset_in(config)))
             .filter(|(_, defaults)| !defaults.is_empty())
             .collect();
         let table = (!table.is_empty()).then(|| Arc::new(table));
@@ -98,39 +91,27 @@ impl App {
         }
     }
 
-    /// 当前文档是否自动换行。用户设置优先，没有设置时取文档语言的编辑器默认值。
+    /// 自动换行依次采用文档设置、用户设置和语言默认值。差异视图只采用用户设置。
     pub(in crate::app) fn word_wrap_on(&self) -> bool {
-        let defaults = || self.editor.active()?.editor_defaults().word_wrap;
-        self.config.word_wrap.or_else(defaults) == Some(true)
+        let doc = self
+            .editor
+            .active()
+            .filter(|doc| doc.diff.is_none() && !self.combined_active());
+        doc.and_then(Document::word_wrap_override)
+            .or(self.config.word_wrap)
+            .or_else(|| doc?.editor_defaults().word_wrap)
+            == Some(true)
     }
 
-    /// 切换自动换行，以当前视图生效的值为起点。
-    ///
-    /// 用户没有设置自动换行而插件为某些语言给出了自动换行的默认值时，只切换当前文档的语言，
-    /// 记在本窗口中，不写入用户设置。差异视图和其他情况下写入用户设置。
+    /// 切换当前窗格中活动文档的自动换行。差异视图切换全局设置。
     pub(in crate::app) fn toggle_word_wrap(&mut self) {
-        let doc = self.editor.active();
-        let diff = self.combined_active() || doc.is_some_and(|doc| doc.diff.is_some());
-        let on = match diff {
-            true => self.config.word_wrap == Some(true),
-            false => self.word_wrap_on(),
-        };
-        let by_language = !diff
-            && self.config.word_wrap.is_none()
-            && (self.contributions().into_iter())
-                .flat_map(|active| active.editor.values())
-                .any(|defaults| defaults.word_wrap.is_some());
-        if let Some(id) = doc
-            .map(|doc| doc.highlighter.language().id)
-            .filter(|_| by_language)
-        {
-            let plugins = self.plugins.get_or_insert_with(Box::default);
-            plugins.wraps.insert(id, !on);
-            self.refresh_language_defaults();
-            self.word_wrap_changed();
-            return;
+        if self.diff_active() || self.combined_active() {
+            return self.settings_toggle(Setting::WordWrap);
         }
-        self.config.word_wrap.get_or_insert(on);
-        self.settings_toggle(Setting::WordWrap);
+        let on = !self.word_wrap_on();
+        if let Some(doc) = self.editor.active_mut() {
+            doc.set_word_wrap_override(Some(on));
+            self.word_wrap_changed();
+        }
     }
 }

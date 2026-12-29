@@ -97,7 +97,16 @@ fn draw_search(app: &mut App, frame: &mut Frame<'_>, bar: Rect) {
     let icon = (bar.x + ICON_CENTER, field.y + field.h / 2.0);
     // 使用居中的 12 像素图标，与复选框及底栏键帽共用左边线。
     icons::search(frame, icon, 12.0 / 13.0, p.text_dim, field);
-    let placeholder = if let Some(list) = &app.overlays.picker.log_choices {
+    let merge = app.picker_merges_branch().then(|| {
+        let branch = app.current_branch_label();
+        t!(
+            "git-merge-branch-picker-placeholder",
+            branch = branch.as_str()
+        )
+    });
+    let placeholder = if let Some(merge) = &merge {
+        merge.as_str()
+    } else if let Some(list) = &app.overlays.picker.log_choices {
         match list.pill {
             LogPill::Path => t!("git-log-path-placeholder"),
             LogPill::Branch => t!("git-log-branch-search-placeholder"),
@@ -140,7 +149,17 @@ fn draw_actions(
         return;
     }
     let p = &*app.palette;
-    let (ahead, behind) = (app.git.status.as_ref()).map_or((0, 0), |s| (s.ahead, s.behind));
+    let (ahead, behind) = if app.picker_lists_locations() && app.git.repositories.len() >= 2 {
+        app.git.repositories.iter().fold((0u32, 0u32), |(a, b), r| {
+            let state = app.place_state(r);
+            (
+                a.saturating_add(state.ahead),
+                b.saturating_add(state.behind),
+            )
+        })
+    } else {
+        (app.git.status.as_ref()).map_or((0, 0), |s| (s.ahead, s.behind))
+    };
     let size = app.fonts.ui_small;
     for (i, part) in GIT_PICKER_ACTION_LIST.into_iter().enumerate() {
         let y = area.y + GIT_PICKER_ACTIONS_TOP + i as f32 * PICKER_ROW;
@@ -520,7 +539,7 @@ fn draw_location_rows(
     parts: &PickerParts,
     hits: &mut Vec<(Rect, PickerPart)>,
 ) {
-    let rows = app.overlays.picker.location_rows.as_deref();
+    let rows = app.overlays.picker.location_rows().map(Vec::as_slice);
     let rows = rows.unwrap_or_default();
     if rows.is_empty() {
         let none = if app.git.location_all {
@@ -548,9 +567,23 @@ fn draw_place_row(
     place: &Place,
     hits: &mut Vec<(Rect, PickerPart)>,
 ) {
-    let (check, text) = line.columns(place.depth);
+    let (check, mut text) = line.columns(place.depth);
     if place.current {
         line.draw_check(frame, check);
+    }
+    if place.depth == 0
+        && app.git.repositories.len() >= 2
+        && let Some(repo_index) = app.git.repositories.iter().position(|r| r == &place.path)
+    {
+        let dot_size = 7.0;
+        let dot = Rect::new(
+            text,
+            (line.row.y + (line.row.h - dot_size) / 2.0).round(),
+            dot_size,
+            dot_size,
+        );
+        frame.rect_clipped(dot, 2.0, app.palette.git_lane(repo_index as u8), line.clip);
+        text += dot_size + 6.0;
     }
     let mut right = line.right();
     let more = (place.worktree.is_some() || !place.missing)
@@ -603,8 +636,8 @@ fn draw_branch_rows(
         _ => app
             .overlays
             .picker
-            .branch_rows
-            .as_deref()
+            .branch_rows()
+            .map(Vec::as_slice)
             .unwrap_or_default(),
     };
     if rows.is_empty() {

@@ -81,7 +81,9 @@ impl App {
             Key::Character(text) if text == " " && !cmd && self.toggle_focused_plugin() => {}
             _ if cmd && base == "f" => self.focus_settings_search(),
             // 直接打字即开始搜索：焦点移到搜索框，这个字写进去。
-            Key::Character(_) if !cmd && !self.pointer.modifiers.control_key() => {
+            Key::Character(_)
+                if !cmd && !(cfg!(target_os = "macos") && self.pointer.modifiers.control_key()) =>
+            {
                 self.set_focus(Focus::SettingsSearch);
                 self.on_key_field(event, base, cmd);
             }

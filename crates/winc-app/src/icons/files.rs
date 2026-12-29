@@ -131,6 +131,18 @@ pub fn file(frame: &mut Frame<'_>, (x, y): (f32, f32), glyph: FileGlyph, color: 
             frame.stroke(monogram(text, (cx, cy)).as_slice(), STROKE, color, clip);
             return;
         }
+        FileGlyph::Zig => {
+            // Zig 标志性的闪电形 Z：左上、右下带斜折边角，整体约 10×8.4 像素。
+            let zig = [
+                Stroke::Line(cx - 4.6, cy - 1.4, cx - 4.6, cy - 3.8),
+                Stroke::Line(cx - 4.6, cy - 3.8, cx + 4.2, cy - 3.8),
+                Stroke::Line(cx + 4.2, cy - 3.8, cx - 4.2, cy + 3.8),
+                Stroke::Line(cx - 4.2, cy + 3.8, cx + 4.6, cy + 3.8),
+                Stroke::Line(cx + 4.6, cy + 3.8, cx + 4.6, cy + 1.4),
+            ];
+            frame.stroke(&zig, STROKE, color, clip);
+            return;
+        }
         FileGlyph::Code => (Icon::AngleBrackets, (cx, cy), mark),
         FileGlyph::Text => (Icon::FileText, (cx, cy), page),
         FileGlyph::Data => (Icon::KeyValue, (cx, cy), mark),
@@ -247,6 +259,25 @@ fn monogram(text: &str, (cx, cy): (f32, f32)) -> Strokes<MONOGRAM_STROKES> {
                 (3.0, 6.0),
                 (4.0, 5.0),
             ]],
+            '3' => &[
+                &[
+                    (0.2, 0.9),
+                    (1.1, 0.0),
+                    (3.1, 0.0),
+                    (4.0, 0.9),
+                    (4.0, 2.1),
+                    (3.1, 3.0),
+                    (1.6, 3.0),
+                ],
+                &[
+                    (3.1, 3.0),
+                    (4.0, 3.9),
+                    (4.0, 5.1),
+                    (3.1, 6.0),
+                    (1.1, 6.0),
+                    (0.2, 5.1),
+                ],
+            ],
             'K' => &[
                 &[(0.0, 0.0), (0.0, 6.0)],
                 &[(4.0, 0.0), (0.0, 4.0)],

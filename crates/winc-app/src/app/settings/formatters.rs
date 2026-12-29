@@ -257,7 +257,7 @@ impl App {
     /// 接收后台算出的工具选择，并重新计算格式化页的各行；属于已作废的轮次的结果丢弃。
     ///
     /// 第一次算出自动选择之前，列表中只有写过命令的语言；算出后补上项目在用的语言，
-    /// 并按语言表的顺序排列一次。
+    /// 并按名称排列一次。
     pub(in crate::app) fn poll_tool_plans(&mut self) {
         let plans = &mut self.settings.tool_plans;
         let first = !plans.has_auto();
@@ -271,7 +271,11 @@ impl App {
         if self.settings.open {
             self.refresh_format_rows(true);
             if first {
-                let order = |id: &&str| self.editor.languages().iter().position(|l| l.id == *id);
+                let languages = self.editor.languages();
+                let order = |id: &&str| {
+                    let language = languages.iter().find(|l| l.id == *id);
+                    language.map(|l| l.name.to_lowercase())
+                };
                 self.settings.listed.format.sort_by_key(order);
                 self.settings.listed.fix.sort_by_key(order);
             }
@@ -293,6 +297,7 @@ impl App {
             (listed.format.iter().map(|&id| (Task::Format, id)))
                 .chain(listed.fix.iter().map(|&id| (Task::Fix, id)))
         };
+        let choices = self.lsp_choices();
         let configured = rows().filter_map(|(task, id)| {
             let (command, _, plugin) = self.format_command(task, id, Some(project));
             let plan = plans
@@ -313,9 +318,9 @@ impl App {
             .filter(|((_, _, command, _), _)| command.is_none())
             .filter_map(|(_, chosen)| chosen.plan.as_ref().ok())
             .flat_map(Plan::guess_programs);
-        // 语言服务器菜单同样按此注明内置服务器是否安装。
+        // 语言服务器菜单同样按此注明服务器是否安装。
         let lsp = self.lsp_enabled();
-        let servers = (winc_lsp::SERVERS.iter().filter(|_| lsp)).map(|server| server.name);
+        let servers = (choices.iter().filter(|_| lsp)).map(|server| server.name.as_str());
         self.settings.probing = self.format.formatter.probe_tools(
             &plans.place,
             configured.chain(presets).chain(guesses).chain(servers),
@@ -577,9 +582,6 @@ impl App {
                 };
                 (Some(warning), tools)
             }
-            Some(Ok(_)) if configured.is_some_and(|c| Plan::reads_file_from_disk(c)) => {
-                (Some(t!("format-tool-reads-disk").to_owned()), Vec::new())
-            }
             Some(Ok(plan)) => match self.tool_installed(&plan, chosen) {
                 Some(false) => {
                     let tool = plan.tool().into_owned();
@@ -623,8 +625,10 @@ impl App {
     }
 
     /// 用户 shell 的环境取到之后调用：此时才能确定能否找到工具，因此补上提醒，
-    /// 并列出装了可用工具的语言（追加在后面，已经列出的不改变位置）。
+    /// 并列出装了可用工具的语言（追加在后面，已经列出的不改变位置）。等着这个环境的插件终端
+    /// 也在此时启动。
     pub(in crate::app) fn formatter_ready(&mut self) {
+        self.start_env_waiting_terminals();
         if self.settings.open {
             self.refresh_format_rows(true);
             self.request_redraw();
@@ -654,6 +658,13 @@ impl App {
                 return self.open_button_menu(
                     crate::app::input::context_menu::MenuButton::AddPlugin,
                     MenuTarget::InstallPlugin,
+                    menu_below(row.control),
+                );
+            }
+            Setting::PluginCategory => {
+                return self.open_button_menu(
+                    crate::app::input::context_menu::MenuButton::PluginCategory,
+                    MenuTarget::PluginCategory,
                     menu_below(row.control),
                 );
             }
@@ -699,6 +710,7 @@ impl App {
             // 右边对齐控件：不长于控件时与控件同宽，字体名更长时向左展开。
             Setting::Language
             | Setting::RenderWhitespace
+            | Setting::IndentGuides
             | Setting::BracketGuides
             | Setting::BracketGuidesHorizontal
             | Setting::VimClipboard
@@ -738,9 +750,9 @@ impl App {
                 let target = match setting {
                     Setting::Language => MenuTarget::Locale,
                     Setting::RenderWhitespace => MenuTarget::Whitespace,
-                    Setting::BracketGuides | Setting::BracketGuidesHorizontal => {
-                        MenuTarget::BracketGuides(setting)
-                    }
+                    Setting::IndentGuides
+                    | Setting::BracketGuides
+                    | Setting::BracketGuidesHorizontal => MenuTarget::BracketGuides(setting),
                     Setting::VimClipboard => MenuTarget::VimClipboard,
                     Setting::VimKey(c) => MenuTarget::VimKey(c),
                     Setting::GitOpenWorktree => MenuTarget::OpenWorktree,
@@ -779,7 +791,6 @@ impl App {
                 let (_, y) = menu_below(row.control);
                 return self.open_context_menu(target, (row.control.right(), y));
             }
-            Setting::AddLspLanguage => (MenuTarget::AddLspLanguage, row.row.inset(4.0, 4.0)),
             // 命令的菜单与其他选项的菜单相同：右边与控件对齐，向左展开，不超出设置卡片。
             Setting::LspCommand(..) | Setting::FormatCommand(_) | Setting::FixCommand(_) => {
                 let target = match setting {
@@ -802,6 +813,7 @@ impl App {
             _ if setting.is_text_field() => return self.settings_start_editing(setting),
             Setting::Updates => return self.settings_check_updates(),
             Setting::OpenConfig => return self.open_global_config(),
+            Setting::OpenProjectConfig => return self.open_project_config(),
             Setting::DefaultApps => {
                 if let Err(e) = crate::shell_integration::open_default_apps() {
                     let message = t!("settings-link-open-failed", error = e.to_string());
@@ -845,7 +857,7 @@ impl App {
     ///
     /// 没有被排除的语言时返回 `None`。
     pub(crate) fn skipped_on_save(&self) -> Option<String> {
-        let names: Vec<&str> = self
+        let mut names: Vec<&str> = self
             .editor
             .languages()
             .iter()
@@ -857,6 +869,7 @@ impl App {
             })
             .map(|l| l.name)
             .collect();
+        names.sort_by_key(|name| name.to_lowercase());
         (!names.is_empty()).then(|| names.join(t!("settings-list-separator")))
     }
 

@@ -3,7 +3,8 @@
 
 use super::*;
 
-/// 粘贴处：光标所在行中光标之前、之后的文字，以及上一行是否为空（或不存在）。
+/// 粘贴处：选区起点所在行中起点之前的文字、终点所在行中终点之后的文字，以及起点的上一行是否
+/// 为空（或不存在）。
 pub(super) struct Spot {
     before: String,
     after: String,
@@ -69,6 +70,9 @@ impl App {
     ///
     /// 只有一段文字时就地插入，有多块时单独成块；需要原样粘贴纯文本时可使用「粘贴为纯文本」。
     pub(in crate::app) fn markdown_html_paste(&mut self, text: &str) -> Option<String> {
+        if self.clipboard.holds_editor_html(text) {
+            return None;
+        }
         let spot = self.prose_spot()?;
         let html = self.clipboard.html()?;
         let converted = winc_preview::markdown::from_html::from_html(&html);
@@ -108,8 +112,7 @@ impl App {
         let (from, line) = (rope.char_to_byte(from), rope.char_to_line(from));
         let start = rope.line_to_byte(line);
         let before = rope.byte_slice(start..from).to_string();
-        // 该行光标之前的反引号数量为奇数时位于行内代码中。
-        if before.matches('`').count() % 2 == 1 {
+        if winc_preview::markdown::paragraph::in_code(&before) {
             return None;
         }
         // 有当前版本的解析结果时按其判断所在的块，否则只按之前的围栏行判断代码块。
@@ -127,8 +130,9 @@ impl App {
         } else if self.preview.markdown.inside_fence(doc, rope, line) {
             return None;
         }
-        let to = rope.char_to_byte(doc.selection.to().min(rope.len_chars()));
-        let end = rope.line_to_byte((line + 1).min(rope.len_lines()));
+        let to = doc.selection.to().min(rope.len_chars());
+        let end = rope.line_to_byte((rope.char_to_line(to) + 1).min(rope.len_lines()));
+        let to = rope.char_to_byte(to);
         let after = rope.byte_slice(to.max(start).min(end)..end).to_string();
         let blank_above = line == 0 || rope.line(line - 1).to_string().trim().is_empty();
         Some(Spot {

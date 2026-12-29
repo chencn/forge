@@ -3,7 +3,7 @@
 use super::*;
 
 impl App {
-    /// 文件命令所指的路径。两个文件比较时取右侧，合并差异取当前文件段。
+    /// 文件命令所指的路径。两个文件比较时取右侧，合并差异取当前文件段，文件页面取所示的文件。
     /// 历史和已删除的文件也可以有路径。
     pub(in crate::app) fn document_file_target(&self, id: DocumentId) -> Option<&Path> {
         let doc = self.editor.document(id)?;
@@ -16,6 +16,7 @@ impl App {
         doc.path
             .as_deref()
             .or_else(|| self.combined_current_path(id))
+            .or_else(|| self.plugin_page_file(id))
     }
 
     /// 标签在文件管理器中的目标：普通文档沿用其路径，差异的目标须有实际存在的本机文件。

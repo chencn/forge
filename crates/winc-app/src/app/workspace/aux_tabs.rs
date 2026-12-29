@@ -1,5 +1,6 @@
-//! 辅助栏：编辑区下方和右侧的两个停靠面板。除终端外，大纲（移到辅助栏时）、调试面板、问题面板和放进面板的
-//! 结果（查找结果、书签、用法、定义）也以标签的形式放在这里，统称辅助标签。
+//! 辅助栏：编辑区下方和右侧的两个停靠面板。除终端外，大纲（移到辅助栏时）、调试面板、问题面板、
+//! 放进面板的结果（查找结果、书签、用法、定义）和插件的停靠页面也以标签的形式放在这里，统称辅助标签。
+//! 停靠页面总在终端所在的面板中，移到另一侧时终端所在的面板一起移过去。
 //!
 //! 每个辅助标签各自在下方或右侧的辅助栏中，排在所在面板第一栏的标签栏最左边，可以单独移到
 //! 另一个辅助栏（菜单、标签栏上的移动按钮或拖动）。大纲的位置写在配置中
@@ -41,6 +42,8 @@ pub(crate) enum AuxTab {
     Problems,
     /// 结果标签，见 [`ResultTab`]。
     Result(ResultTab),
+    /// 插件的停靠页面。
+    Page(winc_editor::DocumentId),
 }
 
 impl App {
@@ -55,7 +58,9 @@ impl App {
     pub(crate) fn result_tab_right(&self, tab: ResultTab) -> bool {
         let sides = &self.search_dialog.sides;
         let side = sides.iter().find(|(t, _)| *t == tab).or(sides.last());
-        side.map_or_else(|| self.terminal_right(), |&(_, right)| right)
+        side.map(|&(_, right)| right)
+            .or(self.state.search_panel_right)
+            .unwrap_or_else(|| self.terminal_right())
     }
 
     /// 辅助标签 `tab` 是否在右侧的辅助栏。
@@ -65,6 +70,7 @@ impl App {
             AuxTab::Debug => (self.debug.panel.right).unwrap_or_else(|| self.terminal_right()),
             AuxTab::Problems => (self.lsp.panel.right).unwrap_or_else(|| self.terminal_right()),
             AuxTab::Result(tab) => self.result_tab_right(tab),
+            AuxTab::Page(_) => self.terminal_right(),
         }
     }
 
@@ -77,17 +83,19 @@ impl App {
         }
     }
 
-    /// 面板 `dock` 中的辅助标签，按标签栏上的顺序：大纲、调试面板、问题面板，其后是结果标签。
+    /// 面板 `dock` 中的辅助标签，按标签栏上的顺序：大纲、调试面板、问题面板，其后是结果标签和停靠页面。
     pub(crate) fn aux_tabs_in(&self, dock: Dock) -> Vec<AuxTab> {
         let outline = self.outline_docked().then_some(AuxTab::Outline);
         let results = self.result_tabs().into_iter().map(AuxTab::Result);
         let debug = self.debug_tab_open().then_some(AuxTab::Debug);
         let problems = self.problems_tab_open().then_some(AuxTab::Problems);
+        let pages = self.dock_page_tabs().map(AuxTab::Page);
         (outline
             .into_iter()
             .chain(debug)
             .chain(problems)
-            .chain(results))
+            .chain(results)
+            .chain(pages))
         .filter(|&tab| self.aux_tab_dock(tab) == dock)
         .collect()
     }
@@ -119,7 +127,10 @@ impl App {
         } else if self.problems_tab_shown() && self.aux_tab_dock(AuxTab::Problems) == dock {
             Some(AuxTab::Problems)
         } else {
-            None
+            (dock == Dock::Primary)
+                .then(|| self.shown_dock_page())
+                .flatten()
+                .map(AuxTab::Page)
         }
     }
 
@@ -135,19 +146,17 @@ impl App {
         self.aux_tab_group(group) && self.shown_aux_tab_in(dock).is_some()
     }
 
-    /// 面板 `dock` 改为显示终端：其中的辅助标签不再显示。
+    /// 面板 `dock` 改为显示终端：其中的辅助标签不再显示。面板收着时同样换下，否则面板打开后
+    /// 仍显示原来的标签，按键却交给终端。
     pub(in crate::app) fn hide_aux_tab(&mut self, dock: Dock) {
-        match self.shown_aux_tab_in(dock) {
-            Some(AuxTab::Outline) => self.panels.outline.in_panel = false,
-            Some(AuxTab::Debug) => self.debug.panel.in_panel = false,
-            Some(AuxTab::Problems) => self.lsp.panel.in_panel = false,
-            Some(AuxTab::Result(_)) => self.search_dialog.in_panel = false,
-            None => {}
-        }
+        self.clear_aux_panel(dock);
     }
 
-    /// 打开面板 `dock`，换到放辅助标签的第一栏（没有栏时建一个空栏）。
+    /// 打开面板 `dock`，换到放辅助标签的第一栏（没有栏时建一个空栏），其中选中的停靠页面换下。
     pub(in crate::app) fn reveal_aux_panel(&mut self, dock: Dock) {
+        if dock == Dock::Primary {
+            self.hide_dock_page();
+        }
         self.reveal_terminal_dock(dock);
         let group = self.ensure_terminal_dock_group(dock);
         self.focus_terminal_group(group);
@@ -165,7 +174,7 @@ impl App {
             return;
         }
         let dock = self.aux_tab_dock(AuxTab::Outline);
-        self.hide_aux_tab(dock);
+        self.clear_aux_panel(dock);
         self.panels.outline.in_panel = true;
         self.reveal_aux_panel(dock);
         self.set_focus(Focus::Outline);
@@ -186,6 +195,10 @@ impl App {
                 self.yield_aux_panel(self.aux_tab_dock(tab));
                 self.show_result_tab(result);
             }
+            AuxTab::Page(doc) => {
+                self.clear_aux_panel(self.aux_tab_dock(tab));
+                self.show_dock_tab(doc);
+            }
         }
     }
 
@@ -196,11 +209,11 @@ impl App {
             Focus::Debug
         } else {
             match self.focus {
-                Focus::Terminal => Focus::Editor,
+                Focus::Terminal | Focus::Debug => Focus::Editor,
                 focus => focus,
             }
         };
-        self.hide_aux_tab(dock);
+        self.clear_aux_panel(dock);
         if tab == AuxTab::Problems {
             self.lsp.panel.in_panel = true;
         } else {
@@ -212,7 +225,7 @@ impl App {
         self.request_redraw();
     }
 
-    /// 面板 `dock` 中的大纲、调试面板和问题面板换下来，让给结果标签。
+    /// 面板 `dock` 中的大纲、调试面板、问题面板和停靠页面换下来，让给结果标签。
     pub(in crate::app) fn yield_aux_panel(&mut self, dock: Dock) {
         if self.aux_tab_dock(AuxTab::Outline) == dock {
             self.panels.outline.in_panel = false;
@@ -223,15 +236,94 @@ impl App {
         if self.aux_tab_dock(AuxTab::Problems) == dock {
             self.lsp.panel.in_panel = false;
         }
+        if dock == Dock::Primary {
+            self.hide_dock_page();
+        }
     }
 
-    /// 关闭辅助标签 `tab`：大纲放回文件树下方，其他标签关掉。
+    /// 面板 `dock` 中的辅助标签都换下来，让给大纲、调试面板或问题面板。
+    ///
+    /// 面板收着时也换下来，否则再打开面板时，原来的标签与新的标签会同时显示。
+    fn clear_aux_panel(&mut self, dock: Dock) {
+        self.yield_aux_panel(dock);
+        if self.aux_tab_dock(AuxTab::Result(self.search_dialog.pinned)) == dock {
+            self.search_dialog.in_panel = false;
+        }
+    }
+
+    /// 面板的位置改变之后调用：同一面板中选中的辅助标签多于一个时，只留下标签栏上最后的一个。
+    pub(in crate::app) fn keep_one_aux_tab(&mut self) {
+        let result = AuxTab::Result(self.search_dialog.pinned);
+        for dock in Dock::ALL {
+            let mut kept = false;
+            for tab in self.aux_tabs_in(dock).into_iter().rev() {
+                match tab {
+                    AuxTab::Page(doc) => {
+                        if self.selected_dock_page() == Some(doc) {
+                            if kept {
+                                self.hide_dock_page();
+                            } else {
+                                kept = true;
+                            }
+                        }
+                    }
+                    AuxTab::Outline => {
+                        self.panels.outline.in_panel &= !kept;
+                        kept |= self.panels.outline.in_panel;
+                    }
+                    AuxTab::Debug => {
+                        self.debug.panel.in_panel &= !kept;
+                        kept |= self.debug.panel.in_panel;
+                    }
+                    AuxTab::Problems => {
+                        self.lsp.panel.in_panel &= !kept;
+                        kept |= self.lsp.panel.in_panel;
+                    }
+                    AuxTab::Result(_) if tab == result => {
+                        self.search_dialog.in_panel &= !kept;
+                        kept |= self.search_dialog.in_panel;
+                    }
+                    AuxTab::Result(_) => {}
+                }
+            }
+        }
+        self.leave_hidden_aux_tab();
+    }
+
+    /// 焦点所在的辅助标签已不再显示时交还编辑区。
+    fn leave_hidden_aux_tab(&mut self) {
+        let left = match self.focus {
+            Focus::Outline => self.outline_docked() && !self.outline_tab_shown(),
+            Focus::Debug => !self.debug_tab_shown() && !self.problems_tab_shown(),
+            Focus::DockPage => self.shown_dock_page().is_none(),
+            _ => self.focus_in_docked_search() && !self.docked_search_shown(),
+        };
+        if left {
+            self.set_focus(Focus::Editor);
+        }
+    }
+
+    /// 关闭辅助标签 `tab`：大纲放回文件树下方，结果标签关掉，停靠页面关闭并告诉插件。
     pub(in crate::app) fn close_aux_tab(&mut self, tab: AuxTab) {
         match tab {
             AuxTab::Outline => self.set_outline_position(OutlinePosition::Sidebar),
             AuxTab::Debug => self.close_debug_tab(),
             AuxTab::Problems => self.close_problems_tab(),
             AuxTab::Result(tab) => self.close_result_tab(tab),
+            AuxTab::Page(doc) => {
+                let dock = self.aux_tab_dock(tab);
+                let shown = self.shown_aux_tab_in(dock) == Some(tab);
+                if shown {
+                    self.hide_dock_page();
+                }
+                self.forget_plugin_page(doc);
+                if shown {
+                    return self.after_aux_tab_closed(dock);
+                }
+                self.leave_dock(dock);
+                self.relayout();
+                self.request_redraw();
+            }
         }
     }
 
@@ -264,7 +356,7 @@ impl App {
     }
 
     /// 把辅助标签 `tab` 移到右侧（`right` 为真）或下方的辅助栏；移的是正在显示的标签时，在新的
-    /// 面板里显示它，原来的面板改为显示余下的辅助标签或终端。
+    /// 面板里显示它，原来的面板改为显示余下的辅助标签或终端。停靠页面随终端所在的面板移过去。
     pub(in crate::app) fn move_aux_tab(&mut self, tab: AuxTab, right: bool) {
         if right == self.aux_tab_right(tab) {
             return;
@@ -287,6 +379,16 @@ impl App {
                 let sides = &mut self.search_dialog.sides;
                 sides.retain(|(t, _)| *t != result);
                 sides.push((result, right));
+                self.update_state(move |state| state.search_panel_right = Some(right));
+            }
+            AuxTab::Page(doc) => {
+                self.toggle_terminal_position();
+                if shown {
+                    self.show_aux_tab(AuxTab::Page(doc));
+                }
+                self.relayout();
+                self.request_redraw();
+                return;
             }
         }
         if shown {
@@ -315,15 +417,7 @@ impl App {
         if let Some(&next) = self.aux_tabs_in(dock).last() {
             return self.show_aux_tab(next);
         }
-        // 焦点所在的辅助标签已不再显示时交还编辑区。
-        let left = match self.focus {
-            Focus::Outline => self.outline_docked() && !self.outline_tab_shown(),
-            Focus::Debug => !self.debug_tab_shown() && !self.problems_tab_shown(),
-            _ => self.focus_in_docked_search() && !self.docked_search_shown(),
-        };
-        if left {
-            self.set_focus(Focus::Editor);
-        }
+        self.leave_hidden_aux_tab();
         self.leave_dock(dock);
         self.relayout();
         self.request_redraw();

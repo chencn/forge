@@ -5,7 +5,7 @@
 
 use std::path::{Path, PathBuf};
 
-use winc_editor::{PreviewKind, PreviewMode};
+use winc_editor::{DocumentId, PreviewKind, PreviewMode};
 use winc_i18n::t;
 
 use crate::app::{App, NoticeKind, UserEvent};
@@ -27,6 +27,31 @@ fn line_text(rope: &ropey::Rope, line: usize) -> String {
 }
 
 impl App {
+    /// 文档关闭后释放各窗格为它保留的预览。
+    pub(in crate::app) fn forget_previews(&mut self, id: DocumentId) {
+        self.preview.latex.forget(id);
+        let forget = |markdown: &mut markdown::MarkdownPreview,
+                      split: &mut images::SplitPreview,
+                      cache: &mut Option<images::PictureCache>| {
+            markdown.forget(id);
+            if split.doc == Some(id) {
+                *split = Default::default();
+            }
+            if cache.as_ref().is_some_and(|c| c.doc == id) {
+                *cache = None;
+            }
+        };
+        let preview = &mut self.preview;
+        forget(
+            &mut preview.markdown,
+            &mut preview.split,
+            &mut preview.picture_cache,
+        );
+        for pane in self.parked_previews_mut() {
+            forget(&mut pane.markdown, &mut pane.split, &mut pane.picture_cache);
+        }
+    }
+
     /// 分栏时预览所在的位置（`markdown.splitPreviewPosition`），没有设置时在右侧。
     pub(crate) fn split_position(&self) -> winc_config::SplitPosition {
         self.config.split_preview_position.unwrap_or_default()
@@ -115,6 +140,8 @@ pub(crate) struct PreviewState {
     pub(crate) pdf: pdf::PdfPreview,
     /// LaTeX 文档的编译，各窗格共用。
     pub(crate) latex: latex::LatexBuilds,
+    /// 插件页面标签的布局缓存。
+    pub(crate) pages: crate::plugin_page::PageLayouts,
     /// 分栏预览时在前的一边（左边或上边）占分栏前宽度或高度的比例，取值 0 到 1，`None` 表示
     /// 各占一半。
     ///
@@ -157,6 +184,11 @@ impl PanePreview {
         self.picture_cache = None;
         self.markdown.release_bitmaps();
         self.pdf.release_bitmaps();
+    }
+
+    /// 丢掉标题列表量过的宽度，换字体后调用。
+    pub(crate) fn forget_title_widths(&mut self) {
+        self.markdown.toc_titles = None;
     }
 }
 

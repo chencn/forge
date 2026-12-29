@@ -1,10 +1,11 @@
-//! 在插件命令前保存文档，并合并保存后的重复运行请求。
+//! 在插件命令和代码插件的终端启动前保存文档，并合并保存后的重复运行请求。
 
 use std::collections::{HashMap, VecDeque};
 
 use winc_config::plugin::CommandSave;
 
 use super::background::BackgroundCommand;
+use super::code::PendingTerminal;
 use super::interface::Conditions;
 use super::*;
 use crate::app::terminal::run::RunEntry;
@@ -41,13 +42,41 @@ pub(super) struct OnSaveCommand {
     pub(super) when: Conditions,
 }
 
+/// 等待文档保存的启动。
+struct PendingStart {
+    start: Start,
+    root: Option<PathBuf>,
+    remaining: VecDeque<DocumentId>,
+}
+
+/// 文档保存后启动的内容。
+enum Start {
+    Command(Box<PendingCommand>),
+    /// 代码插件请求的终端。
+    Terminal(Box<PendingTerminal>),
+}
+
 struct PendingCommand {
     command: PluginCommand,
     target: OwnedPluginTarget,
     pinned_document: bool,
-    root: Option<PathBuf>,
     inputs: BTreeMap<String, ResolvedInput>,
-    remaining: VecDeque<DocumentId>,
+}
+
+/// 按 `save` 选出启动前保存的文档：有未保存的修改，且属于已命名的文件。`current` 是当前文档。
+pub(super) fn documents_to_save(
+    editor: &winc_editor::Editor,
+    save: CommandSave,
+    current: Option<DocumentId>,
+) -> impl Iterator<Item = &winc_editor::Document> {
+    (editor.documents.iter()).filter(move |doc| {
+        let chosen = match save {
+            CommandSave::None => false,
+            CommandSave::File => current == Some(doc.id),
+            CommandSave::All => true,
+        };
+        chosen && doc.is_dirty() && doc.path.is_some() && doc.title.is_none()
+    })
 }
 
 #[derive(Default)]
@@ -76,9 +105,9 @@ impl SaveRuns {
 
 #[derive(Default)]
 pub(crate) struct SaveCommands {
-    waiting: HashMap<DocumentId, Vec<PendingCommand>>,
+    waiting: HashMap<DocumentId, Vec<PendingStart>>,
     /// 正在同步保存文档、保存后即运行的命令。
-    saving_for: Option<PendingCommand>,
+    saving_for: Option<PendingStart>,
     /// 等待用户回答的运行确认。
     pub(super) confirming: Option<super::confirm::PendingConfirm>,
     /// 等待查找最近目录的命令，按发出请求的顺序排列。
@@ -97,6 +126,39 @@ pub(crate) struct SaveCommands {
     pub(in crate::app) background: VecDeque<super::background::TestBackgroundCommand>,
 }
 
+impl SaveCommands {
+    /// 插件 `plugin` 是否有正在等待文档保存的终端启动请求。
+    pub(in crate::app::plugins) fn has_pending_terminal(&self, plugin: &str) -> bool {
+        let matches =
+            |p: &PendingStart| matches!(&p.start, Start::Terminal(t) if t.plugin() == plugin);
+        self.saving_for.as_ref().is_some_and(matches)
+            || self.waiting.values().any(|list| list.iter().any(matches))
+    }
+
+    /// 取消插件 `plugin` 等待文档保存中、标识为 `rpc` 的终端启动请求；命中时返回真。
+    pub(in crate::app::plugins) fn cancel_pending_terminal(
+        &mut self,
+        plugin: &str,
+        rpc: &winc_config::Json,
+    ) -> bool {
+        let matches = |p: &PendingStart| matches!(&p.start, Start::Terminal(t) if t.matches_cancel(plugin, rpc));
+        let mut removed = false;
+        if self.saving_for.as_ref().is_some_and(matches) {
+            self.saving_for = None;
+            removed = true;
+        }
+        for list in self.waiting.values_mut() {
+            let before = list.len();
+            list.retain(|p| !matches(p));
+            if list.len() != before {
+                removed = true;
+            }
+        }
+        self.waiting.retain(|_, list| !list.is_empty());
+        removed
+    }
+}
+
 impl App {
     pub(in crate::app) fn execute_plugin_command_saving(
         &mut self,
@@ -104,57 +166,68 @@ impl App {
         target: PluginTarget<'_>,
         inputs: &BTreeMap<String, ResolvedInput>,
     ) -> bool {
-        let named_dirty = |doc: &&winc_editor::Document| {
-            doc.is_dirty() && doc.path.is_some() && doc.title.is_none()
-        };
         let document = self.plugin_io_document(target);
-        let remaining = match command.command.save {
-            CommandSave::None => VecDeque::new(),
-            CommandSave::File => document
-                .filter(named_dirty)
-                .map(|doc| doc.id)
-                .into_iter()
-                .collect(),
-            CommandSave::All => self
-                .editor
-                .documents
-                .iter()
-                .filter(named_dirty)
-                .map(|doc| doc.id)
-                .collect(),
-        };
+        let current = document.map(|doc| doc.id);
+        let remaining: VecDeque<_> = documents_to_save(&self.editor, command.command.save, current)
+            .map(|doc| doc.id)
+            .collect();
         if remaining.is_empty() {
             return self.execute_plugin_command_now(command, target, inputs, false);
         }
-        let pinned_document =
-            matches!(target, PluginTarget::Active | PluginTarget::Tab(_)) && document.is_some();
-        let target = document
-            .filter(|_| pinned_document)
-            .map_or(target, |doc| PluginTarget::Tab(doc.id));
-        self.advance_plugin_save(PendingCommand {
+        let pinned_document = matches!(
+            target,
+            PluginTarget::Active | PluginTarget::Tab(_) | PluginTarget::Picked(_)
+        ) && document.is_some();
+        let target = match (target, document) {
+            (PluginTarget::Active, Some(doc)) => PluginTarget::Tab(doc.id),
+            _ => target,
+        };
+        let start = Start::Command(Box::new(PendingCommand {
             command: command.clone(),
             target: OwnedPluginTarget::from_target(target),
             pinned_document,
-            root: self.editor.root().map(Path::to_path_buf),
             inputs: inputs.clone(),
+        }));
+        self.save_before_start(start, remaining)
+    }
+
+    /// 依次保存 `remaining` 中的文档，然后打开代码插件请求的终端 `terminal`。没有保存时应答失败。
+    pub(super) fn save_before_terminal(
+        &mut self,
+        terminal: PendingTerminal,
+        remaining: VecDeque<DocumentId>,
+    ) {
+        self.save_before_start(Start::Terminal(Box::new(terminal)), remaining);
+    }
+
+    fn save_before_start(&mut self, start: Start, remaining: VecDeque<DocumentId>) -> bool {
+        self.advance_plugin_save(PendingStart {
+            start,
+            root: self.editor.root().map(Path::to_path_buf),
             remaining,
         })
     }
 
-    fn advance_plugin_save(&mut self, mut pending: PendingCommand) -> bool {
-        let title = pending.command.command.run.name.clone();
+    fn advance_plugin_save(&mut self, mut pending: PendingStart) -> bool {
+        let title = match &pending.start {
+            Start::Command(command) => command.command.command.run.name.clone(),
+            Start::Terminal(terminal) => terminal.title(),
+        };
         let title = title.as_str();
         if pending.root.as_deref() != self.editor.root() {
             let message = t!("settings-plugin-command-root-changed", title = title);
-            return self.plugin_save_dropped(message);
+            return self.plugin_save_dropped(pending, Some(message));
         }
-        if !self.plugin_commands().contains(&pending.command) {
-            return self.plugin_save_dropped(t!("settings-plugin-command-gone", title = title));
+        if let Start::Command(command) = &pending.start
+            && !self.plugin_commands().contains(&command.command)
+        {
+            let message = t!("settings-plugin-command-gone", title = title);
+            return self.plugin_save_dropped(pending, Some(message));
         }
-        let closed = || t!("settings-plugin-command-document-closed", title = title);
+        let closed = || Some(t!("settings-plugin-command-document-closed", title = title));
         while let Some(id) = pending.remaining.pop_front() {
             let Some(doc) = self.editor.document(id) else {
-                return self.plugin_save_dropped(closed());
+                return self.plugin_save_dropped(pending, closed());
             };
             if !doc.is_dirty() {
                 continue;
@@ -164,13 +237,14 @@ impl App {
                 return true;
             }
             if let Some(shown) = self.confirm_plugin_command_overwrite(id) {
-                if shown {
-                    self.plugin_runtime
-                        .command_runs
-                        .waiting
-                        .insert(id, vec![pending]);
+                if !shown {
+                    return self.plugin_save_dropped(pending, None);
                 }
-                return shown;
+                self.plugin_runtime
+                    .command_runs
+                    .waiting
+                    .insert(id, vec![pending]);
+                return true;
             }
             if self.prepares_on_save(id) {
                 self.plugin_runtime
@@ -187,26 +261,40 @@ impl App {
             };
             pending = next;
             if !saved {
-                return false;
+                return self.plugin_save_dropped(pending, None);
             }
         }
-        let target = pending.target.as_target();
-        if let PluginTarget::Tab(id) = target
+        if let Start::Command(command) = &pending.start
+            && let Some(id) = command.target.as_target().tab()
             && self.editor.document(id).is_none()
         {
-            return self.plugin_save_dropped(closed());
+            return self.plugin_save_dropped(pending, closed());
         }
-        self.execute_plugin_command_now(
-            &pending.command,
-            target,
-            &pending.inputs,
-            pending.pinned_document,
-        )
+        match pending.start {
+            Start::Command(command) => self.execute_plugin_command_now(
+                &command.command,
+                command.target.as_target(),
+                &command.inputs,
+                command.pinned_document,
+            ),
+            Start::Terminal(terminal) => {
+                self.code_terminal_saved(*terminal);
+                true
+            }
+        }
     }
 
-    /// 提示为命令保存文档期间情况有变、命令未运行，返回 `false`。
-    fn plugin_save_dropped(&mut self, message: String) -> bool {
-        self.notify(NoticeKind::Warning, message);
+    /// 放弃等待保存的启动 `pending`，返回 `false`。命令没有运行的原因 `message` 显示为提示，终端的
+    /// 请求则应答失败。
+    fn plugin_save_dropped(&mut self, pending: PendingStart, message: Option<String>) -> bool {
+        match pending.start {
+            Start::Terminal(terminal) => self.code_terminal_unsaved(*terminal),
+            Start::Command(_) => {
+                if let Some(message) = message {
+                    self.notify(NoticeKind::Warning, message);
+                }
+            }
+        }
         false
     }
 
@@ -220,11 +308,14 @@ impl App {
     }
 
     pub(in crate::app) fn plugin_command_save_done(&mut self, id: DocumentId, saved: bool) {
-        if let Some(commands) = self.plugin_runtime.command_runs.waiting.remove(&id)
-            && saved
-        {
-            for pending in commands {
+        let Some(waiting) = self.plugin_runtime.command_runs.waiting.remove(&id) else {
+            return;
+        };
+        for pending in waiting {
+            if saved {
                 self.advance_plugin_save(pending);
+            } else {
+                self.plugin_save_dropped(pending, None);
             }
         }
     }
@@ -267,7 +358,12 @@ impl App {
     fn runs_after_save(&self, id: DocumentId, command: &PluginCommand) -> bool {
         let runs = &self.plugin_runtime.command_runs;
         let waiting = runs.waiting.get(&id).into_iter().flatten();
-        runs.saving_for.iter().chain(waiting).any(|pending| {
+        let commands =
+            (runs.saving_for.iter().chain(waiting)).filter_map(|each| match &each.start {
+                Start::Command(command) => Some(command),
+                Start::Terminal(_) => None,
+            });
+        commands.into_iter().any(|pending| {
             pending.command.plugin_id == command.plugin_id
                 && pending.command.id == command.id
                 && self

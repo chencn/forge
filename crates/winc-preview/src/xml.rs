@@ -209,13 +209,18 @@ fn unescape(text: &str) -> Cow<'_, str> {
 /// 建树的解析器按层递归，数千层即耗尽后台线程的栈，进程随之中止，因此在解析之前先数一遍
 /// （[`nesting_exceeds`]）。取自调参：512 层远超文档、图形实际使用的层数，递归的栈占用在
 /// 默认的线程栈以内。
-pub(crate) const MAX_NESTING: usize = 512;
+pub const MAX_NESTING: usize = 512;
 
 /// `text` 里元素的嵌套是否超过 `limit` 层。
 ///
 /// 只粗略地识别 XML 写法：注释、CDATA、`<!DOCTYPE>`、处理指令、属性值里的 `>`。多算几层不要紧，
-/// 只要不会少算。
-pub(crate) fn nesting_exceeds(text: &str, limit: usize) -> bool {
+/// 只要不会少算。文档类型声明没有写完或格式错误时也返回 `true`。
+pub fn nesting_exceeds(text: &str, limit: usize) -> bool {
+    checked_nesting_exceeds(text, limit).unwrap_or(true)
+}
+
+/// 同 [`nesting_exceeds`]，文档类型声明没有写完或格式错误时返回 `None`。
+pub(crate) fn checked_nesting_exceeds(text: &str, limit: usize) -> Option<bool> {
     let bytes = text.as_bytes();
     let skip_to = |from: usize, end: &[u8]| {
         memchr::memmem::find(&bytes[from..], end).map_or(bytes.len(), |i| from + i + end.len())
@@ -225,44 +230,22 @@ pub(crate) fn nesting_exceeds(text: &str, limit: usize) -> bool {
         let at = i + at;
         let rest = &bytes[at + 1..];
         i = if rest.starts_with(b"!--") {
-            skip_to(at, b"-->")
+            skip_to(at + 4, b"-->")
         } else if rest.starts_with(b"![CDATA[") {
-            skip_to(at, b"]]>")
+            skip_to(at + 9, b"]]>")
         } else if rest.starts_with(b"?") {
-            skip_to(at, b"?>")
+            skip_to(at + 2, b"?>")
         } else if rest.starts_with(b"!") {
-            // `<!DOCTYPE … [ … ]>`：内部子集里的声明也带尖括号。
-            let mut j = at + 2;
-            let mut brackets = 0usize;
-            while j < bytes.len() {
-                match bytes[j] {
-                    b'[' => brackets += 1,
-                    b']' => brackets = brackets.saturating_sub(1),
-                    b'>' if brackets == 0 => break,
-                    _ => {}
-                }
-                j += 1;
-            }
-            j + 1
+            doctype_end(bytes, at + 2)?
         } else {
             // 开始或结束标签：找到不在引号里的 `>`。
-            let mut j = at + 1;
-            let mut quote = None;
-            while j < bytes.len() {
-                match (quote, bytes[j]) {
-                    (None, b'"' | b'\'') => quote = Some(bytes[j]),
-                    (Some(q), c) if c == q => quote = None,
-                    (None, b'>') => break,
-                    _ => {}
-                }
-                j += 1;
-            }
+            let j = unquoted(bytes, at + 1, b">").unwrap_or(bytes.len());
             if rest.starts_with(b"/") {
                 depth = depth.saturating_sub(1);
             } else if bytes.get(j.wrapping_sub(1)) != Some(&b'/') {
                 depth += 1;
                 if depth > limit {
-                    return true;
+                    return Some(true);
                 }
             }
             j + 1
@@ -271,7 +254,59 @@ pub(crate) fn nesting_exceeds(text: &str, limit: usize) -> bool {
             break;
         }
     }
-    false
+    Some(false)
+}
+
+/// 返回 `bytes` 中从 `from` 起第一个不在引号里、且在 `stops` 中的字节的位置。
+fn unquoted(bytes: &[u8], from: usize, stops: &[u8]) -> Option<usize> {
+    let mut quote = None;
+    for (i, &b) in bytes.iter().enumerate().skip(from) {
+        match quote {
+            Some(q) if b == q => quote = None,
+            Some(_) => {}
+            None if stops.contains(&b) => return Some(i),
+            None if matches!(b, b'"' | b'\'') => quote = Some(b),
+            None => {}
+        }
+    }
+    None
+}
+
+/// 返回文档类型声明之后的位置，`from` 在 `<!` 之后。没有写完或格式错误时返回 `None`。
+///
+/// 各部分在哪里结束与建树的解析器一致：引号只在外部标识和实体声明里起作用，其余声明到第一个
+/// `>` 为止。
+fn doctype_end(bytes: &[u8], from: usize) -> Option<usize> {
+    let after = |from: usize, end: &[u8]| {
+        memchr::memmem::find(bytes.get(from..)?, end).map(|i| from + i + end.len())
+    };
+    let skip_spaces = |from: usize| {
+        let spaces = bytes[from..].iter().take_while(|b| b.is_ascii_whitespace());
+        from + spaces.count()
+    };
+    let mut at = unquoted(bytes, from, b"[>")?;
+    if bytes[at] == b'>' {
+        return Some(at + 1);
+    }
+    at += 1;
+    loop {
+        at = skip_spaces(at);
+        let rest = &bytes[at..];
+        at = if rest.starts_with(b"<!--") {
+            after(at + 4, b"-->")?
+        } else if rest.starts_with(b"<?") {
+            after(at + 2, b"?>")?
+        } else if rest.starts_with(b"<!ENTITY") {
+            unquoted(bytes, at, b">")? + 1
+        } else if rest.starts_with(b"<!") {
+            after(at, b">")?
+        } else if rest.starts_with(b"]") {
+            let end = skip_spaces(at + 1);
+            return (bytes.get(end) == Some(&b'>')).then_some(end + 1);
+        } else {
+            return None;
+        };
+    }
 }
 
 /// `text` 的文档类型声明里是否定义了值中带标签的实体。
@@ -289,8 +324,9 @@ pub(crate) fn declares_markup(text: &str) -> bool {
         };
         let quote = rest.as_bytes()[open];
         let value = &rest[open + 1..];
+        // 引号没有收尾：注释里的 `<!ENTITY "` 会让之后用另一种引号的声明落在这个值里。
         let Some(close) = value.bytes().position(|b| b == quote) else {
-            return false;
+            return true;
         };
         let value = &value[..close];
         if value.contains('<') || unescape(value).contains('<') {

@@ -178,6 +178,22 @@ pub(crate) fn embeds(language: &Language) -> bool {
     )
 }
 
+/// 返回 [`language_at`] 能推算的最后一行（不超过第 `last` 行），以及到该行为止是否没有超长行。
+pub(crate) fn reach(text: &impl Lines, last: usize) -> (usize, bool) {
+    let (mut bytes, mut reach, mut short) = (0, 0, true);
+    text.visit_short_lines(0, MAX_LINE_BYTES, |line, _, content| {
+        let len = content.map_or(0, str::len);
+        if line > last || bytes + len >= crate::limn_cache::EXACT_LIMIT {
+            return ControlFlow::Break(());
+        }
+        bytes += len + 1;
+        reach = line;
+        short &= content.is_some_and(crate::limn_cache::short);
+        ControlFlow::Continue(())
+    });
+    (reach, short)
+}
+
 /// 从文档起点分析到该行，返回该行所在嵌入区域的语言。超过 `budget` 行时返回宿主语言。
 pub(crate) fn language_at(
     language: &'static Language,

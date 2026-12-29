@@ -21,6 +21,8 @@ pub(super) struct Scope<'a> {
     pub inputs: &'a [Input],
     /// 清单顶层命名的问题模式。
     pub problem_patterns: &'a [(String, Option<Vec<ProblemPattern>>)],
+    /// 条目是否为快速打开面板的来源，可以引用 `picker:` 变量。
+    pub picker: bool,
 }
 
 /// 工具命令的种类，决定可以使用的占位符。
@@ -74,6 +76,9 @@ impl Scope<'_> {
                     Some(input) => input.is_secret(),
                     None => return Err(mark(Reason::UnknownInput(key.to_owned()))),
                 },
+                Reference::Context(variable) if variable.is_picker() && !self.picker => {
+                    return Err(mark(Reason::PickerVariable(written(reference))));
+                }
                 Reference::Context(_) => false,
                 Reference::Nearest(name) => {
                     if !valid_marker(name) {

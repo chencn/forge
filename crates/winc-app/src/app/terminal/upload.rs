@@ -88,24 +88,8 @@ pub(crate) fn upload(target: &Target, payload: Payload) -> io::Result<Vec<String
     }
     Ok(uploaded
         .iter()
-        .map(|path| host_text(target, path))
+        .map(|path| winc_backend::host_text(path))
         .collect())
-}
-
-/// 返回传好的文件 `path` 在 `target` 上的写法，粘贴给那里的程序：Windows 主机上是 `C:\…`（用
-/// Git Bash 等登录时是 `C:/…`），其他主机上是原样的路径。
-fn host_text(target: &Target, path: &Path) -> String {
-    use winc_backend::remote::{Host, Shell};
-
-    let windows = (winc_backend::locate(path)).and_then(|at| {
-        let text = winc_backend::host_path::windows_text(&at.path)?;
-        Some(match winc_backend::remote::host(target)? {
-            Host::Windows(Shell::Posix) => text,
-            Host::Windows(_) => text.replace('/', "\\"),
-            Host::Unix | Host::Macos | Host::Linux => return None,
-        })
-    });
-    windows.unwrap_or_else(|| winc_backend::native_lossy(path).into_owned())
 }
 
 /// 说明 `size` 字节超过了 [`MAX_UPLOAD`]、没有传的提示。
@@ -214,7 +198,7 @@ impl App {
                 return true;
             }
             Payload::Files(files)
-        } else if let Some(image) = self.clipboard.image().filter(|_| text_empty) {
+        } else if text_empty && let Some(image) = self.clipboard.image() {
             Payload::Image(image)
         } else {
             return false;

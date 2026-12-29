@@ -137,6 +137,7 @@ fn item(line: usize, start: usize, last: usize, end: usize, message: &str) -> Di
         source: None,
         code: None,
         tags: Default::default(),
+        data: None,
     }
 }
 
@@ -177,4 +178,33 @@ fn servers_sync_and_publish_diagnostics_independently() {
     assert_eq!(messages(&doc), [(1..2, "a".into())]);
     doc.detach_lsp(SERVER);
     assert!(!doc.lsp_attached());
+}
+
+/// 代码插件的跟踪不算作接入了语言服务器：未命名的文档也能跟踪，改动按字符位置增量给出，解除全部
+/// 服务器时保留，移交到其他窗口时解除。
+#[test]
+fn plugin_links_track_edits_apart_from_language_servers() {
+    let plugin = 3;
+    let mut doc = Document::from_text(DocumentId(1), "🙂a\n中");
+    let mut shadow = doc.attach_plugin(plugin).unwrap();
+    assert!(doc.plugin_attached(plugin) && !doc.lsp_attached());
+    doc.selection = Selection::point(1);
+    doc.execute(Command::Insert("语".into()), 10, 4);
+    let Some(DocumentChanges::Incremental(changes)) = doc.drain_plugin_changes(plugin) else {
+        panic!("expected incremental changes");
+    };
+    for change in &changes {
+        let range = PositionEncoding::Utf32
+            .char_range(&shadow, change.range)
+            .unwrap();
+        shadow.replace(range.start, range.len(), &change.text);
+    }
+    assert_eq!(shadow, "🙂语a\n中");
+
+    doc.path = Some(std::env::current_dir().unwrap().join("test.rs"));
+    doc.attach_lsp(SERVER, PositionEncoding::Utf16, SyncKind::Incremental);
+    doc.detach_all_lsp();
+    assert!(doc.plugin_attached(plugin) && !doc.lsp_attached());
+    doc.detach_plugins();
+    assert!(!doc.plugin_attached(plugin) && doc.lsp.is_none());
 }

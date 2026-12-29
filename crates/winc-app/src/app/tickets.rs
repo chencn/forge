@@ -32,6 +32,11 @@ impl<K: Hash + Eq> Tickets<K> {
         self.next
     }
 
+    /// 作废该键尚未收取的结果。
+    pub(crate) fn cancel(&mut self, key: &K) {
+        self.latest.remove(key);
+    }
+
     /// `key` 是否有发出了、还没收的那次。
     pub(crate) fn is_waiting<Q>(&self, key: &Q) -> bool
     where

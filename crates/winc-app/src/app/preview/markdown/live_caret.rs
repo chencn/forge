@@ -167,7 +167,10 @@ impl App {
         if !sel.is_empty() && !extend {
             return false;
         }
+        // `\r\n` 是一个换行，右移时整个越过，不停在两个字符之间。
+        let crlf = || rope.char(sel.head) == '\r' && rope.get_char(sel.head + 1) == Some('\n');
         let next = match right {
+            true if sel.head < chars && crlf() => sel.head + 2,
             true if sel.head < chars => sel.head + 1,
             false if sel.head > 0 => sel.head - 1,
             _ => return false,

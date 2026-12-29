@@ -1,3 +1,5 @@
+use std::collections::HashMap;
+
 use super::Transform;
 
 #[derive(Clone, Debug)]
@@ -16,10 +18,14 @@ fn push(parts: &mut Vec<Part>, ch: char) {
     }
 }
 
+const MAX_TRANSFORMS: usize = 64;
+
 pub(super) fn parse(source: &str) -> (Vec<Part>, bool) {
     let mut parser = Parser {
         rest: source,
         invalid: false,
+        transforms: 0,
+        cache: HashMap::new(),
     };
     let parts = parser.parts(false, 0);
     (parts, parser.invalid)
@@ -28,6 +34,8 @@ pub(super) fn parse(source: &str) -> (Vec<Part>, bool) {
 struct Parser<'a> {
     rest: &'a str,
     invalid: bool,
+    transforms: usize,
+    cache: HashMap<(String, String, String), Option<Transform>>,
 }
 
 impl<'a> Parser<'a> {
@@ -120,7 +128,19 @@ impl<'a> Parser<'a> {
                 if !self.eat('}') {
                     return None;
                 }
-                transform = Some(Transform::new(&regex, &format, flags)?);
+                let key = (regex, format, flags.to_owned());
+                let parsed = if let Some(cached) = self.cache.get(&key) {
+                    cached.clone()?
+                } else {
+                    if self.transforms >= MAX_TRANSFORMS {
+                        return None;
+                    }
+                    self.transforms += 1;
+                    let compiled = Transform::new(&key.0, &key.1, &key.2);
+                    self.cache.insert(key, compiled.clone());
+                    compiled?
+                };
+                transform = Some(parsed);
             } else {
                 return None;
             }

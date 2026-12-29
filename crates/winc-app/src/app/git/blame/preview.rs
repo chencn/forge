@@ -5,7 +5,6 @@ use std::collections::VecDeque;
 
 use super::*;
 use winc_editor::git::{BlameFile, BlamePatch, BlamePreview};
-use winc_theme::BLAME_HOVER_DELAY;
 
 /// 行尾追溯标注上过滤点击/切行后微抖的最小移动距离（逻辑像素）。
 const BLAME_HOVER_MOVE: f32 = 4.0;
@@ -104,16 +103,11 @@ impl PreviewCache {
 
 impl App {
     fn inline_blame_preview_location(&self, line: usize) -> Option<(&Path, &str, &BlameFile, u32)> {
-        let doc = self.editor.active()?;
-        if !self.inline_blame_on(doc.id)
-            || self.hits.inline_blame?.1 != line
-            || doc.text().line_of(doc.selection.head) != line
-            || !doc.selection.is_empty()
-            || !doc.extra_selections().is_empty()
-        {
+        let (key, cursor_line) = self.active_inline_blame_key()?;
+        if cursor_line != line || self.hits.inline_blame?.1 != line {
             return None;
         }
-        let entry = self.git.blame.data.get(&BlameKey::Doc(doc.id))?;
+        let entry = self.git.blame.data.get(&key)?;
         let commit = entry
             .blame
             .commits
@@ -122,22 +116,19 @@ impl App {
         (!commit.uncommitted).then_some((&entry.source.root, &commit.oid, file, original))
     }
 
-    /// 鼠标在行尾追溯标注上移动：主动移入标注时立即开始计时；标注在静止鼠标下出现或刚被关闭后，
-    /// 须移动超过 [`BLAME_HOVER_MOVE`] 才开始计时，过滤点击后的微抖。
+    /// 鼠标在行尾追溯标注上移动：主动移入标注时立即开始计时；同一条标注内继续移动时保持原有
+    /// 计时不重置；标注在静止鼠标下出现或刚被关闭后，须移动超过 [`BLAME_HOVER_MOVE`] 才开始计时，
+    /// 过滤点击后的微抖。
     pub(in crate::app) fn restart_blame_hover(&mut self, entered: bool) {
         if !matches!(self.pointer.hover, Hover::InlineBlame(_)) {
             return;
         }
         let (x, y) = self.mouse();
         let tip = &mut self.overlays.tooltip;
-        if tip
-            .since
-            .is_some_and(|since| since.elapsed() >= BLAME_HOVER_DELAY)
-        {
+        if tip.since.is_some() {
             return;
         }
-        if tip.since.is_none()
-            && !entered
+        if !entered
             && let Some((ax, ay)) = tip.blame_anchor
             && (x - ax).hypot(y - ay) < BLAME_HOVER_MOVE
         {
@@ -153,11 +144,12 @@ impl App {
         let Hover::InlineBlame(line) = self.pointer.hover else {
             return;
         };
+        let delay = self.inline_blame_hover_delay();
         if !self
             .overlays
             .tooltip
             .since
-            .is_some_and(|since| now >= since + BLAME_HOVER_DELAY)
+            .is_some_and(|since| now >= since + delay)
         {
             return;
         }

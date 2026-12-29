@@ -340,7 +340,9 @@ pub(crate) fn join(
                 gap += 1;
             }
         }
-        cursor = joined.chars().count();
+        if next == last {
+            cursor = joined.chars().count();
+        }
         joined.push_str(&" ".repeat(gap));
         joined.push_str(piece);
         (end1, end2) = if spaces && !piece.is_empty() {

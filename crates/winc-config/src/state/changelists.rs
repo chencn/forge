@@ -21,7 +21,7 @@ pub struct Changelist {
     pub id: u32,
     /// 用户设定的列表名称。
     pub name: String,
-    /// 归属该列表的文件路径（相对仓库根目录）。
+    /// 归属该列表的文件路径（相对仓库根目录），按路径排序。
     pub files: Vec<PathBuf>,
 }
 
@@ -65,7 +65,12 @@ impl RepoChangelists {
     pub fn owner(&self, rel: &Path) -> Option<u32> {
         self.lists
             .iter()
-            .find(|list| list.files.iter().any(|path| path == rel))
+            .find(|list| {
+                let files = &list.files;
+                files
+                    .binary_search_by(|path| path.as_path().cmp(rel))
+                    .is_ok()
+            })
             .map(|list| list.id)
     }
 
@@ -151,7 +156,7 @@ impl RepoChangelists {
         {
             return;
         }
-        let moving: HashSet<&Path> = rels.iter().map(PathBuf::as_path).collect();
+        let mut moving: HashSet<&Path> = rels.iter().map(PathBuf::as_path).collect();
         for list in &mut self.lists {
             list.files.retain(|path| !moving.contains(path.as_path()));
         }
@@ -159,21 +164,32 @@ impl RepoChangelists {
             && let Some(list) = self.list_mut(id)
         {
             for rel in rels {
-                if !list.files.iter().any(|existing| existing == rel) {
+                if moving.remove(rel.as_path()) {
                     list.files.push(rel.clone());
                 }
             }
+            list.files.sort_unstable();
         }
     }
 
     /// 记录文件 `rel`（`untracked` 表示是否未跟踪）的勾选状态 `checked`。
     pub fn set_checked(&mut self, rel: &Path, untracked: bool, checked: bool) {
-        self.unchecked.retain(|path| path != rel);
-        self.checked_untracked.retain(|path| path != rel);
-        match (untracked, checked) {
-            (false, false) => self.unchecked.push(rel.to_path_buf()),
-            (true, true) => self.checked_untracked.push(rel.to_path_buf()),
-            _ => {}
+        self.set_checked_all(&[(rel.to_path_buf(), untracked)], checked);
+    }
+
+    /// 同 [`RepoChangelists::set_checked`]，一次记录 `files` 中的各个文件（路径、是否未跟踪）。
+    pub fn set_checked_all(&mut self, files: &[(PathBuf, bool)], checked: bool) {
+        let given: HashSet<&Path> = files.iter().map(|(rel, _)| rel.as_path()).collect();
+        self.unchecked
+            .retain(|path| !given.contains(path.as_path()));
+        self.checked_untracked
+            .retain(|path| !given.contains(path.as_path()));
+        for (rel, untracked) in files {
+            match (untracked, checked) {
+                (false, false) => self.unchecked.push(rel.clone()),
+                (true, true) => self.checked_untracked.push(rel.clone()),
+                _ => {}
+            }
         }
     }
 
@@ -254,6 +270,7 @@ fn read_repo_changelists(object: &BTreeMap<String, Json>) -> RepoChangelists {
                     }
                 }
             }
+            files.sort_unstable();
             lists.push(Changelist {
                 id,
                 name: name.to_owned(),

@@ -12,7 +12,8 @@ use crate::app::{App, NoticeKind};
 
 /// 远端的文件 `path` 在本机上的位置：按 `folders`（`remote.localFolders`，键为 `目标:/路径`，
 /// 值为本机目录）换算。`path` 是本机路径、不在任何一项之内、或名字无法写成本机路径时返回
-/// `None`；几项都包含它时取最深的一项。
+/// `None`。几项都包含它时取最深的一项。WSL 发行版中的文件不在任何一项之内时，取它经共享路径
+/// `\\wsl$` 访问的位置。
 ///
 /// 只换算路径，不访问本机的文件系统：挂载是否还在由调用方交给系统时处理。
 pub(crate) fn local_folder(folders: &BTreeMap<String, String>, path: &Path) -> Option<PathBuf> {
@@ -40,7 +41,11 @@ pub(crate) fn local_folder(folders: &BTreeMap<String, String>, path: &Path) -> O
         };
         best = Some((folder.len(), mapped));
     }
-    best.map(|(_, path)| path)
+    match (best, at.target.distro()) {
+        (Some((_, path)), _) => Some(path),
+        (None, Some(distro)) if cfg!(windows) => join_local(&format!(r"\\wsl$\{distro}"), &at.path),
+        _ => None,
+    }
 }
 
 /// 拆开 `remote.localFolders` 的键 `目标:/路径`（读配置时已规范过）；目标无效时返回 `None`。

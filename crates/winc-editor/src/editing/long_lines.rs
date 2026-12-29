@@ -282,6 +282,8 @@ impl Document {
         self.whole.lines.toggle(line);
         let inlays = Some(&self.inlays);
         self.folds.rewrap(&self.text, line, &self.whole, inlays);
+        self.parked
+            .edit_wraps(&self.text, (line, line, line), (&self.whole, inlays));
         self.invalidate_pending_wrap();
     }
 

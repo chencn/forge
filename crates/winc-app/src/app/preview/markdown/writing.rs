@@ -226,10 +226,11 @@ impl App {
         let crlf = doc.line_ending == winc_core::LineEnding::CrLf;
         let at = |byte: usize| from + chars_in(&link, byte, crlf);
         let select = (at(select.start), at(select.end));
-        if let Some(doc) = self.editor.active_mut() {
-            doc.selection = winc_core::Selection::new(from, to);
-        }
-        self.run(winc_editor::Command::Paste(link));
+        self.run_in_range(
+            winc_core::Selection::new(from, to),
+            winc_editor::Command::Paste(link),
+            |doc| doc.selection = winc_core::Selection::new(select.0, select.1),
+        );
         self.finish_writing(select);
     }
 
@@ -287,12 +288,44 @@ impl App {
         let crlf = doc.line_ending == winc_core::LineEnding::CrLf;
         let at = |byte: usize| start + chars_in(text, byte, crlf);
         let select = (at(select.start), at(select.end));
-        if let Some(doc) = self.editor.active_mut() {
-            doc.collapse_selections();
-            doc.selection = winc_core::Selection::new(start, end);
-        }
-        self.run(winc_editor::Command::Paste(text.to_owned()));
+        self.run_in_range(
+            winc_core::Selection::new(start, end),
+            winc_editor::Command::Paste(text.to_owned()),
+            |doc| doc.selection = winc_core::Selection::new(select.0, select.1),
+        );
         self.finish_writing(select);
+    }
+
+    /// 只选中 `range` 执行编辑命令 `command`，之后由 `place` 放置选区。撤销后回到执行之前的
+    /// 选区，重做后回到 `place` 放置的选区。
+    pub(super) fn run_in_range(
+        &mut self,
+        range: winc_core::Selection,
+        command: winc_editor::Command,
+        place: impl FnOnce(&mut winc_editor::Document),
+    ) {
+        let Some(doc) = self.editor.active_mut() else {
+            return;
+        };
+        let (before, extra_before) = (doc.selection, doc.extra_selections().to_vec());
+        let (version, grouped) = (doc.history.version(), doc.history.is_grouped());
+        doc.collapse_selections();
+        doc.selection = range;
+        self.run(command);
+        let Some(doc) = self.editor.active_mut() else {
+            return;
+        };
+        place(doc);
+        if doc.history.version() != version {
+            let (after, extra_after) = (doc.selection, doc.extra_selections().to_vec());
+            // 修改并入分组等已有的撤销单元时，撤销回到该单元开始时的选区，只更新重做后的选区。
+            if !grouped && doc.history.last().is_some_and(|t| t.before == range) {
+                doc.history
+                    .reselect_last(before, extra_before, after, extra_after);
+            } else {
+                doc.history.reselect_last_after(after, extra_after);
+            }
+        }
     }
 
     /// 在第 `line` 行下面隔一个空行插入块 `block`，光标放在块中的 `at`（字节偏移）。

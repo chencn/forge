@@ -263,3 +263,107 @@ fn deleting_a_branch_can_take_its_same_named_pair() {
     let _ = std::fs::remove_dir_all(&root);
     let _ = std::fs::remove_dir_all(&remote);
 }
+
+#[test]
+fn push_dialog_branch_suggestions_respect_visibility_and_selection() {
+    use crate::app::git::branch::BranchOp;
+    use crate::app::input::context_menu::MenuCommand;
+    use winit::keyboard::{Key, NamedKey};
+
+    let Some((mut app, root)) = git_app("git-push-branch-suggestions", false) else {
+        return;
+    };
+    let remote = root.with_extension("remote.git");
+    let _ = std::fs::remove_dir_all(&remote);
+    git_in(
+        root.parent().unwrap(),
+        &["init", "-q", "--bare", remote.to_str().unwrap()],
+    );
+    git_in(&root, &["add", "."]);
+    git_in(&root, &["commit", "-q", "-m", "initial"]);
+    git_in(
+        &root,
+        &["remote", "add", "origin", remote.to_str().unwrap()],
+    );
+    for branch in ["feat/find-word", "fix/find-and-push", "fix/find-history"] {
+        git_in(&root, &["branch", branch]);
+    }
+    git_in(
+        &root,
+        &[
+            "push",
+            "-q",
+            "-u",
+            "origin",
+            "main",
+            "feat/find-word",
+            "fix/find-and-push",
+            "fix/find-history",
+        ],
+    );
+    app.git_refresh();
+
+    let main = app
+        .git
+        .branches
+        .iter()
+        .position(|b| b.name == "main" && !b.remote)
+        .unwrap();
+    choose_in_branch_menu(&mut app, MenuCommand::GitBranch(BranchOp::Push, main));
+    paint(&mut app);
+
+    let trigger = |app: &mut App, text: &str| {
+        let dialog = app.overlays.form_dialog.as_mut().unwrap();
+        dialog.name.set_text(text);
+        app.suggest_branches();
+        for _ in 0..100 {
+            app.handle_event(UserEvent::GitStatus);
+            if app
+                .branch_suggestions()
+                .is_some_and(|list| !list.hits().is_empty())
+            {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        paint(app);
+    };
+
+    // 可见时支持方向键选中与回车回填。
+    trigger(&mut app, "find");
+    assert!(
+        app.branch_suggestions()
+            .is_some_and(|list| list.rows > 0 && list.hits().len() >= 3)
+    );
+    let expected = app.branch_suggestions().unwrap().name(0).to_owned();
+    assert!(app.branch_suggestion_key(&Key::Named(NamedKey::ArrowDown)));
+    assert!(app.branch_suggestion_key(&Key::Named(NamedKey::Enter)));
+    assert_eq!(
+        app.overlays.form_dialog.as_ref().unwrap().name.text(),
+        expected
+    );
+    assert!(app.branch_suggestions().is_none());
+
+    // 未选中候选项时按 Enter 不拦截，保留用户自己输入的新分支名。
+    trigger(&mut app, "find");
+    assert!(!app.branch_suggestion_key(&Key::Named(NamedKey::Enter)));
+    assert_eq!(
+        app.overlays.form_dialog.as_ref().unwrap().name.text(),
+        "find"
+    );
+
+    // 窗口过窄导致候选列表放不下（rows == 0）时，不静默选中也不吞掉 Escape。
+    app.frame.renderer = Some(offscreen(&app, (100.0, 120.0), SCALE));
+    app.relayout();
+    trigger(&mut app, "find");
+    let list = app.branch_suggestions().unwrap();
+    assert_eq!(list.rows, 0);
+    assert_eq!(list.card, Rect::default());
+    assert!(!app.branch_suggestion_key(&Key::Named(NamedKey::ArrowDown)));
+    assert_eq!(app.branch_suggestions().unwrap().selected, None);
+    assert!(!app.branch_suggestion_key(&Key::Named(NamedKey::Escape)));
+    assert!(!app.branch_suggestion_key(&Key::Named(NamedKey::Enter)));
+
+    let _ = std::fs::remove_dir_all(&root);
+    let _ = std::fs::remove_dir_all(&remote);
+}

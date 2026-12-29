@@ -197,3 +197,28 @@ fn changes_below_a_watched_link_are_reported_under_the_link() {
     wait_for(&watcher, &woken, &[&link.join("ready.txt")]);
     let _ = fs::remove_dir_all(&dir);
 }
+
+/// 非递归监视工作区外文档的父目录时：保留该目录及其直接子项（含隐藏文件与 `.git` 内文件），
+/// 过滤掉更深层子目录的事件，也不触发 Git 刷新。
+#[test]
+fn shallow_pending_records_only_direct_children_without_hiding_files() {
+    let base = Path::new("/external/.git");
+    let mut pending = Pending {
+        shallow: true,
+        ..Pending::default()
+    };
+    pending.add_paths(
+        base,
+        [
+            base.join("config"),
+            base.join(".env"),
+            base.to_path_buf(),
+            base.join("nested/deep.txt"),
+        ],
+    );
+    assert!(pending.paths.contains(&base.join("config")));
+    assert!(pending.paths.contains(&base.join(".env")));
+    assert!(pending.paths.contains(base));
+    assert!(!pending.paths.contains(&base.join("nested/deep.txt")));
+    assert!(pending.git.is_none());
+}

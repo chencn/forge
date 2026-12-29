@@ -222,13 +222,14 @@ impl App {
         }
 
         let (x, y) = self.pointer.mouse;
-        if self.terminal_dock_at(x, y).is_some() {
+        if let Some((doc, id)) = self.page_drop_at(x, y) {
+            // 拖到插件页面的输入框或容器上：把文件交给插件，不移动文件。
+            self.send_page_drop(doc, &id, drag.paths);
+        } else if let Some(group) = self.terminal_drop_group(x, y) {
             // 拖进终端：插入路径，不移动文件。
-            if let Some(group) = self.terminal_drop_group(x, y) {
-                for path in &drag.paths {
-                    self.drop_path_on_terminal(group, path);
-                }
-            }
+            self.drop_paths_on_terminal(group, x, y, &drag.paths);
+        } else if self.terminal_dock_at(x, y).is_some() {
+            // 终端面板中没有终端的位置：不处理。
         } else if self.drop_paths_on_markdown(&drag.paths, x, y) {
             // 拖进 Markdown 编辑区：已在落点处插入相对路径引用，不移动文件。
         } else if self.pointer.modifiers.alt_key() {
@@ -596,7 +597,7 @@ impl App {
             .collect();
         let into = dir.to_path_buf();
         let relocate = move || {
-            let results: Vec<std::io::Result<PathBuf>> = (paths.iter())
+            let results = (paths.iter())
                 .map(|from| winc_editor::move_at(&root, from, &into))
                 .collect();
             (paths, results)
@@ -608,16 +609,23 @@ impl App {
 
     /// 移动完成：更新文件树和已打开文档的路径，选中移过去的各项；`results` 是 `paths` 中各项
     /// 的结果。
-    fn entries_moved(&mut self, paths: &[PathBuf], results: Vec<std::io::Result<PathBuf>>) {
+    fn entries_moved(
+        &mut self,
+        paths: &[PathBuf],
+        results: Vec<std::io::Result<winc_backend::fs::Destination>>,
+    ) {
+        let relocated: Vec<(PathBuf, PathBuf)> = (paths.iter().zip(&results))
+            .filter_map(|(from, result)| Some((from, &result.as_ref().ok()?.path)))
+            .filter(|(from, to)| from != to)
+            .map(|(from, to)| (from.clone(), to.clone()))
+            .collect();
+        if let Some(ws) = &mut self.editor.workspace {
+            ws.relocated_all(&relocated);
+        }
         let mut moved = Vec::new();
         for (from, result) in paths.iter().zip(results) {
             match result {
                 Ok(target) => {
-                    if target != *from
-                        && let Some(ws) = &mut self.editor.workspace
-                    {
-                        ws.relocated(from, &target);
-                    }
                     self.paths_moved(from, &target);
                     // 从别的窗口剪切来的：原窗口打开的文件、文件树也要跟着改。
                     let elsewhere = self
@@ -629,7 +637,7 @@ impl App {
                         let request = crate::winc::Request::Moved(from.clone(), target.clone());
                         self.link.shared.request(request);
                     }
-                    moved.push(target);
+                    moved.push(target.path);
                 }
                 Err(e) => {
                     let name = winc_editor::display_name(from);
@@ -693,7 +701,11 @@ impl App {
             return false;
         };
         let doc_path = doc.path.clone();
-        let root = self.editor.root().map(Path::to_path_buf);
+        let root = doc_path
+            .as_deref()
+            .and_then(|p| self.editor.folder_of(p))
+            .or_else(|| self.editor.root())
+            .map(Path::to_path_buf);
         let ws = self.editor.workspace.as_ref();
         let files: Vec<PathBuf> = paths
             .iter()

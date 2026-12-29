@@ -1,13 +1,54 @@
-//! 「AI」页的请求头：每个请求头一行，右侧填写值；末尾的「添加请求头…」按「名称: 值」添加。
+//! Git 页的 AI 请求头：每个请求头一行，右侧填写值，末尾的「添加请求头…」按「名称: 值」添加。
 
 use super::*;
 use winc_layout::kept;
 
 impl App {
-    /// 按配置重新列出请求头：打开设置、配置文件改动和提交请求头之后调用。
+    /// 按配置重新列出 AI 提交信息与请求头行：打开设置、配置文件改动和提交请求头之后调用。
     pub(in crate::app) fn refresh_ai_header_rows(&mut self) {
+        self.settings.listed.ai_commit_enabled =
+            self.config.git_generate_commit_message == Some(true);
         let names = self.config.ai_headers.keys().map(|name| kept(name));
         self.settings.listed.ai_headers = names.collect();
+    }
+
+    /// 同步「生成提交信息」开关对应的设置行显隐：关闭时收起下方 AI 设置并清理其编辑/选中状态，
+    /// 开启时刷新缓存并按需查找凭据存储中的 API 密钥。
+    pub(in crate::app) fn sync_ai_commit_visibility(&mut self) {
+        let enabled = self.config.git_generate_commit_message == Some(true);
+        self.settings.listed.ai_commit_enabled = enabled;
+        self.settings.cache = None;
+        self.settings.scroll_base = None;
+        let is_ai_sub = |s: Setting| {
+            matches!(
+                s,
+                Setting::AiCommitPrompt
+                    | Setting::AiBaseUrl
+                    | Setting::AiApiKey
+                    | Setting::AiProtocol
+                    | Setting::AiModel
+                    | Setting::AiReasoningEffort
+                    | Setting::AiTimeout
+                    | Setting::AiVerifyCertificate
+                    | Setting::AiHeader(_)
+                    | Setting::AddAiHeader
+            )
+        };
+        if !enabled {
+            if self
+                .settings
+                .editing
+                .as_ref()
+                .is_some_and(|(s, _)| is_ai_sub(*s))
+            {
+                self.settings_cancel_field();
+            }
+            if is_ai_sub(self.settings.selected) {
+                self.settings.selected = Setting::GitGenerateCommitMessage;
+            }
+        } else if self.settings.open && self.settings.selected.page() == SettingsPage::Git {
+            self.look_up_app_secret(crate::credentials::AppSecret::AiApiKey);
+        }
     }
 
     /// 开始编辑时输入框中的内容：请求头的值；「添加请求头…」为空。

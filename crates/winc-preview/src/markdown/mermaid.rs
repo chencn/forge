@@ -157,6 +157,8 @@ pub struct Group {
     pub title: String,
     /// 直接或间接属于该框的节点（[`Flow::nodes`] 的序号）。
     pub members: Vec<usize>,
+    /// 子图内部声明的局部绘制方向（`direction TB/BT/LR/RL`），未声明时为 `None`。
+    pub dir: Option<Dir>,
 }
 
 /// 按节点与连线排布的流程图，状态图也排成这种结构。
@@ -286,7 +288,7 @@ pub fn to_markdown(source: &str) -> String {
 
 /// 解析一段 mermaid 源码，源码中第一个非空、非注释的行决定图的种类。
 ///
-/// 无法识别的图返回 `None`，包括连线数超过上限而拒绝绘制的流程图。
+/// 无法识别的图返回 `None`，包括连线数超过上限或连线连到子图而拒绝绘制的流程图。
 pub fn parse(source: &str) -> Option<Diagram> {
     // 保留行首空白：思维导图按缩进确定层级，其余种类的图使用去掉首尾空白的行。
     let raw: Vec<&str> = source
@@ -408,8 +410,14 @@ fn direction(s: &str) -> Dir {
 /// 依据 mermaid 的 `maxEdges` 默认值。`A & B --> C & D` 会生成两组节点数之积条连线，
 /// 数百个节点即可产生数万条，而排版在界面线程上进行。
 const MAX_EDGES: usize = 500;
+const MAX_NODES: usize = 500;
+const MAX_GROUPS: usize = 64;
+const MAX_NESTING: usize = 32;
+const MAX_GROUP_MEMBERS: usize = 4096;
+const MAX_ACTORS: usize = 64;
+const MAX_EVENTS: usize = 500;
 
-/// 解析流程图的正文；连线超过 `MAX_EDGES` 条时返回 `None`。
+/// 解析流程图的正文，画不出时返回 `None`（见 [`FlowBuilder::finish`]）。
 fn flowchart(dir: Dir, lines: &[&str]) -> Option<Flow> {
     let mut b = FlowBuilder {
         flow: Flow {
@@ -420,9 +428,15 @@ fn flowchart(dir: Dir, lines: &[&str]) -> Option<Flow> {
         },
         open: Vec::new(),
         ids: HashMap::new(),
+        subgraphs: Vec::new(),
+        members: 0,
+        overflow: false,
     };
     for line in lines {
         for statement in split_statements(line) {
+            if b.overflow {
+                return None;
+            }
             b.statement(statement.trim());
         }
     }
@@ -496,12 +510,18 @@ struct FlowBuilder {
     /// 节点名到 [`Flow::nodes`] 中序号的对应关系。
     ///
     ids: HashMap<String, usize>,
+    /// `subgraph` 的名字。
+    subgraphs: Vec<String>,
+    members: usize,
+    overflow: bool,
 }
 
 impl FlowBuilder {
-    /// 整理子图成员并返回流程图；连线超过 `MAX_EDGES` 条时返回 `None`。
+    /// 整理子图成员并返回流程图。连线超过 `MAX_EDGES` 条，或有节点与子图同名（连线连到子图，
+    /// 布局只能连到节点）时返回 `None`。
     fn finish(mut self) -> Option<Flow> {
-        if self.flow.edges.len() > MAX_EDGES {
+        let named = |n: &Node| self.subgraphs.contains(&n.id);
+        if self.overflow || self.flow.edges.len() > MAX_EDGES || self.flow.nodes.iter().any(named) {
             return None;
         }
         // 子图的成员也算进外面的子图。
@@ -519,6 +539,10 @@ impl FlowBuilder {
         let i = match self.ids.get(id) {
             Some(&i) => i,
             None => {
+                if self.flow.nodes.len() >= MAX_NODES {
+                    self.overflow = true;
+                    return 0;
+                }
                 self.flow.nodes.push(Node {
                     id: id.to_owned(),
                     label: id.to_owned(),
@@ -529,9 +553,14 @@ impl FlowBuilder {
                 i
             }
         };
+        if self.members.saturating_add(self.open.len()) > MAX_GROUP_MEMBERS {
+            self.overflow = true;
+            return i;
+        }
         for &g in &self.open {
             self.flow.groups[g].members.push(i);
         }
+        self.members += self.open.len();
         i
     }
 
@@ -542,15 +571,26 @@ impl FlowBuilder {
         let word = s.split_whitespace().next().unwrap_or("");
         match word {
             "subgraph" => {
+                if self.flow.groups.len() >= MAX_GROUPS || self.open.len() >= MAX_NESTING {
+                    self.overflow = true;
+                    return;
+                }
                 let rest = s["subgraph".len()..].trim();
                 // `subgraph id [标题]`、`subgraph id["标题"]`、`subgraph 标题`。
-                let title = match rest.find('[') {
-                    Some(i) if rest.ends_with(']') => label(&rest[i + 1..rest.len() - 1]),
-                    _ => label(rest),
+                let (id, title) = match rest.find('[') {
+                    Some(i) if rest.ends_with(']') => {
+                        (rest[..i].trim(), &rest[i + 1..rest.len() - 1])
+                    }
+                    _ => (rest, rest),
                 };
+                if !id.is_empty() && !id.contains(char::is_whitespace) {
+                    self.subgraphs.push(id.to_owned());
+                }
+                let title = label(title);
                 self.flow.groups.push(Group {
                     title,
                     members: Vec::new(),
+                    dir: None,
                 });
                 self.open.push(self.flow.groups.len() - 1);
                 return;
@@ -559,8 +599,18 @@ impl FlowBuilder {
                 self.open.pop();
                 return;
             }
-            "classDef" | "class" | "style" | "linkStyle" | "click" | "direction" | "accTitle"
-            | "accDescr" => return,
+            "direction" => {
+                if let Some(&g) = self.open.last() {
+                    let rest = s["direction".len()..].trim();
+                    if !rest.is_empty() {
+                        self.flow.groups[g].dir = Some(direction(rest));
+                    }
+                }
+                return;
+            }
+            "classDef" | "class" | "style" | "linkStyle" | "click" | "accTitle" | "accDescr" => {
+                return;
+            }
             _ => {}
         }
         // 一串：节点组 (连线 节点组)*。
@@ -577,6 +627,7 @@ impl FlowBuilder {
                 for &to in &next {
                     // 已经超过上限，整张图不画（见 [`FlowBuilder::finish`]），不必再生成。
                     if self.flow.edges.len() > MAX_EDGES {
+                        self.overflow = true;
                         return;
                     }
                     self.flow.edges.push(Edge {
@@ -837,6 +888,9 @@ fn state(lines: &[&str]) -> Option<Flow> {
         },
         open: Vec::new(),
         ids: HashMap::new(),
+        subgraphs: Vec::new(),
+        members: 0,
+        overflow: false,
     };
     // `[*]` 在每层框里各是一对开始、结束。
     let mut scope = String::new();
@@ -859,6 +913,9 @@ fn state(lines: &[&str]) -> Option<Flow> {
     };
     let mut scopes: Vec<String> = Vec::new();
     for line in lines {
+        if b.overflow || b.flow.edges.len() > MAX_EDGES {
+            return None;
+        }
         let line = line.trim();
         if let Some(dir) = line.strip_prefix("direction ") {
             if scopes.is_empty() {
@@ -882,6 +939,9 @@ fn state(lines: &[&str]) -> Option<Flow> {
             let rest = rest.trim();
             // `state "说明" as S`、`state S <<choice>>`、`state S {`。
             if let Some(name) = rest.strip_suffix('{') {
+                if b.flow.groups.len() >= MAX_GROUPS || b.open.len() >= MAX_NESTING {
+                    return None;
+                }
                 let name = name.trim();
                 let (title, id) = match name.split_once(" as ") {
                     Some((t, id)) => (label(t), id.trim().to_owned()),
@@ -891,6 +951,7 @@ fn state(lines: &[&str]) -> Option<Flow> {
                 b.flow.groups.push(Group {
                     title,
                     members: vec![i],
+                    dir: None,
                 });
                 b.open.push(b.flow.groups.len() - 1);
                 scopes.push(std::mem::replace(&mut scope, format!("@{id}")));
@@ -971,6 +1032,9 @@ fn sequence(lines: &[&str]) -> Sequence {
         }
     }
     for line in lines {
+        if seq.actors.len() > MAX_ACTORS || seq.events.len() >= MAX_EVENTS {
+            break;
+        }
         let line = line.trim();
         let (word, rest) = line
             .split_once(char::is_whitespace)

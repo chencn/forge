@@ -5,6 +5,7 @@ mod variables;
 
 use std::ops::Range;
 
+use ropey::Rope;
 use winc_core::{Change, EditKind, Selection, Transaction, text::Lines};
 use winc_editor::DocumentId;
 use winc_editor::snippet::{Snippet, Stop};
@@ -30,7 +31,17 @@ impl App {
         span: Option<Range<usize>>,
         additional: Vec<Change>,
     ) -> Option<()> {
-        self.insert_parsed_snippet(&Snippet::parse(source), span, additional)
+        self.insert_parsed_snippet_with(&Snippet::parse(source), span, additional, true, false)
+    }
+
+    /// 同 [`Self::insert_code_snippet`]，但禁用 `$CLIPBOARD` 变量（用于不受信任的插件补全）。
+    pub(in crate::app) fn insert_code_snippet_without_clipboard(
+        &mut self,
+        source: &str,
+        span: Option<Range<usize>>,
+        additional: Vec<Change>,
+    ) -> Option<()> {
+        self.insert_parsed_snippet_with(&Snippet::parse(source), span, additional, false, false)
     }
 
     /// 在选区或指定范围插入已解析的代码片段。
@@ -40,13 +51,39 @@ impl App {
         span: Option<Range<usize>>,
         additional: Vec<Change>,
     ) -> Option<()> {
+        self.insert_parsed_snippet_with(snippet, span, additional, true, false)
+    }
+
+    /// 只在主选区的 `span` 处插入已解析的代码片段，其余光标不展开片段，修改后随之取消。
+    /// `additional` 是按起点从后向前排列、位置均指修改之前文本的其他修改，与片段在同一事务中应用。
+    pub(in crate::app) fn insert_snippet_once(
+        &mut self,
+        snippet: &Snippet,
+        span: Range<usize>,
+        additional: Vec<Change>,
+    ) -> Option<()> {
+        self.insert_parsed_snippet_with(snippet, Some(span), additional, false, true)
+    }
+
+    fn insert_parsed_snippet_with(
+        &mut self,
+        snippet: &Snippet,
+        span: Option<Range<usize>>,
+        additional: Vec<Change>,
+        allow_clipboard: bool,
+        primary_only: bool,
+    ) -> Option<()> {
         self.sync_snippet();
         let doc = self
             .editor
             .active()
             .filter(|d| d.readonly_reason().is_none())?;
         let rope = doc.text().rope()?;
-        let (selections, primary) = doc.selections();
+        let (selections, primary) = if primary_only {
+            (vec![doc.selection], 0)
+        } else {
+            doc.selections()
+        };
         let mut shared = variables::Shared::default();
         let root = self.editor.root();
         let mut fragments = Vec::new();
@@ -56,10 +93,12 @@ impl App {
             .map(|change| (change, None))
             .collect();
         for (i, &selection) in selections.iter().enumerate() {
-            let span = if i == primary {
-                span.clone().unwrap_or_else(|| selection.range())
-            } else {
-                selection.range()
+            let span = match &span {
+                Some(span) if i == primary => span.clone(),
+                Some(span) if selection.is_empty() => {
+                    peer_span(rope, doc.selection.head, span, selection.head)
+                }
+                _ => selection.range(),
             };
             let removed = rope.get_slice(span.clone())?.to_string();
             let line = rope.char_to_line(span.start);
@@ -68,9 +107,18 @@ impl App {
                 .chars()
                 .take_while(|ch| matches!(ch, ' ' | '\t'))
                 .collect();
-            let mut expansion = snippet.expand(&indent, doc.indent().unit(), |name| {
-                shared.resolve(doc, selection, root, &mut self.clipboard, name)
+            let line_ending = doc.line_ending.as_str();
+            let mut expansion = snippet.expand(&indent, doc.indent().unit(), line_ending, |name| {
+                if allow_clipboard {
+                    shared.resolve(doc, selection, root, &mut self.clipboard, name)
+                } else {
+                    shared.resolve_preview(doc, selection, root, name)
+                }
             });
+            if expansion.truncated {
+                self.flash(winc_i18n::t!("editor-vim-too-large"));
+                return None;
+            }
             let len = expansion.text.chars().count();
             if !expansion
                 .stops
@@ -98,7 +146,7 @@ impl App {
                 Some(fragment),
             ));
         }
-        edits.sort_by_key(|(edit, _)| edit.start);
+        edits.sort_by_key(|(edit, _)| (edit.start, edit.removed.len()));
         let mut end = 0;
         let mut delta = 0;
         for (change, fragment) in &mut edits {
@@ -187,14 +235,16 @@ impl App {
             .filter(|doc| doc.text().rope().is_some())
         else {
             return snippet
-                .expand("", "    ", |_| winc_editor::snippet::Variable::Unavailable)
+                .expand("", "    ", "\n", |_| {
+                    winc_editor::snippet::Variable::Unavailable
+                })
                 .text;
         };
         let mut shared = variables::Shared::default();
         let root = self.editor.root();
         let selection = doc.selection;
         snippet
-            .expand("", doc.indent().unit(), |name| {
+            .expand("", doc.indent().unit(), "\n", |name| {
                 shared.resolve_preview(doc, selection, root, name)
             })
             .text
@@ -258,9 +308,7 @@ impl App {
                         .is_none_or(|(_, _, kind)| kind == Kind::SnippetChoice) =>
             {
                 self.end_snippet();
-                if self.vim_mode() == Some(winc_vim::Mode::Insert) {
-                    self.vim_press(winc_vim::Key::named(winc_vim::Named::Esc));
-                }
+                self.vim_escape_insert();
                 true
             }
             _ => false,
@@ -350,8 +398,7 @@ impl App {
             .cloned()
             .map(Hit::SnippetChoice)
             .collect();
-        suggest.selected = 0;
-        suggest.first = 0;
+        (suggest.selected, suggest.first, suggest.rows) = (0, 0, 0);
     }
 
     /// 用选中的可选文本替换活动制表位中的全部镜像。
@@ -366,6 +413,7 @@ impl App {
             return;
         };
         doc.set_selections(selections, primary);
+        let text = winc_editor::normalize_newlines(&text, doc.line_ending.as_str()).into_owned();
         let (selections, primary) = doc.selections();
         let mut after = Vec::new();
         let mut delta = 0;
@@ -400,13 +448,6 @@ impl App {
         self.snippet_reveal();
     }
 
-    /// 文档 `id` 是否正在填写片段的制表位。
-    pub(in crate::app) fn snippet_active(&self, id: DocumentId) -> bool {
-        self.snippet
-            .as_ref()
-            .is_some_and(|session| session.doc == id)
-    }
-
     /// 返回当前绘制文档的活动制表位范围。
     pub(crate) fn snippet_highlights(&self, id: DocumentId) -> impl Iterator<Item = &Range<usize>> {
         self.snippet
@@ -417,6 +458,26 @@ impl App {
             .flat_map(Level::stops)
             .map(|stop| &stop.range)
     }
+}
+
+/// 主光标 `main` 处替换范围 `span` 时，返回另一个光标 `at` 处对应的替换范围。
+///
+/// 光标前、后要替换的文字分别与主光标处相同时才计入范围，不同的一侧不替换。
+pub(in crate::app) fn peer_span(
+    rope: &Rope,
+    main: usize,
+    span: &Range<usize>,
+    at: usize,
+) -> Range<usize> {
+    let same = |from: Range<usize>, to: Range<usize>| {
+        let from = rope.get_slice(from);
+        from.is_some() && from == rope.get_slice(to)
+    };
+    let start = (at + span.start).checked_sub(main);
+    let start = start.filter(|&start| same(span.start..main, start..at));
+    let end = (at + span.end).checked_sub(main);
+    let end = end.filter(|&end| same(main..span.end, at..end));
+    start.unwrap_or(at)..end.unwrap_or(at)
 }
 
 impl Session {

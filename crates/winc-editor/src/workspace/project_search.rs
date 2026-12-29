@@ -18,7 +18,7 @@ use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicBool;
 use std::sync::mpsc::{self, Receiver, TryRecvError};
-use std::sync::{Arc, Mutex, PoisonError, atomic::Ordering::Relaxed};
+use std::sync::{Arc, Mutex, OnceLock, PoisonError, atomic::Ordering::Relaxed};
 use std::time::{Duration, Instant};
 
 use ropey::Rope;
@@ -128,8 +128,8 @@ struct Job {
 struct Refresh {
     /// 要重新搜索的文件；结果换入 `results` 时，这些文件原有的结果被替换。
     files: HashSet<PathBuf>,
-    /// 其中已打开且有未保存修改的文件的当前内容，与后台线程共用。
-    dirty: Arc<HashMap<PathBuf, Rope>>,
+    /// 本批搜索期间又有变化的文件，保留每个文件最近一次提交的内容。
+    queued: HashMap<PathBuf, Option<Rope>>,
     /// 后台已送回的新结果。
     found: Vec<FileResult>,
 }
@@ -319,18 +319,17 @@ impl ProjectSearch {
 
     /// 阻塞到搜索（包括后台重新搜索一批文件）结束；供测试和替换之前使用。
     pub fn wait(&mut self) {
-        let Some(job) = &self.job else {
-            return;
-        };
-        let batch = job
-            .receiver
-            .iter()
-            .map_while(|message| match message {
-                Message::File(file) => Some(file),
-                Message::Done => None,
-            })
-            .collect();
-        self.finish(batch, true);
+        while let Some(job) = &self.job {
+            let batch = job
+                .receiver
+                .iter()
+                .map_while(|message| match message {
+                    Message::File(file) => Some(file),
+                    Message::Done => None,
+                })
+                .collect();
+            self.finish(batch, true);
+        }
     }
 
     /// 把后台送来的一批结果合并进 `results`；`done` 为 `true` 表示搜索已结束。
@@ -347,15 +346,21 @@ impl ProjectSearch {
                 return false;
             }
             let Refresh {
-                files, mut found, ..
+                files,
+                mut found,
+                queued,
             } = job.refresh.take().expect("刚刚检查过");
             self.truncated |= job.run.budget.truncated();
             self.remote_failed |= job.run.remote_failed.load(Relaxed);
             self.job = None;
-            // 搜索期间已经单独重新搜索过的文件（见 `refresh_file`）不在 `files` 中，丢弃它们
-            // 在后台读到的、可能已经过时的结果。
+            // 已单独重搜或已排入下一批的文件不在 `files` 中，丢弃本批读到的旧结果。
             found.retain(|file| files.contains(&file.path));
-            self.replace_results(&files, found);
+            if !files.is_empty() {
+                self.replace_results(&files, found);
+            }
+            if !queued.is_empty() {
+                self.refresh_files(queued);
+            }
             return true;
         }
 
@@ -385,6 +390,22 @@ impl ProjectSearch {
         self.job.is_some()
     }
 
+    /// 停止正在进行的搜索，保留已收到的结果，并记下结果不全。
+    pub fn stop(&mut self) {
+        if let Some(job) = &mut self.job {
+            if let Some(refresh) = &mut job.refresh {
+                refresh.queued.clear();
+            }
+            job.run.budget.mark_truncated();
+            job.run.stop();
+        }
+    }
+
+    /// 返回正在进行的搜索在本机已搜索的文件数（个），远端主机上的文件不计入。
+    pub fn scanned(&self) -> usize {
+        self.job.as_ref().map_or(0, |job| job.run.budget.scanned())
+    }
+
     /// 返回当前结果对应的条件；尚未搜索时返回 `None`。
     pub fn query(&self) -> Option<&Query> {
         self.query.as_ref()
@@ -395,7 +416,7 @@ impl ProjectSearch {
         self.total
     }
 
-    /// 是否因结果达到 [`MAX_RESULTS`] 而停止搜索，即结果不全。
+    /// 是否因结果达到 [`MAX_RESULTS`] 或调用了 [`Self::stop`] 而停止搜索，即结果不全。
     pub fn is_truncated(&self) -> bool {
         self.truncated
     }
@@ -430,6 +451,55 @@ impl ProjectSearch {
             self.total -= self.results.remove(index).matches.len();
             self.version += 1;
         }
+    }
+
+    /// 一次遍历移除多个文件，路径每出现一次就移除该路径的第一条剩余结果。
+    pub fn remove_files(&mut self, paths: &[PathBuf]) {
+        let mut counts = HashMap::with_capacity(paths.len());
+        for path in paths {
+            *counts.entry(path.as_path()).or_insert(0usize) += 1;
+        }
+        self.results.retain(|file| {
+            if let Some(count) = counts.get_mut(file.path.as_path())
+                && *count > 0
+            {
+                *count -= 1;
+                self.total -= file.matches.len();
+                self.version += 1;
+                return false;
+            }
+            true
+        });
+    }
+
+    /// 文件或目录 `paths` 是否涉及结果中的文件。整体搜索进行中时尚不能确定，返回 `true`。
+    pub fn lists_under(&self, paths: &[PathBuf]) -> bool {
+        let paths: HashSet<&Path> = paths.iter().map(PathBuf::as_path).collect();
+        self.job.as_ref().is_some_and(|job| job.refresh.is_none())
+            || self.results.iter().any(|file| is_under(&file.path, &paths))
+    }
+
+    /// 从结果中移除 `paths` 中的文件，以及其中各目录之内的文件。整体搜索进行中时不处理，返回
+    /// `false`。
+    pub fn remove_under(&mut self, paths: &[PathBuf]) -> bool {
+        let paths: HashSet<&Path> = paths.iter().map(PathBuf::as_path).collect();
+        match &mut self.job {
+            Some(Job { refresh: None, .. }) => return false,
+            Some(Job {
+                refresh: Some(refresh),
+                ..
+            }) => {
+                refresh.files.retain(|path| !is_under(path, &paths));
+                refresh.queued.retain(|path, _| !is_under(path, &paths));
+            }
+            None => {}
+        }
+        let removed = (self.results.iter())
+            .filter(|file| is_under(&file.path, &paths))
+            .map(|file| file.path.clone())
+            .collect();
+        self.replace_results(&removed, Vec::new());
+        true
     }
 
     /// 从结果中移除一处匹配；文件没有其他匹配时一并移除该文件。
@@ -490,6 +560,7 @@ impl ProjectSearch {
 
         if let Some(refresh) = self.job.as_mut().and_then(|job| job.refresh.as_mut()) {
             refresh.files.remove(path);
+            refresh.queued.remove(path);
         }
         let paths = HashSet::from([path.to_path_buf()]);
         self.replace_results(&paths, fresh.into_iter().collect());
@@ -499,21 +570,28 @@ impl ProjectSearch {
     /// 同 [`Self::refresh_file`]。
     ///
     /// 切换分支等情况下可能一次有上千个文件变化，因此在后台搜索，结果由 [`Self::poll`] 收取。整体
-    /// 搜索进行中时不处理（它会读到文件的新内容）；上一批还没搜完时与这一批合并、从头重新搜索；
-    /// 这一批文件合计最多收 [`MAX_RESULTS`] 处。
-    pub fn refresh_files(&mut self, files: impl IntoIterator<Item = (PathBuf, Option<Rope>)>) {
+    /// 搜索进行中时不处理。上一批还没搜完时把变化合并到下一批，等上一批搜完再开始。
+    /// 每批文件合计最多收 [`MAX_RESULTS`] 处。返回是否已安排搜索。
+    pub fn refresh_files(
+        &mut self,
+        files: impl IntoIterator<Item = (PathBuf, Option<Rope>)>,
+    ) -> bool {
         let files: Vec<_> = files.into_iter().collect();
         if self.matcher.is_none() || files.is_empty() {
-            return;
+            return false;
         }
-        let (mut paths, mut dirty) = match &mut self.job {
-            None => (HashSet::new(), HashMap::new()),
-            Some(job) => match job.refresh.take() {
-                None => return,
-                Some(pending) => (pending.files, Arc::unwrap_or_clone(pending.dirty)),
-            },
-        };
+        if let Some(job) = &mut self.job {
+            let Some(refresh) = &mut job.refresh else {
+                return false;
+            };
+            for (path, rope) in files {
+                refresh.files.remove(&path);
+                refresh.queued.insert(path, rope);
+            }
+            return true;
+        }
 
+        let (mut paths, mut dirty) = (HashSet::new(), HashMap::new());
         for (path, rope) in files {
             match rope {
                 Some(rope) => dirty.insert(path.clone(), rope),
@@ -522,14 +600,14 @@ impl ProjectSearch {
             paths.insert(path);
         }
 
-        let dirty = Arc::new(dirty);
         let source = Source::Files(paths.iter().cloned().collect());
         let refresh = Refresh {
             files: paths,
-            dirty: Arc::clone(&dirty),
+            queued: HashMap::new(),
             found: Vec::new(),
         };
-        self.launch(source, dirty, Some(refresh));
+        self.launch(source, Arc::new(dirty), Some(refresh));
+        true
     }
 
     /// 用 `fresh` 替换 `paths` 中各文件原有的结果：旧结果一遍移除，新结果一遍归并，耗时与结果数
@@ -549,6 +627,11 @@ impl ProjectSearch {
             self.version += 1;
         }
     }
+}
+
+/// `path` 是否在 `paths` 中，或在其中某个目录之内。
+fn is_under(path: &Path, paths: &HashSet<&Path>) -> bool {
+    path.ancestors().any(|path| paths.contains(path))
 }
 
 /// 把一批文件的结果按路径合并进 `results`；与已有结果路径相同时，新结果排在前面。

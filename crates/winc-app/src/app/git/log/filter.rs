@@ -139,13 +139,71 @@ impl App {
     /// 打开文件 `path` 的历史标签；`lines` 是只看的行范围（见 [`LogQuery::lines`]）。
     fn open_history(&mut self, path: &Path, lines: Option<(usize, usize)>) {
         // 文件所在的仓库，不一定是当前仓库；切到历史标签时当前仓库跟过去（`git_follow_active`）。
-        let Some((root, path)) = self.repo_of(path) else {
-            self.flash(match self.git.root {
-                Some(_) => t!("git-file-outside-repository"),
-                None => t!("git-not-a-repository"),
+        if let Some((root, path)) = self.repo_of(path) {
+            self.open_history_in(root, path, lines);
+            return;
+        }
+        if !self.git_enabled() {
+            self.flash_no_history_repository();
+            return;
+        }
+        // 未打开目录（或文件位于工作区之外）时，从文件所在目录逐级向上查找最近的 Git 仓库，
+        // 仅打开该文件的历史，不加载项目也不改动其他标签页的当前仓库。
+        if winc_backend::is_remote(path) {
+            let path = path.to_path_buf();
+            let sender = self.git.log.results.0.clone();
+            self.spawn_blocking_then(UserEvent::GitLog, move || {
+                let root = path.parent().and_then(winc_editor::git::find_root);
+                let _ = sender.send(Loaded::HistoryRoot { path, lines, root });
             });
             return;
+        }
+        let Some((root, path)) = self.discover_file_repo(path) else {
+            self.flash_no_history_repository();
+            return;
         };
+        self.open_history_in(root, path, lines);
+    }
+
+    /// 本地文件虽不在已知工作区仓库中，但启用了 Git 模块且向上能找到所属仓库时返回 `true`。
+    pub(in crate::app) fn has_standalone_file_history(&self, path: Option<&Path>) -> bool {
+        self.git_enabled()
+            && path.is_some_and(|p| {
+                !winc_backend::is_remote(p) && self.discover_file_repo(p).is_some()
+            })
+    }
+
+    /// 本地文件不在已知工作区仓库中时，从其所在目录逐级向上查找最近的 Git 仓库。
+    pub(in crate::app) fn discover_file_repo(&self, path: &Path) -> Option<(PathBuf, PathBuf)> {
+        let find = |candidate: &Path| {
+            let root = candidate.parent().and_then(winc_editor::git::find_root)?;
+            Some((root, candidate.to_path_buf()))
+        };
+        find(path)
+            .or_else(|| {
+                let doc_path = self.editor.document_path(path);
+                (doc_path != path).then(|| find(&doc_path)).flatten()
+            })
+            .or_else(|| {
+                let real = winc_editor::canonical_path(path);
+                (real != path).then(|| find(&real)).flatten()
+            })
+    }
+
+    pub(super) fn flash_no_history_repository(&mut self) {
+        self.flash(match self.git.root {
+            Some(_) => t!("git-file-outside-repository"),
+            None => t!("git-not-a-repository"),
+        });
+    }
+
+    /// 在已知仓库 `root` 中打开文件 `path` 的历史标签。
+    pub(super) fn open_history_in(
+        &mut self,
+        root: PathBuf,
+        path: PathBuf,
+        lines: Option<(usize, usize)>,
+    ) {
         let title = match lines {
             Some((start, end)) => {
                 let name = winc_editor::display_name(&path);
@@ -165,7 +223,9 @@ impl App {
         };
         // 同名的另一个文件的历史占着这个标签时换成这个文件的。
         if let Some(view) = doc.log.as_deref_mut()
-            && (view.root.as_ref() != Some(&root) || view.query.path.as_ref() != Some(&path))
+            && (view.root.as_ref() != Some(&root)
+                || view.query.path.as_ref() != Some(&path)
+                || view.query.lines != lines)
         {
             view.restart(Some(root), Vec::new());
             view.query.path = Some(path);

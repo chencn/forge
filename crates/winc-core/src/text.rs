@@ -9,8 +9,10 @@ mod gaps;
 pub mod indent;
 mod lines;
 pub mod shaping;
+mod words;
 pub mod wrap;
 
 pub use advance::*;
 pub use gaps::*;
 pub use lines::*;
+pub use words::*;

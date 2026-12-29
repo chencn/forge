@@ -1,5 +1,5 @@
 //! 新建插件：对话框中的标识、名称和位置，生成插件目录，再登记为开发插件并打开清单。命令行的
-//! `winc plugin new` 生成同样的插件目录。
+//! `winc plugin new` 生成同样的插件目录。「新建代码插件」使用同一个对话框，生成的文件见 [`code`]。
 //!
 //! 生成的插件含一条在终端中运行 `git status` 的示例命令和插件栏中运行它的按钮，命令只在
 //! Git 项目中可用，清单只申请运行 `git` 的权限。名称、说明和命令标题写在英文和简体中文的
@@ -15,17 +15,19 @@ use crate::app::git::clone::home_dir;
 use crate::app::git::form::{FormDialog, FormKind, FormPlan};
 use winc_layout::DialogPart;
 
-/// 生成的文件所在的子目录，相对插件目录。
+mod code;
+
+/// 声明式插件中生成的文件所在的子目录，相对插件目录。
 const FOLDERS: [&str; 2] = ["locales", "icons"];
 
 impl App {
-    /// 打开新建插件对话框：标识、名称和位置三行，键盘焦点在标识上。
-    pub(in crate::app) fn open_new_plugin_dialog(&mut self) {
+    /// 打开新建插件对话框：标识、名称和位置三行，键盘焦点在标识上。`code` 为真时生成代码插件。
+    pub(in crate::app) fn open_new_plugin_dialog(&mut self, code: bool) {
         if !self.plugins_enabled() || self.overlays.form_dialog.is_some() {
             return;
         }
         self.show_form_dialog(
-            FormKind::NewPlugin,
+            FormKind::NewPlugin { code },
             TextField::default(),
             DialogPart::Branch,
         );
@@ -62,6 +64,9 @@ impl App {
         if !self.plugins_enabled() {
             return;
         }
+        let FormKind::NewPlugin { code } = dialog.kind else {
+            return;
+        };
         let Some(folder) = self.new_plugin_plan(dialog).dir else {
             return;
         };
@@ -74,7 +79,7 @@ impl App {
         }
         self.request_redraw();
         self.run_plugin_operation(move || {
-            Ok(PluginOperation::Created(create(&folder, &id, &name)))
+            Ok(PluginOperation::Created(create(&folder, &id, &name, code)))
         });
     }
 
@@ -84,7 +89,7 @@ impl App {
     /// 对话框已关闭时改为通知。
     pub(super) fn new_plugin_created(&mut self, result: Result<PathBuf, String>) {
         let waiting = (self.overlays.form_dialog.as_ref())
-            .is_some_and(|d| d.running.is_some() && matches!(d.kind, FormKind::NewPlugin));
+            .is_some_and(|d| d.running.is_some() && matches!(d.kind, FormKind::NewPlugin { .. }));
         match result {
             Ok(folder) => {
                 if waiting {
@@ -106,11 +111,12 @@ impl App {
     }
 }
 
-/// 在 `folder` 中生成标识为 `id`、名称为 `name` 的插件，返回规范化后的目录。
+/// 在 `folder` 中生成标识为 `id`、名称为 `name` 的插件，返回规范化后的目录。`code` 为真时生成
+/// 代码插件，否则生成声明式插件。
 ///
 /// `folder` 已存在且不为空、或不是目录时拒绝，不写入任何文件。写入中途失败时删除已写入的内容，
 /// 修正问题后可以重试。
-pub(super) fn create(folder: &Path, id: &str, name: &str) -> Result<PathBuf, String> {
+pub(super) fn create(folder: &Path, id: &str, name: &str, code: bool) -> Result<PathBuf, String> {
     let occupied = || {
         t!(
             "settings-plugin-new-occupied",
@@ -128,9 +134,13 @@ pub(super) fn create(folder: &Path, id: &str, name: &str) -> Result<PathBuf, Str
         Err(error) => return Err(io_problem(error)),
     }
     let existed = fs::symlink_metadata(folder).is_ok();
-    let files = files(id, name);
+    let (files, folders) = if code {
+        (code::files(id, name), code::FOLDERS.as_slice())
+    } else {
+        (files(id, name).into(), FOLDERS.as_slice())
+    };
     let written = (|| {
-        for sub in FOLDERS {
+        for sub in folders {
             fs::create_dir_all(folder.join(sub))?;
         }
         for (path, text) in &files {
@@ -144,7 +154,7 @@ pub(super) fn create(folder: &Path, id: &str, name: &str) -> Result<PathBuf, Str
             for (path, _) in &files {
                 let _ = fs::remove_file(folder.join(path));
             }
-            for sub in FOLDERS {
+            for sub in folders {
                 let _ = fs::remove_all(folder.join(sub));
             }
         } else {

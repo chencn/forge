@@ -25,6 +25,7 @@ impl App {
             self.refresh_plugins();
         }
         self.refresh_vim_key_rows();
+        self.code_keymap_changed(false);
         self.relayout();
         self.request_redraw();
     }

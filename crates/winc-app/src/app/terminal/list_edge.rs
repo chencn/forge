@@ -8,8 +8,10 @@ use crate::app::workspace::panes::GRIP;
 
 /// 没有拖过时列表的最大宽度（逻辑像素）：约容纳 8 个汉字和关闭按钮。
 const LIST_DEFAULT: f32 = 144.0;
-/// 拖动时列表的最小宽度（逻辑像素），与横向标签被挤窄时相同。
-const LIST_MIN: f32 = strip::TAB_SQUEEZED;
+/// 拖动时列表的最小宽度（逻辑像素）。
+const LIST_MIN: f32 = 72.0;
+/// 卡片宽度低于此值时折叠右侧竖向列表，改为顶栏单行下拉会话选择器，避免挤压终端列宽（逻辑像素）。
+pub(crate) const NARROW_LIST_THRESHOLD: f32 = 480.0;
 
 /// 一栏宽 `card_w` 时竖向列表的宽度，`wanted` 是拖出的宽度，0 表示没有拖过。
 ///
@@ -25,8 +27,21 @@ pub(crate) fn list_width(card_w: f32, wanted: f32) -> f32 {
 }
 
 impl App {
+    /// 当前是否处于竖向终端标签模式（不含编辑器终端）。
+    pub(crate) fn terminal_vertical_mode(&self) -> bool {
+        self.config.terminal_vertical_tabs == Some(true) && !self.terminal_in_editor()
+    }
+
+    /// 一栏在 `card` 时竖向列表是否因宽度不足折叠为顶栏下拉会话选择器。
+    pub(crate) fn terminal_list_collapsed(&self, card: Rect) -> bool {
+        self.terminal_vertical_mode() && card.w < NARROW_LIST_THRESHOLD
+    }
+
     /// 一栏在 `card` 时竖向列表的区域，不看这一栏是否为编辑器终端。不显示列表时为 `None`。
     pub(super) fn vertical_list_in(&self, card: Rect) -> Option<Rect> {
+        if card.w < NARROW_LIST_THRESHOLD {
+            return None;
+        }
         let shown = self
             .terminal
             .strip
@@ -102,6 +117,7 @@ impl App {
     /// 双击竖向列表的左边缘：恢复默认宽度。
     pub(in crate::app) fn reset_terminal_list_width(&mut self) {
         self.terminal.list_width = 0.0;
+        self.remember_terminal_list_width();
         self.relayout();
         self.request_redraw();
     }

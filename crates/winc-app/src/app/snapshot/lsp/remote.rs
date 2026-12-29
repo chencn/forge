@@ -5,7 +5,7 @@ use std::os::unix::ffi::OsStrExt;
 use super::*;
 use crate::app::snapshot::remote::{loopback, remote_test};
 
-/// 远端项目的服务器经连接运行：初始化不声明文件监视，文档以远端路径的 URI 打开，诊断回到
+/// 远端项目的服务器经连接运行：初始化声明文件监视，文档以远端路径的 URI 打开，诊断回到
 /// 远端的文档，编辑经保持打开的标准输入送达。
 #[test]
 fn servers_for_a_remote_project_run_over_the_connection() {
@@ -56,7 +56,7 @@ fn servers_for_a_remote_project_run_over_the_connection() {
     });
     let messages = std::fs::read_to_string(&trace).unwrap();
     assert!(
-        messages.contains(r#""dynamicRegistration":false"#),
+        messages.contains(r#""didChangeWatchedFiles":{"dynamicRegistration":true"#),
         "{messages}"
     );
     assert!(

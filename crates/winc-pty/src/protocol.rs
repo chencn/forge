@@ -19,7 +19,7 @@ pub const MAGIC: [u8; 8] = *b"winc-pty";
 /// 协议版本号。
 ///
 /// 消息的格式每变化一次加一。
-pub const VERSION: u32 = 13;
+pub const VERSION: u32 = 15;
 /// 一条消息的长度上限（字节，64 MiB）。
 ///
 /// 超过上限的消息视为对方出错并断开连接，避免一个错误的长度使对端分配数 GB 内存。
@@ -779,6 +779,63 @@ pub enum ToHelper {
         /// 标签号。
         tab: u16,
     },
+    /// 新建一个程序在远端主机上运行的终端：辅助进程不打开伪终端，输入和输出由主程序传送，见
+    /// [`RemoteRequest`] 和 [`RemoteEvent`]。其余的字段同 [`ToHelper::Spawn`]。
+    SpawnRemote {
+        /// 标签号。
+        tab: u16,
+        /// 在远端运行的命令，其中的 [`REMOTE_NONCE`](crate::scripts::REMOTE_NONCE) 由辅助进程换成
+        /// 随机数。
+        command: Vec<u8>,
+        /// 回滚缓冲最多多少行。
+        scrollback: u32,
+        /// 尺寸。
+        size: Size,
+        /// 命令运行前先写进终端的内容。
+        banner: Vec<u8>,
+        /// 上次的输出。
+        replay: Vec<u8>,
+        /// 保存最近输出的文件。
+        record: Option<Vec<u8>>,
+    },
+    /// 远端的终端有了变化。终端已经关闭时忽略。
+    Remote {
+        /// 标签号。
+        tab: u16,
+        /// 变化。
+        event: RemoteEvent,
+    },
+}
+
+/// 主程序转告的远端终端的变化。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RemoteEvent {
+    /// 输出。处理完以后以 [`RemoteRequest::Read`] 回答。
+    Output(Vec<u8>),
+    /// 又有这么多字节的输入写进了远端的伪终端。
+    Written(u32),
+    /// 命令以这个退出码结束，或与远端的连接已断开（`None`）。此前的输出都已发出。
+    End(Option<i32>),
+}
+
+/// 辅助进程请主程序对远端的终端做的事。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RemoteRequest {
+    /// 打开终端并运行命令，是每个终端的第一个请求。
+    Start {
+        /// 命令。
+        command: Vec<u8>,
+        /// 尺寸。
+        size: Size,
+    },
+    /// 写进伪终端的字节。
+    Input(Vec<u8>),
+    /// 修改尺寸。
+    Resize(Size),
+    /// 又处理完了这么多字节的输出。
+    Read(u32),
+    /// 结束命令，是每个终端的最后一个请求。命令已经结束时没有效果。
+    Close,
 }
 
 /// 辅助进程发给主程序的消息。
@@ -850,8 +907,11 @@ pub enum FromHelper {
         tab: u16,
         /// 退出码；被信号终止时为 128 加信号编号。
         code: i32,
+        /// 终止程序的信号编号。不是被信号终止、或平台没有信号时为 `None`。
+        signal: Option<u8>,
     },
-    /// 伪终端断开了，shell 还在运行：输入到不了程序，也不会再有新的输出。
+    /// 伪终端断开了，shell 还在运行：输入到不了程序，也不会再有新的输出。远端的终端在连接断开时
+    /// 也发送该消息，其中的程序随连接结束。
     ///
     /// 终端的内容仍然保留，可以继续获取回滚。其中的进程不会自动结束，直到主程序发送
     /// [`ToHelper::Close`]；shell 在此之前退出时随后还会发 [`FromHelper::Exited`]。
@@ -869,6 +929,13 @@ pub enum FromHelper {
         program: String,
         /// 系统给出的错误说明；[`StartFailure::NotFound`] 时为空。
         error: String,
+    },
+    /// 对远端终端的请求，见 [`ToHelper::SpawnRemote`]。
+    Remote {
+        /// 标签号。
+        tab: u16,
+        /// 请求。
+        request: RemoteRequest,
     },
 }
 

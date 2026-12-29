@@ -8,7 +8,7 @@ use super::overflow::{MORE_BUTTON, place_toolbar};
 use super::selection::SelectionKey;
 use super::*;
 use crate::app::bar_buttons::PLACED;
-use winc_theme::{BUTTON, BUTTON_SMALL, TAB_GAP};
+use winc_theme::{BUTTON, BUTTON_SMALL, TAB_GAP, TAB_HEIGHT};
 
 type ButtonId = (ButtonLocation, usize);
 
@@ -44,6 +44,8 @@ pub(in crate::app) struct WindowInterface {
     pub(super) large_selection: Option<LargeSelection>,
     pub(super) selection_requested: Option<SelectionKey>,
     pub(super) root_requested: Option<(PathBuf, Instant)>,
+    /// 根目录检查期间或间隔内又有变化，之后再检查一次。
+    pub(super) root_pending: bool,
     /// 最近一次检查根目录时使用的路径模式。
     pub(super) root_patterns: BTreeSet<String>,
     /// 最近一次检查根目录时是否读取了仓库远程地址中的主机。
@@ -58,6 +60,7 @@ pub(in crate::app) struct WindowInterface {
     pub(super) toolbar_folded: Vec<usize>,
     /// 打开着的「更多」菜单各项所指按钮的标识，下标即菜单项的参数。
     pub(super) overflow_menu: Vec<super::ButtonKey>,
+    pub(super) rasters: std::sync::OnceLock<Arc<Mutex<super::icons::Rasters>>>,
     scale: u32,
     icon_request: Option<Instant>,
     masks: [Vec<Option<Arc<Pixels>>>; ButtonLocation::COUNT],
@@ -207,7 +210,11 @@ impl App {
                         let title = entry.title.clone()?;
                         let svg = button.svg.is_some();
                         let width = if svg || entry.builtin.is_some() {
-                            BUTTON
+                            if bar == ButtonLocation::Toolbar as usize {
+                                BUTTON_SMALL
+                            } else {
+                                BUTTON
+                            }
                         } else {
                             let size = if bar == ButtonLocation::TabBar as usize {
                                 self.fonts.ui
@@ -328,19 +335,29 @@ impl App {
         }
     }
 
+    /// 计算标签栏需要为标签和预览按钮留出的最小宽度，确保最右端插件区不会挤掉预览切换。
+    fn tab_reserve(&self, min_tabs: f32) -> f32 {
+        let preview = if self.can_show_preview() {
+            (winc_layout::PREVIEW_GROUP_W + self.provider_width()) * 2.0
+        } else {
+            0.0
+        };
+        min_tabs.max(preview)
+    }
+
     pub(in crate::app) fn place_plugin_buttons(&mut self) {
         if self.showing_background_pane() {
             return;
         }
+        let reserve = self.tab_reserve(BUTTON * 3.0);
         let Some(plugins) = &mut self.plugins else {
             return;
         };
         let ui = &mut plugins.interface;
         let area = &mut self.layout.tabs;
-        let reserve = BUTTON * 3.0;
         ui.tab_rects.clear();
         for button in &ui.buttons[ButtonLocation::TabBar as usize] {
-            if area.w < button.width + reserve {
+            if area.w < button.width + TAB_GAP + reserve {
                 break;
             }
             let y = area.y + (area.h - BUTTON) / 2.0;
@@ -348,22 +365,71 @@ impl App {
             area.w -= button.width + TAB_GAP;
             ui.tab_rects.push((rect, button.index));
         }
-        // 工具栏右端已由内置按钮占用。
-        let builtins = (self.layout.bar_buttons.iter().zip(&PLACED))
-            .filter(|(rect, button)| button.bar == ButtonLocation::Toolbar && rect.w > 0.0)
-            .map(|(rect, _)| rect.w + TAB_GAP)
-            .sum::<f32>();
-        let mut bar = self.layout.plugin_toolbar;
-        bar.w = (bar.w - builtins).max(0.0);
-        let buttons: Vec<(usize, f32)> = (ui.buttons[ButtonLocation::Toolbar as usize].iter())
-            .map(|button| (button.index, button.width))
-            .collect();
-        let placement = place_toolbar(bar.inset(TAB_GAP, 0.0), BUTTON_SMALL.min(bar.h), &buttons);
-        ui.toolbar_rects = placement.rects;
-        let folded_changed = ui.toolbar_folded != placement.folded;
-        ui.toolbar_folded = placement.folded;
-        if folded_changed {
-            self.close_plugin_overflow_menu();
+    }
+
+    /// 在标签栏最右端把工具栏内置按钮和插件工具栏按钮排进一个与侧栏视图切换同高的轻胶囊，
+    /// 位于预览切换和标签栏按钮的右侧；放不下的插件按钮自动收进「更多」菜单。
+    pub(in crate::app) fn place_toolbar_capsule(&mut self) {
+        const PAD: f32 = 2.0;
+        self.layout.plugin_toolbar = Rect::default();
+        for (i, button) in PLACED.iter().enumerate() {
+            if button.bar == ButtonLocation::Toolbar {
+                self.layout.bar_buttons[i] = Rect::default();
+            }
+        }
+        if self.showing_background_pane() {
+            return;
+        }
+        let btn_h = (TAB_HEIGHT - PAD * 2.0).max(0.0);
+        let capsule_y = self.layout.tabs.y + (self.layout.tabs.h - TAB_HEIGHT) / 2.0;
+        let btn_y = capsule_y + PAD;
+        let capsule_right = self.layout.tabs.right();
+        let reserve = self.tab_reserve(BUTTON * 4.0);
+        let inner_left = self.layout.tabs.x + reserve + TAB_GAP * 2.0 + PAD;
+        let mut right = capsule_right - PAD;
+        let mut leftmost = f32::INFINITY;
+
+        for (i, button) in PLACED.iter().enumerate() {
+            if button.bar != ButtonLocation::Toolbar {
+                continue;
+            }
+            let (share, _) = button.reveal(self);
+            if share <= 0.0 || right - BUTTON_SMALL < inner_left {
+                continue;
+            }
+            let rect = Rect::new(right - BUTTON_SMALL, btn_y, BUTTON_SMALL, btn_h);
+            self.layout.bar_buttons[i] = rect;
+            leftmost = leftmost.min(rect.x);
+            right = rect.x - TAB_GAP;
+        }
+
+        if let Some(plugins) = &mut self.plugins {
+            let ui = &mut plugins.interface;
+            let buttons: Vec<(usize, f32)> = (ui.buttons[ButtonLocation::Toolbar as usize].iter())
+                .map(|button| (button.index, button.width))
+                .collect();
+            let avail = (right - inner_left).max(0.0);
+            let placement = place_toolbar(
+                Rect::new(right - avail, capsule_y, avail, TAB_HEIGHT),
+                btn_h,
+                &buttons,
+            );
+            for &(rect, _) in &placement.rects {
+                leftmost = leftmost.min(rect.x);
+            }
+            ui.toolbar_rects = placement.rects;
+            let folded_changed = ui.toolbar_folded != placement.folded;
+            ui.toolbar_folded = placement.folded;
+            if folded_changed {
+                self.close_plugin_overflow_menu();
+            }
+        }
+
+        if leftmost.is_finite() {
+            let x = leftmost - PAD;
+            let w = (capsule_right - x).max(0.0);
+            self.layout.plugin_toolbar = Rect::new(x, capsule_y, w, TAB_HEIGHT);
+            self.layout.tabs.w = (x - TAB_GAP * 2.0 - self.layout.tabs.x).max(0.0);
         }
     }
 
@@ -438,7 +504,8 @@ impl App {
                 .matches(&self.interface_input(at, self.plugin_command_context_at(at).platform()))
         {
             let force = self.alt_held();
-            self.run_interface_target(button.entry.target.clone(), at, force);
+            let target = button.entry.target.clone();
+            self.run_interface_target(target, at, code::CodeSource::Button, force);
         }
     }
 

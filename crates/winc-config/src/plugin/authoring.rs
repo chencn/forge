@@ -17,8 +17,18 @@ pub(crate) use check::locate;
 pub use check::{check, check_with, locale_references, missing_files};
 pub use complete::complete;
 
-/// 插件清单的结构说明（JSON Schema 2020-12）。
-pub const SCHEMA: &str = include_str!("../../plugin.schema.json");
+/// 插件清单的结构说明（JSON Schema 2020-12），由构建脚本去掉空白并压缩嵌入，按需解压。
+///
+/// # Panics
+///
+/// 仅在构建期嵌入的数据损坏时 panic，正常构建不会触发。
+pub fn schema() -> String {
+    const COMPRESSED: &[u8] =
+        include_bytes!(concat!(env!("OUT_DIR"), "/plugin.schema.json.deflate"));
+    let bytes = miniz_oxide::inflate::decompress_to_vec(COMPRESSED)
+        .expect("embedded plugin.schema.json must decompress");
+    String::from_utf8(bytes).expect("embedded plugin.schema.json must be UTF-8")
+}
 
 /// 结构说明的发布地址，与其中的 `$id` 相同，供清单的 `$schema` 引用。
 pub const SCHEMA_URL: &str = "https://winc.si/schema/plugin.schema.json";

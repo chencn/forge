@@ -1,10 +1,13 @@
 //! 文档的语言服务器状态，在同一处捕获编辑并移动诊断和未启用代码范围。
 
+mod folds;
 mod inlays;
 
 use std::cell::OnceCell;
+use std::collections::BTreeMap;
 use std::ops::Range;
-use std::path::Path;
+use std::path::{Path, PathBuf};
+use std::sync::{Mutex, OnceLock, PoisonError, Weak};
 
 use ropey::Rope;
 use winc_core::text::Gaps;
@@ -19,7 +22,10 @@ pub(crate) use inlays::Inlays;
 /// 拉取的诊断在索引中与同一服务器发布的诊断分开存放，其来源标识为服务器标识加上这一位。
 const PULLED: u64 = 1 << 63;
 
-/// 已接入语言服务器的文档状态。未接入的文档不分配此状态。
+/// 代码插件的同步状态以插件标识加上这一位作为标识，与服务器的标识分开。插件不发布诊断。
+const PLUGIN: u64 = 1 << 62;
+
+/// 已接入语言服务器的文档状态：各服务器的同步进度与合并后的诊断。未接入的文档不分配此状态。
 pub(crate) struct Attached {
     /// 各服务器的同步状态，按接入顺序排列，至少有一项。
     links: Vec<Link>,
@@ -29,31 +35,116 @@ pub(crate) struct Attached {
     inactive: RangeIndex<()>,
     /// 错误和警告起点所在的行，首次查询时由 `diagnostics` 计算；诊断更新或行的划分改变时清空。
     problems: OnceCell<ProblemLines>,
+    /// 服务器给出的折叠范围。
+    folds: folds::ServerFolds,
 }
 
 /// 文档与一个服务器之间的同步状态。
 struct Link {
     /// 服务器的标识，由调用方分配，在同一文档中唯一。
     server: u64,
+    owner: Option<Box<Subscription>>,
     /// 服务器协商的位置编码。
     encoding: PositionEncoding,
     /// 服务器接受的文本变更同步方式。
     sync: SyncKind,
     /// 尚未取走的增量改动，按实际编辑顺序排列。
     pending: Vec<Change>,
+    pending_bytes: usize,
     /// 下次取走改动时是否返回当前全文。
     full: bool,
     /// 现有拉取诊断的结果标识（`resultId`）。与诊断一同清除。
     result_id: Option<String>,
 }
 
+impl Document {
+    /// 插件增量同步允许积压的文本字节数。
+    pub const PLUGIN_CHANGE_BYTES: usize = 64 << 10;
+    /// 插件增量同步允许积压的修改数。
+    pub const PLUGIN_CHANGES: usize = 256;
+}
+
+/// 各窗口的远端订阅按路径排列，文件操作线程只核对移动范围内的订阅。
+type RemotePaths = Mutex<BTreeMap<PathBuf, Vec<Weak<()>>>>;
+static REMOTE: OnceLock<RemotePaths> = OnceLock::new();
+
+struct Subscription {
+    owner: Weak<()>,
+    remote: Option<PathBuf>,
+}
+
+impl Subscription {
+    fn new(owner: Weak<()>, path: Option<&Path>) -> Self {
+        let remote = path
+            .filter(|p| winc_backend::is_remote(p))
+            .map(Path::to_owned);
+        if let Some(path) = &remote {
+            REMOTE
+                .get_or_init(Default::default)
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .entry(path.clone())
+                .or_default()
+                .push(owner.clone());
+        }
+        Self { owner, remote }
+    }
+}
+
+impl Drop for Subscription {
+    fn drop(&mut self) {
+        let Some(path) = &self.remote else { return };
+        let Some(paths) = REMOTE.get() else { return };
+        let mut paths = paths.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(owners) = paths.get_mut(path)
+            && let Some(at) = owners.iter().position(|owner| owner.ptr_eq(&self.owner))
+        {
+            owners.swap_remove(at);
+            if owners.is_empty() {
+                paths.remove(path);
+            }
+        }
+    }
+}
+
+/// 仅在移动范围内仍有活动订阅时读取远端目标的文件标识。
+pub(crate) fn followed_under(path: &Path) -> bool {
+    use std::ops::Bound::{Included, Unbounded};
+    let Some(paths) = REMOTE.get() else {
+        return false;
+    };
+    paths
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .range::<Path, _>((Included(path), Unbounded))
+        .take_while(|(file, _)| file.starts_with(path))
+        .any(|(_, owners)| owners.iter().any(|owner| owner.strong_count() != 0))
+}
+
 impl Link {
+    fn live(&self) -> bool {
+        self.owner
+            .as_ref()
+            .is_none_or(|link| link.owner.strong_count() != 0)
+    }
+
     /// 按修改前的文本记录一处改动。协议端点无法表示时舍弃尚未发送的增量改动，下一次改为发送
     /// 全文。
     fn edit(&mut self, text: Option<&Rope>, start: usize, removed: usize, inserted: &str) {
         if self.sync == SyncKind::Full {
             self.full = true;
         } else if self.sync == SyncKind::Incremental && !self.full {
+            // 插件积压大量编辑时直接发送快照，限制复制和定位的开销。
+            if self.server & PLUGIN != 0 {
+                self.pending_bytes = self.pending_bytes.saturating_add(inserted.len());
+                if self.pending_bytes > Document::PLUGIN_CHANGE_BYTES
+                    || self.pending.len() >= Document::PLUGIN_CHANGES
+                {
+                    self.pending.clear();
+                    self.full = true;
+                    return;
+                }
+            }
             let range = text.and_then(|text| {
                 let from = self.encoding.position(text, start)?;
                 let to = if removed == 0 {
@@ -93,9 +184,13 @@ impl Attached {
             return;
         }
         let end = start + removed;
-        for link in &mut self.links {
+        self.links.retain_mut(|link| {
+            if !link.live() {
+                return false;
+            }
             link.edit(text, start, removed, inserted);
-        }
+            true
+        });
         if lines_changed(text, start, end, inserted) {
             self.problems.take();
         }
@@ -157,19 +252,124 @@ impl Document {
         if !self.supports_lsp() {
             return None;
         }
+        self.attach_link(server, encoding, sync)
+    }
+
+    /// 开始为代码插件 `plugin`（小于 2⁶² 的标识）增量跟踪编辑，并返回打开通知所需的文本快照。
+    /// 位置按字符计列。只读、未命名的文本文档也可以跟踪，没有可编辑的文本时返回空值。
+    ///
+    /// 插件的跟踪状态不计入 [`Document::lsp_attached`]，也不随 [`Document::detach_all_lsp`]
+    /// 解除。
+    fn attach_plugin(&mut self, plugin: u64) -> Option<Rope> {
+        if self.is_pending() || !self.shows_text() || self.text.rope().is_none() {
+            return None;
+        }
+        self.attach_link(
+            plugin | PLUGIN,
+            PositionEncoding::Utf32,
+            SyncKind::Incremental,
+        )
+    }
+
+    /// 将增量跟踪绑定到进程的生命周期，进程结束时立即失效。
+    pub fn follow_plugin(&mut self, plugin: u64, owner: &std::sync::Arc<()>) {
+        self.attach_plugin(plugin);
+        if let Some(link) = self
+            .lsp
+            .as_mut()
+            .and_then(|lsp| lsp.link_mut(plugin | PLUGIN))
+        {
+            link.owner = Some(Box::new(Subscription::new(
+                std::sync::Arc::downgrade(owner),
+                self.path.as_deref(),
+            )));
+        }
+    }
+
+    /// 文档路径改变时同步活动订阅，覆盖连续的目录移动（`None` 退回未命名文档）。
+    pub(super) fn move_subscriptions(&mut self, path: Option<&Path>) {
+        let Some(lsp) = &mut self.lsp else { return };
+        for link in &mut lsp.links {
+            if let Some(sub) = &mut link.owner
+                && sub.owner.strong_count() != 0
+            {
+                **sub = Subscription::new(sub.owner.clone(), path);
+            }
+        }
+    }
+
+    /// 停止为代码插件 `plugin` 跟踪，丢弃尚未取走的改动。
+    pub fn detach_plugin(&mut self, plugin: u64) {
+        self.detach_lsp(plugin | PLUGIN);
+    }
+
+    /// 代码插件 `plugin` 是否在跟踪此文档的编辑。
+    pub fn plugin_attached(&self, plugin: u64) -> bool {
+        self.lsp_attached_to(plugin | PLUGIN)
+    }
+
+    /// 取得待发送的改动，保留原记录，待消息成功入队后再取走。
+    pub fn plugin_changes(&self, plugin: u64) -> Option<DocumentChanges> {
+        let link = self
+            .lsp
+            .as_ref()?
+            .links
+            .iter()
+            .find(|l| l.server == plugin | PLUGIN && l.live())?;
+        if link.full {
+            self.text.rope().cloned().map(DocumentChanges::Full)
+        } else {
+            (!link.pending.is_empty()).then(|| DocumentChanges::Incremental(link.pending.clone()))
+        }
+    }
+
+    /// 取走代码插件 `plugin` 截至当前版本的改动，规则同 [`Document::drain_lsp_changes`]。
+    pub fn drain_plugin_changes(&mut self, plugin: u64) -> Option<DocumentChanges> {
+        self.drain_lsp_changes(plugin | PLUGIN)
+    }
+
+    /// 仅释放所属进程已终止的同步记录。
+    pub(crate) fn retire_plugins(&mut self) {
+        let Some(lsp) = &mut self.lsp else { return };
+        lsp.links.retain(Link::live);
+        if lsp.links.is_empty() {
+            self.lsp = None;
+        }
+    }
+
+    /// 停止为全部代码插件跟踪。
+    pub fn detach_plugins(&mut self) {
+        let Some(lsp) = &mut self.lsp else { return };
+        lsp.links.retain(|link| link.server & PLUGIN == 0);
+        if lsp.links.is_empty() {
+            self.lsp = None;
+        }
+    }
+
+    /// 以标识 `server` 加入一项同步状态，替换同一标识已有的状态和诊断，返回当前文本的快照。
+    fn attach_link(
+        &mut self,
+        server: u64,
+        encoding: PositionEncoding,
+        sync: SyncKind,
+    ) -> Option<Rope> {
         let link = Link {
             server,
+            owner: None,
             encoding,
             sync,
             pending: Vec::new(),
+            pending_bytes: 0,
             full: false,
             result_id: None,
         };
         match &mut self.lsp {
             Some(lsp) => {
-                lsp.links.retain(|link| link.server != server);
+                lsp.links
+                    .retain(|link| link.server != server && link.live());
                 lsp.links.push(link);
                 lsp.forget_ranges(server);
+                lsp.folds.forget(server);
                 self.recount_run_problems();
             }
             None => {
@@ -178,6 +378,7 @@ impl Document {
                     diagnostics: Diagnostics::default(),
                     inactive: RangeIndex::default(),
                     problems: OnceCell::new(),
+                    folds: Default::default(),
                 }));
             }
         }
@@ -193,6 +394,7 @@ impl Document {
             return;
         }
         lsp.forget_ranges(server);
+        lsp.folds.forget(server);
         let removed = (self.text.rope()).and_then(|rope| self.inlays.remove(rope, Some(server)));
         if let Some(lines) = removed {
             self.inlays_changed(lines);
@@ -200,10 +402,16 @@ impl Document {
         self.recount_run_problems();
     }
 
-    /// 停止为全部服务器跟踪，清除待发送的修改、诊断与内联提示。
+    /// 停止为全部服务器跟踪，清除待发送的修改、诊断与内联提示。代码插件的跟踪保留。
     pub fn detach_all_lsp(&mut self) {
-        if self.lsp.take().is_none() {
-            return;
+        let Some(lsp) = &mut self.lsp else { return };
+        if lsp.links.iter().any(|link| link.server & PLUGIN != 0) {
+            lsp.links.retain(|link| link.server & PLUGIN != 0);
+            lsp.diagnostics = Diagnostics::default();
+            lsp.problems.take();
+            lsp.folds = Default::default();
+        } else {
+            self.lsp = None;
         }
         self.recount_run_problems();
         if let Some(lines) = (self.text.rope()).and_then(|rope| self.inlays.remove(rope, None)) {
@@ -211,19 +419,25 @@ impl Document {
         }
     }
 
-    /// 是否已有服务器在跟踪此文档的编辑。
+    /// 是否已有服务器在跟踪此文档的编辑。代码插件不算在内。
     pub fn lsp_attached(&self) -> bool {
-        self.lsp.is_some()
+        (self.lsp.as_ref())
+            .is_some_and(|lsp| lsp.links.iter().any(|link| link.server & PLUGIN == 0))
     }
 
     /// 服务器 `server` 是否在跟踪此文档的编辑。
     pub fn lsp_attached_to(&self, server: u64) -> bool {
-        (self.lsp.as_ref()).is_some_and(|lsp| lsp.links.iter().any(|link| link.server == server))
+        (self.lsp.as_ref()).is_some_and(|lsp| {
+            lsp.links
+                .iter()
+                .any(|link| link.server == server && link.live())
+        })
     }
 
     /// 取走服务器 `server` 截至当前版本的改动。需要发送全文时返回当前文本的快照。
     pub fn drain_lsp_changes(&mut self, server: u64) -> Option<DocumentChanges> {
         let link = self.lsp.as_mut()?.link_mut(server)?;
+        link.pending_bytes = 0;
         if std::mem::take(&mut link.full) {
             self.text.rope().cloned().map(DocumentChanges::Full)
         } else if link.pending.is_empty() {
@@ -238,8 +452,9 @@ impl Document {
     /// 文本从磁盘重读或追加后，清除旧诊断、未启用代码范围、增量改动、内联提示和颜色色块，
     /// 按各服务器的同步方式安排全文。
     ///
-    /// 换入的内容不再符合接入条件时解除跟踪。
+    /// 换入的内容不再符合接入条件时解除服务器的跟踪，代码插件的跟踪保留。
     pub(super) fn reset_lsp_text(&mut self) {
+        self.plugin_changed();
         self.inlays = Inlays::default();
         self.swatch_scan = Default::default();
         if self.lsp.is_none() {
@@ -247,7 +462,8 @@ impl Document {
         }
         if !self.supports_lsp() {
             self.detach_all_lsp();
-        } else if let Some(lsp) = &mut self.lsp {
+        }
+        if let Some(lsp) = &mut self.lsp {
             for link in &mut lsp.links {
                 link.pending.clear();
                 link.full = link.sync != SyncKind::None;
@@ -256,6 +472,7 @@ impl Document {
             lsp.diagnostics = Diagnostics::default();
             lsp.inactive = RangeIndex::default();
             lsp.problems.take();
+            lsp.folds = Default::default();
             self.recount_run_problems();
         }
     }
@@ -422,13 +639,17 @@ impl Document {
         self.inlay_epoch
     }
 
-    /// 内联提示或颜色色块有变化：重新断开 `lines` 范围内的行，缓存的行宽随版本号之外的显示变化
-    /// 失效。
-    pub(super) fn inlays_changed(&mut self, lines: Range<usize>) {
-        let inlays = Some(&self.inlays);
-        let last = lines.end.saturating_sub(1).max(lines.start);
-        (self.parked).edit_wraps(&self.text, (lines.start, last, last), (&self.whole, inlays));
-        (self.folds).rewrap_lines(&self.text, lines, &self.whole, inlays);
+    /// 内联提示或颜色色块有变化时重新断开相关行，并使缓存的行宽失效。
+    pub(super) fn inlays_changed(&mut self, mut lines: Vec<usize>) {
+        lines.sort_unstable();
+        self.folds.edit_inlays(
+            &self.text,
+            &lines,
+            &self.whole,
+            &mut self.parked,
+            &self.inlays,
+        );
+        self.folds.refresh();
         self.invalidate_pending_wrap();
         self.inlay_epoch += 1;
     }

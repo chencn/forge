@@ -67,6 +67,9 @@ pub(crate) struct Clipboard {
     pub unavailable: bool,
     /// 最近一次整行复制的文本；写入的不是整行或写入文件时为 `None`。
     whole_line: Option<String>,
+    /// 最近一次由编辑区写入带高亮 HTML 副本时的纯文本，用于在 Markdown 粘贴时避免误把代码 HTML
+    /// 改写为富文本结构。
+    editor_html: Option<String>,
     /// 剪贴板的写入序号：写入文字、文件或发出图片的凭据时加 1，PRIMARY 选区不计。各窗口共用
     /// 一个（[`Self::share_writes`]），用于判断后台准备的图片是否已被较新的写入取代。
     writes: Arc<AtomicU64>,
@@ -175,6 +178,7 @@ impl Clipboard {
             return false;
         }
         self.whole_line = None;
+        self.editor_html = None;
         #[cfg(test)]
         {
             self.copied = None;
@@ -197,6 +201,7 @@ impl Clipboard {
     /// 记下后台线程已按凭据写入了图片：剪贴板中不再是整行复制的文本。
     pub(in crate::app) fn image_written(&mut self) {
         self.whole_line = None;
+        self.editor_html = None;
     }
 
     /// 返回剪贴板中的文本；没有文本或无法访问系统剪贴板时返回 `None`。
@@ -227,6 +232,22 @@ impl Clipboard {
     ///
     /// `whole_line` 为 `true` 表示 `text` 是整行，见 [`Self::holds_line`]。
     pub(in crate::app) fn set_text(&mut self, text: String, whole_line: bool) -> bool {
+        self.write_text(text, None, whole_line)
+    }
+
+    /// 同时把带高亮格式的 `html` 和纯文本回退 `text` 写入剪贴板；返回是否写入了。
+    ///
+    /// 系统不支持 HTML 写入时自动回退为纯文本写入。
+    pub(in crate::app) fn set_html(
+        &mut self,
+        html: String,
+        text: String,
+        whole_line: bool,
+    ) -> bool {
+        self.write_text(text, Some(html), whole_line)
+    }
+
+    fn write_text(&mut self, text: String, html: Option<String>, whole_line: bool) -> bool {
         #[cfg(test)]
         if self.unavailable {
             return false;
@@ -235,17 +256,32 @@ impl Clipboard {
         self.whole_line = whole_line.then(|| text.clone());
         #[cfg(test)]
         {
+            self.editor_html = html.as_ref().map(|_| text.clone());
             self.copied = Some(text);
-            self.copied_html = None;
+            self.copied_html = html;
             self.copied_files.clear();
             self.copied_image = None;
             true
         }
         #[cfg(not(test))]
         {
-            self.system()
-                .is_some_and(|system| system.set_text(text).is_ok())
+            self.editor_html = None;
+            let Some(system) = self.system() else {
+                return false;
+            };
+            if let Some(html) = html
+                && system.set_html(html, Some(text.clone())).is_ok()
+            {
+                self.editor_html = Some(text);
+                return true;
+            }
+            system.set_text(text).is_ok()
         }
+    }
+
+    /// 最近一次写入的 HTML 是否来自编辑区代码复制且纯文本仍与 `text` 相同。
+    pub(in crate::app) fn holds_editor_html(&self, text: &str) -> bool {
+        self.editor_html.as_deref() == Some(text)
     }
 
     /// 最近一次写入的是否是整行，并且内容与 `text` 相同。
@@ -267,8 +303,12 @@ impl Clipboard {
                 .system()
                 .and_then(|system| system.get().file_list().ok())
                 .unwrap_or_default();
-            #[cfg(all(unix, not(target_os = "macos")))]
-            let files = files.into_iter().map(strip_uri_list_cr).collect();
+            #[cfg(target_os = "macos")]
+            let files = if files.is_empty() {
+                crate::macos::pasteboard_vscode_files()
+            } else {
+                files
+            };
             files
         }
     }
@@ -285,6 +325,7 @@ impl Clipboard {
         }
         self.wrote();
         self.whole_line = None;
+        self.editor_html = None;
         #[cfg(test)]
         {
             // 与系统剪贴板一样放不下远端的文件（见上）：写入失败，原有内容不变。
@@ -292,6 +333,7 @@ impl Clipboard {
                 return false;
             }
             self.copied = None;
+            self.copied_html = None;
             self.copied_image = None;
             self.copied_files = paths.to_vec();
             true
@@ -399,16 +441,5 @@ impl Clipboard {
             self.system = arboard::Clipboard::new().ok();
         }
         self.system.as_mut()
-    }
-}
-
-/// 去掉路径末尾的一个 `\r`：`text/uri-list` 的行尾是 `\r\n`，`arboard` 只按 `\n` 切分，`\r` 留在
-/// 路径中。
-#[cfg(all(unix, not(target_os = "macos"), not(test)))]
-fn strip_uri_list_cr(path: PathBuf) -> PathBuf {
-    use std::os::unix::ffi::{OsStrExt, OsStringExt};
-    match path.as_os_str().as_bytes().strip_suffix(b"\r") {
-        Some(stripped) => std::ffi::OsString::from_vec(stripped.to_vec()).into(),
-        None => path,
     }
 }

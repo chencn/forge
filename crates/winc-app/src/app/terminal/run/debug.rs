@@ -7,6 +7,7 @@ use winc_config::RunConfig;
 use super::script::program_word;
 use super::{RunEntry, ShellKind, launch_kind, remote};
 use crate::app::App;
+use crate::app::terminal::TermTab;
 use crate::app::terminal::helper::{Integration, default_shell_applies, launch, os_bytes};
 
 /// 检查环境变量名是否只含 ASCII 字母、数字和下划线，用于安全拼接取消环境变量的 shell 语句。
@@ -23,6 +24,7 @@ fn entry(folder: &Path, config: RunConfig) -> RunEntry {
         install: None,
         plugin: None,
         debug: true,
+        code: false,
     }
 }
 
@@ -32,9 +34,7 @@ impl App {
         let config = RunConfig {
             name,
             command,
-            args: Vec::new(),
-            cwd: None,
-            env: Vec::new(),
+            ..RunConfig::default()
         };
         self.start_run(entry(folder, config));
     }
@@ -119,6 +119,7 @@ impl App {
             args,
             cwd: Some(cwd),
             env: set,
+            ..RunConfig::default()
         };
         // 程序在新的终端标签中运行，调试标签原本显示着时保持显示。
         let shown = self.debug_tab_shown();
@@ -132,14 +133,21 @@ impl App {
     pub(in crate::app) fn stop_debug_run_tab(&mut self, folder: &Path, name: &str) {
         let config = RunConfig {
             name: name.to_owned(),
-            command: String::new(),
-            args: Vec::new(),
-            cwd: None,
-            env: Vec::new(),
+            ..RunConfig::default()
         };
         let entry = entry(folder, config);
         (self.terminal.run_queue).retain(|start| !start.entry.matches(&entry));
         self.stop_config(&entry);
+    }
+
+    /// 在 `folder` 中运行的名为 `name` 的命令还在运行或等待启动。
+    pub(in crate::app) fn run_tab_pending(&self, folder: &Path, name: &str) -> bool {
+        let ours = |run: &RunEntry| run.debug && run.folder == folder && run.config.name == name;
+        let t = &self.terminal;
+        let mut panes = t.all_tabs().flat_map(TermTab::panes);
+        (t.run_queue.iter()).any(|start| ours(&start.entry))
+            || !t.crashed
+                && panes.any(|tab| tab.ended.is_none() && tab.run.as_ref().is_some_and(ours))
     }
 
     /// 终端标签 `id` 是在 `folder` 中运行的名为 `name` 的命令，且不是用户停止的。

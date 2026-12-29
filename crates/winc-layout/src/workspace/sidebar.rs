@@ -50,11 +50,10 @@ const TREE_TOOL_GAP: f32 = 2.0;
 const TREE_TOOL_RIGHT: f32 = 6.0;
 
 /// 返回文件树工具栏的按钮布局：位于项目名所在行的右端，从左到右依次是新建文件、新建目录、刷新、
-/// 全部折叠、定位。
+/// 全部折叠、定位，最右端固定为「⋯」菜单按钮（含视图开关及收起的工具）。
 ///
-/// 放不下时从右向左收起：留下的按钮仍然显示，收起的按钮移入「⋯」菜单。返回留下的按钮（从左到右）
-/// 和「⋯」按钮的位置，全部放得下时后者为 `None`。`name_right` 是项目名和箭头的右边界，
-/// 工具栏不会越过该边界。
+/// 放不下时从右向左收起：留下的按钮仍然显示，收起的按钮移入「⋯」菜单。`name_right` 是项目名
+/// 和箭头的右边界，工具栏不会越过该边界。
 pub fn tree_tools(header: Rect, name_right: f32) -> (Vec<(Rect, TreeTool)>, Option<Rect>) {
     let right = header.right() - TREE_TOOL_RIGHT;
     // 可容纳的按钮数；有按钮被收起时，其中一格留给「⋯」，刚好全部放下时不显示「⋯」。
@@ -64,23 +63,17 @@ pub fn tree_tools(header: Rect, name_right: f32) -> (Vec<(Rect, TreeTool)>, Opti
     let all = TreeTool::ALL.len();
     let button = |i, count| tree_tool_button(header, right, i, count);
 
-    if room >= all {
-        let buttons = (0..all)
-            .map(|i| (button(i, all), TreeTool::ALL[i]))
-            .collect();
-        return (buttons, None);
-    }
-
     if room == 0 {
         return (Vec::new(), None);
     }
 
-    // 最右侧一格留给「⋯」，其余各格按顺序留给最靠前的按钮。
-    let kept = room - 1;
+    // 最右侧一格始终留给「⋯」，其余各格按顺序留给最靠前的按钮。
+    let kept = (room - 1).min(all);
+    let total = kept + 1;
     let buttons = (0..kept)
-        .map(|i| (button(i, room), TreeTool::ALL[i]))
+        .map(|i| (button(i, total), TreeTool::ALL[i]))
         .collect();
-    (buttons, Some(button(kept, room)))
+    (buttons, Some(button(kept, total)))
 }
 
 /// 返回收起动画途中文件树工具栏的绘制位置：`shown` 是各工具（按 [`TreeTool::ALL`] 的顺序）
@@ -148,12 +141,15 @@ pub enum SidebarView {
     ///
     /// 只在 Git 模块开着、目录在仓库里时有。
     Commit,
+    /// 插件的侧栏页面，值为窗口内登记页面时分配的序号，不随插件的增减改变。
+    Plugin(u32),
 }
 
 impl SidebarView {
-    /// 返回悬停提示文字（含快捷键）。
+    /// 返回悬停提示文字（含快捷键）。插件页面的提示是页面标题，由调用方给出，这里为空串。
     pub fn label(self) -> String {
         match self {
+            SidebarView::Plugin(_) => String::new(),
             SidebarView::Files => with_key(t!("workspace-sidebar-files"), Some(Action::ShowFiles)),
             SidebarView::Search => {
                 with_key(t!("workspace-sidebar-search"), Some(Action::FindInFiles))
@@ -185,13 +181,17 @@ pub fn first_button_x(icon_width: f32, left_end: f32) -> f32 {
     }
 }
 
-/// 本窗口侧栏的最小宽度，`left_end` 同 [`first_button_x`]。
+/// 分段控件在计算侧栏最小宽度时最多计入的视图数量，超出后保持固定下限。
+const MAX_MIN_WIDTH_VIEWS: usize = 6;
+
+/// 本窗口侧栏的最小宽度，`left_end` 同 [`first_button_x`]，`views` 是视图切换的段数。
 ///
-/// 保证放下顶栏左端的窗口按钮（含 macOS 红绿灯）、侧栏开关和三段视图切换（见 [`view_tabs`]）
-/// 并留出余量，同时不低于 [`MIN_PANEL_WIDTH`]。
-pub fn min_panel_width(left_end: f32) -> f32 {
+/// 保证放下顶栏左端的窗口按钮（含 macOS 红绿灯）、侧栏开关和至少三段视图切换（见
+/// [`view_tabs`]）并留出余量，同时不低于 [`MIN_PANEL_WIDTH`]。
+pub fn min_panel_width(left_end: f32, views: usize) -> f32 {
     let toggle = first_button_x(SIDEBAR_WIDTH, left_end) + BUTTON;
-    let track = 3.0 * SEGMENT_W + 2.0 * SEGMENT_SPACING + 4.0;
+    let views = views.clamp(3, MAX_MIN_WIDTH_VIEWS) as f32;
+    let track = views * SEGMENT_W + (views - 1.0) * SEGMENT_SPACING + 4.0;
     let needed = toggle + SEGMENT_GAP + track + 8.0 + ISLAND_GAP / 2.0 + 3.0;
     needed.ceil().max(MIN_PANEL_WIDTH)
 }
@@ -215,26 +215,22 @@ pub const SEGMENT_GAP: f32 = 6.0;
 pub fn view_tabs(
     toggle: Rect,
     sidebar: Rect,
-    views: &[(SidebarView, f32)],
-) -> Vec<(Rect, SidebarView)> {
+    views: impl Iterator<Item = (SidebarView, f32)> + Clone,
+) -> impl Iterator<Item = (Rect, SidebarView)> + Clone {
     // 每段前面的缝；第一段前面没有。
     let gap = |i: usize| if i == 0 { 0.0 } else { SEGMENT_SPACING };
     let widths = views
-        .iter()
+        .clone()
         .enumerate()
         .map(|(i, v)| (SEGMENT_W + gap(i)) * v.1);
     let track_w = widths.sum::<f32>() + 4.0;
     let left = (sidebar.right() - 8.0 - track_w).max(toggle.right() + SEGMENT_GAP) + 2.0;
     let y = toggle.y + (toggle.h - SEGMENT_H) / 2.0;
     let mut x = left;
-    views
-        .iter()
-        .enumerate()
-        .map(|(i, &(view, share))| {
-            x += gap(i) * share;
-            let rect = Rect::new(x, y, SEGMENT_W * share, SEGMENT_H);
-            x += rect.w;
-            (rect, view)
-        })
-        .collect()
+    views.enumerate().map(move |(i, (view, share))| {
+        x += gap(i) * share;
+        let rect = Rect::new(x, y, SEGMENT_W * share, SEGMENT_H);
+        x += rect.w;
+        (rect, view)
+    })
 }

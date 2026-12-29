@@ -23,19 +23,20 @@ pub(super) struct Side {
     text: Rope,
     /// 文本与该侧共用的只读文档，其选区即该侧的选区。
     pub(super) doc: Document,
-    /// Vim 层上一次空闲（普通模式、没有未完成的按键与输入条）之后在该侧按下的键。
-    keys: Vec<Key>,
+    /// Vim 层上一次空闲（普通模式、没有未完成的按键与输入条）之后在该侧按下的键，以及各键是否
+    /// 经过用户的映射。
+    keys: Vec<(Key, bool)>,
     /// 按下 `keys` 中第一个键之前副本的选区。
     start: Selection,
 }
 
 impl Side {
-    /// 记下按下的键 `key`，之前没有记下的键时同时记下此刻的选区。
-    pub(super) fn record(&mut self, key: Key) {
+    /// 记下按下的键 `key` 及其是否经过映射，之前没有记下的键时同时记下此刻的选区。
+    pub(super) fn record(&mut self, key: Key, remap: bool) {
         if self.keys.is_empty() {
             self.start = self.doc.selection;
         }
-        self.keys.push(key);
+        self.keys.push((key, remap));
     }
 }
 
@@ -139,7 +140,7 @@ impl App {
         &self,
         state: &mut VimState,
         messages: &[Message],
-    ) -> Option<(Selection, Vec<Key>)> {
+    ) -> Option<(Selection, Vec<(Key, bool)>)> {
         let held = state.side.as_deref_mut()?;
         let editable = (self.editor.document(held.tab))
             .and_then(|tab| tab.diff.as_deref())
@@ -156,7 +157,12 @@ impl App {
 
     /// 打开差异右侧的文件，光标或选区放在 `start` 处，再在文件的文档中依次按下 `keys`。`submit`
     /// 是之后提交给输入条的文字（命令行的命令被拒绝时）。文件读好之前（远端文件）提示只读。
-    pub(super) fn vim_side_edit(&mut self, start: Selection, keys: &[Key], submit: Option<&str>) {
+    pub(super) fn vim_side_edit(
+        &mut self,
+        start: Selection,
+        keys: &[(Key, bool)],
+        submit: Option<&str>,
+    ) {
         let view = self.editor.active_mut().and_then(|d| d.diff.as_deref_mut());
         if let Some(view) = view
             && let Some(read) = &mut view.read_selection
@@ -168,8 +174,8 @@ impl App {
             self.flash(t!("editor-vim-diff-read-only"));
             return;
         }
-        for &key in keys {
-            self.vim_press(key);
+        for &(key, remap) in keys {
+            self.vim_press_as(key, remap);
         }
         let Some(text) = submit else {
             return;

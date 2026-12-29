@@ -14,8 +14,15 @@ winc-preview.workspace = true
 cpui-render.workspace = true
 winc-syntax.workspace = true
 winc-core.workspace = true
-icu_segmenter.workspace = true
 winc-i18n.workspace = true
+
+# macOS：使用系统 CoreFoundation 的 `CFStringTokenizer`（内置完整 ICU 词典）切分无空格语种，
+# 避免静态嵌入 1.1 MB 的 `icu_segmenter` 词典；其他平台仍使用纯 Rust `icu_segmenter`。
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2-core-foundation = { version = "0.3", default-features = false, features = ["std", "CFLocale", "CFString", "CFStringTokenizer"] }
+
+[target.'cfg(not(target_os = "macos"))'.dependencies]
+icu_segmenter.workspace = true
 
 [lints]
 workspace = true

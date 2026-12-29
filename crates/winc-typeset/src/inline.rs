@@ -96,7 +96,7 @@ struct RunStyle {
 }
 
 /// 链接的地址、完整文字与悬停标题。
-type InlineLink = (Arc<str>, Arc<str>, Option<Arc<str>>);
+type InlineLink = (Arc<str>, Arc<str>, Option<Arc<str>>, Option<usize>);
 
 /// 按链接序号收集链接地址、完整文字与标题，保留自动折行时省略的空格，并用替代文字表示图片。
 fn inline_links(inline: &Inline) -> Vec<InlineLink> {
@@ -137,7 +137,12 @@ fn inline_links(inline: &Inline) -> Vec<InlineLink> {
                 .get(i)
                 .and_then(Option::as_deref)
                 .map(Arc::from);
-            (url.as_str().into(), label.replace('\t', " ").into(), title)
+            (
+                url.as_str().into(),
+                label.replace('\t', " ").into(),
+                title,
+                None,
+            )
         })
         .collect()
 }
@@ -243,7 +248,8 @@ impl Cx<'_, '_> {
             (None, None) => (w * zoom, h * zoom),
         };
         // 不超过一行的宽度，按比例缩小。
-        let fit = (room / w).min(1.0);
+        let edge = self.memo.image_edge.map_or(f32::INFINITY, f32::from);
+        let fit = (room / w).min(edge / w.max(h)).min(1.0);
         let (w, h) = bounded((w * fit).floor().max(1.0), (h * fit).floor().max(1.0));
         Some((path, w, h))
     }
@@ -507,7 +513,7 @@ impl Cx<'_, '_> {
     ) -> Flow {
         let (atoms, runs, paragraph) = self.atoms(inline, para, width);
         let lines = break_lines(&atoms, width);
-        let links = inline_links(inline);
+        let mut links = inline_links(inline);
         // 没有文字的段落（只有记号的列表项）仍记下原文位置，可编辑的预览中光标落在该行。
         // 光标所在的空段落按原文重新生成，没有对照，取段落的起点。
         let anchor = atoms
@@ -592,7 +598,7 @@ impl Cx<'_, '_> {
                 &mut pen,
                 baseline,
                 (top, height),
-                &links,
+                &mut links,
                 out,
             );
             if let Some(source) = anchor {
@@ -629,7 +635,7 @@ impl Cx<'_, '_> {
         pen: &mut f32,
         baseline: f32,
         (top, height): (f32, f32),
-        links: &[InlineLink],
+        links: &mut [InlineLink],
         out: &mut Vec<Item>,
     ) {
         let mut i = 0;
@@ -767,9 +773,10 @@ impl Cx<'_, '_> {
                 });
             }
             if st.link != 0
-                && let Some((url, text, title)) = links.get(st.link as usize - 1)
+                && let Some((url, text, title, first)) = links.get_mut(st.link as usize - 1)
             {
                 out.push(Item::Link {
+                    occurrence: *first.get_or_insert(out.len()),
                     rect: Rect::new(start, top, (end - start).max(1.0), height),
                     url: Arc::clone(url),
                     text: Some(Arc::clone(text)),

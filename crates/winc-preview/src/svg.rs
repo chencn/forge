@@ -40,6 +40,9 @@ pub use text::{FontMetrics, Glyph, Glyphs};
 ///
 /// 依据 CSS 2.1 对没有固有尺寸的可替换元素的规定：宽取 300 px，高取 150 px。
 const DEFAULT_SIZE: (f32, f32) = (300.0, 150.0);
+
+/// 没有指定颜色时 `currentColor` 的取值：不透明的黑色。
+const BLACK: [u8; 4] = [0, 0, 0, 255];
 /// `<use>` 嵌套引用的最大层数（层，取自调参），防止互相引用造成循环。
 const MAX_DEPTH: usize = 24;
 /// 最多绘制的形状数（个，取自调参）。
@@ -85,6 +88,58 @@ pub struct Drawing {
     pub missing: Vec<&'static str>,
 }
 
+impl Drawing {
+    /// 返回图元及其附属数据的堆空间上界，共享的资源按引用分别计量。
+    pub fn storage(&self) -> usize {
+        fn bytes<T>(v: &Vec<T>) -> usize {
+            v.capacity() * size_of::<T>()
+        }
+        fn clip(c: &Clip) -> usize {
+            32 + size_of::<Clip>()
+                + bytes(&c.shapes)
+                + c.shapes.iter().map(|(path, ..)| bytes(path)).sum::<usize>()
+                + c.clip.as_deref().map_or(0, clip)
+        }
+        fn mask(m: &MaskRef) -> usize {
+            32 + size_of::<MaskRef>()
+                + items(&m.items)
+                + clip(&m.region)
+                + m.mask.as_deref().map_or(0, mask)
+        }
+        fn paint(p: &Paint) -> usize {
+            match p {
+                Paint::Solid(_) => 0,
+                Paint::Gradient(g) => size_of::<Gradient>() + 64 + size_of_val(&*g.table),
+                Paint::Pattern(p) => size_of::<Pattern>() + 32 + items(&p.items),
+            }
+        }
+        fn items(list: &Vec<Item>) -> usize {
+            bytes(list)
+                + list
+                    .iter()
+                    .map(|item| match item {
+                        Item::Shape(s) => {
+                            bytes(&s.path)
+                                + s.fill.as_ref().map_or(0, |(p, _)| paint(p))
+                                + s.stroke.as_ref().map_or(0, |(p, style)| {
+                                    paint(p) + 32 + size_of_val(&*style.dashes)
+                                })
+                        }
+                        Item::Image(i) => 32 + size_of::<Pixels>() + bytes(&i.pixels.rgba),
+                        Item::Group(g) => {
+                            size_of::<Group>()
+                                + items(&g.items)
+                                + g.clip.as_deref().map_or(0, clip)
+                                + g.mask.as_deref().map_or(0, mask)
+                                + g.filter.as_ref().map_or(0, |f| 32 + f.storage())
+                        }
+                    })
+                    .sum::<usize>()
+        }
+        items(&self.items) + bytes(&self.missing)
+    }
+}
+
 /// 读取一张 SVG 用于预览。
 ///
 /// `base` 是 SVG 文件所在的目录，`<image>` 引用同目录的位图时从这里查找；
@@ -98,16 +153,38 @@ pub fn load(
     base: Option<&Path>,
     glyphs: Option<Arc<dyn Glyphs>>,
 ) -> Result<Picture, String> {
-    let drawing = Drawing::parse(text, base, glyphs)?;
-    Ok(Picture {
+    Ok(picture(Drawing::parse(text, base, glyphs)?, text.len()))
+}
+
+/// 读取 SVG，`currentColor` 取 `current`（RGBA）。未指定目录时不读取外部文件。
+///
+/// `glyphs` 提供文字所需的字形，为 `None` 时不绘制文字。
+///
+/// # Errors
+///
+/// XML 语法错误或根元素不是 `<svg>` 时返回原因。
+pub fn load_tinted(
+    text: &str,
+    base: Option<&Path>,
+    glyphs: Option<Arc<dyn Glyphs>>,
+    current: [u8; 4],
+) -> Result<Picture, String> {
+    Ok(picture(
+        Drawing::parse_tinted(text, base, glyphs, current)?,
+        text.len(),
+    ))
+}
+
+fn picture(drawing: Drawing, bytes: usize) -> Picture {
+    Picture {
         width: drawing.width.round().max(1.0) as u32,
         height: drawing.height.round().max(1.0) as u32,
         format: "SVG",
-        file_size: text.len() as u64,
+        file_size: bytes as u64,
         source: Source::Vector(Arc::new(drawing)),
         transparent: true,
         density: 1,
-    })
+    }
 }
 
 /// `preserveAspectRatio` 的解析结果：`viewBox` 如何放进视口。
@@ -363,9 +440,14 @@ struct Parser<'a, 'input> {
     patterns: usize,
     base: Option<PathBuf>,
     external_images: bool,
+    /// 页面图片对内嵌位图使用的像素上限。
+    image_limit: Option<u64>,
     /// 已解码的位图，按 `href` 索引：同一张图被多次引用（`<use>`）时只解码一次，内存中也只
     /// 保留一个副本。
     images: HashMap<&'a str, Option<Arc<Pixels>>>,
+    /// 调用方预先解码并共享的位图（如 PPTX 多页共用的母版背景图），优先按 `href` 命中，
+    /// 避免 base64 往返与重复解码。
+    preloaded: Option<&'a HashMap<String, Arc<Pixels>>>,
     /// `images` 中已解码的位图合计占用的字节数，上限见 [`Parser::image`]。
     image_bytes: u64,
     /// 已解析的渐变色标，按（含色标的渐变元素，透明度的二进制位，`currentColor`）索引：一个渐变
@@ -389,16 +471,51 @@ impl Drawing {
         base: Option<&Path>,
         glyphs: Option<Arc<dyn Glyphs>>,
     ) -> Result<Drawing, String> {
-        Self::parse_with_images(text, base, glyphs, true)
+        Self::parse_with_images(text, base, glyphs, true, BLACK, None, None)
     }
 
-    /// 解析只允许引用内嵌位图的 SVG 图标。
+    /// 解析 SVG 文本，`<image href="..."/>` 优先复用 `preloaded` 中已解码的位图且不读取外部文件。
+    ///
+    /// # Errors
+    ///
+    /// XML 语法错误或根元素不是 `<svg>` 时返回原因。
+    pub(crate) fn parse_preloaded(
+        text: &str,
+        glyphs: Option<Arc<dyn Glyphs>>,
+        preloaded: &HashMap<String, Arc<Pixels>>,
+    ) -> Result<Drawing, String> {
+        Self::parse_with_images(text, None, glyphs, false, BLACK, None, Some(preloaded))
+    }
+
+    /// 解析 SVG 图标，允许有界的内嵌位图（最多 256×256 像素），禁止外部资源引用。
     ///
     /// # Errors
     ///
     /// XML 语法错误或根元素不是 `<svg>` 时返回原因。
     pub fn parse_icon(text: &str) -> Result<Drawing, String> {
-        Self::parse_with_images(text, None, None, false)
+        Self::parse_with_images(text, None, None, false, BLACK, Some(64 * 1024), None)
+    }
+
+    /// 根元素继承的 `color` 取 `current`（RGBA），不指定目录时只允许内嵌位图。
+    ///
+    /// # Errors
+    ///
+    /// XML 语法错误或根元素不是 `<svg>` 时返回原因。
+    fn parse_tinted(
+        text: &str,
+        base: Option<&Path>,
+        glyphs: Option<Arc<dyn Glyphs>>,
+        current: [u8; 4],
+    ) -> Result<Drawing, String> {
+        Self::parse_with_images(
+            text,
+            base,
+            glyphs,
+            base.is_some(),
+            current,
+            Some(crate::image::PAGE_PIXELS),
+            None,
+        )
     }
 
     fn parse_with_images(
@@ -406,10 +523,14 @@ impl Drawing {
         base: Option<&Path>,
         glyphs: Option<Arc<dyn Glyphs>>,
         external_images: bool,
+        current: [u8; 4],
+        image_limit: Option<u64>,
+        preloaded: Option<&HashMap<String, Arc<Pixels>>>,
     ) -> Result<Drawing, String> {
         // 先展开 DOCTYPE 中的实体，之后的 XML 解析不支持 DTD（见 `dtd`）。
         let text = dtd::expand(text)?;
-        if crate::xml::nesting_exceeds(&text, crate::xml::MAX_NESTING) {
+        // 格式错误的 DOCTYPE 由解析器在读到时报错，其后的元素不会解析。
+        if crate::xml::checked_nesting_exceeds(&text, crate::xml::MAX_NESTING) == Some(true) {
             return Err(winc_i18n::t!(
                 "preview-svg-nesting-too-deep",
                 max = crate::xml::MAX_NESTING
@@ -467,7 +588,9 @@ impl Drawing {
             patterns: 0,
             base: base.map(Path::to_path_buf),
             external_images,
+            image_limit,
             images: HashMap::new(),
+            preloaded,
             image_bytes: 0,
             ramps: HashMap::new(),
             active: Vec::new(),
@@ -478,7 +601,11 @@ impl Drawing {
         }
 
         let mut items = Vec::new();
-        let props = parser.props(root, &Props::default());
+        let inherited = Props {
+            color: current,
+            ..Props::default()
+        };
+        let props = parser.props(root, &inherited);
         let own = parser.own(root);
         parser.children(root, &props, Affine::IDENTITY, &mut items, 0);
         // 根元素上的裁剪、蒙版、滤镜、透明度同样生效。

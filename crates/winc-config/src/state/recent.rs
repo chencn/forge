@@ -1,4 +1,4 @@
-//! 最近列表的打开时间、移除和别名。
+//! 最近列表的打开时间、移除和别名，以及命令面板中最近用过的条目。
 
 use super::{BTreeMap, Json, MAX_RECENT_FILES, Path, PathBuf, State};
 
@@ -13,7 +13,14 @@ pub(super) struct RecentDetails {
     aliases: BTreeMap<PathBuf, String>,
     /// 置顶的目录；它们在 [`State::recent`] 中排在最前面。
     pinned: Vec<PathBuf>,
+    /// 命令面板中最近用过的条目的标识，最近的在前，不重复。
+    commands: Vec<String>,
 }
+
+/// 记录的命令面板条目数上限（个）。
+///
+/// 多于面板列出的条数：当前不可用的条目不列出但仍占用名额，被更新的条目挤出上限后才移除。
+const MAX_RECENT_COMMANDS: usize = 50;
 
 /// 别名最多保留的字符数（个）：足够写下一个项目名，又不会把列表行撑得过长。
 const ALIAS_LENGTH: usize = 128;
@@ -26,12 +33,44 @@ impl State {
         self.assign_badges();
     }
 
-    /// 清空最近目录和最近文件；现场、上次的目录和别名都保留。
+    /// 移除启动时查出已不存在的目录和文件。打开时间与检查前不同的条目已重新打开，予以保留。
+    /// 置顶的目录和各目录的现场不受影响。
+    pub fn remove_missing_recents(
+        &mut self,
+        folders: &BTreeMap<PathBuf, Option<u64>>,
+        files: &BTreeMap<PathBuf, Option<u64>>,
+    ) {
+        let details = &self.recent_details;
+        self.recent.retain(|path| {
+            details.pinned.contains(path)
+                || folders.get(path) != Some(&details.folder_times.get(path).copied())
+        });
+        self.recent_files
+            .retain(|path| files.get(path) != Some(&details.file_times.get(path).copied()));
+        self.prune_recent_details();
+        self.assign_badges();
+    }
+
+    /// 清空最近目录、最近文件和最近用过的命令。现场、上次的目录和别名都保留。
     pub fn clear_recent(&mut self) {
         self.recent.clear();
         self.recent_files.clear();
+        self.recent_details.commands.clear();
         self.prune_recent_details();
         self.assign_badges();
+    }
+
+    /// 返回命令面板中最近用过的条目的标识，最近的在前，其中可能有当前不存在的条目。
+    pub fn recent_commands(&self) -> &[String] {
+        &self.recent_details.commands
+    }
+
+    /// 把命令面板中标识为 `id` 的条目记为最近用过的一条，超过上限时丢掉最旧的。
+    pub fn remember_command(&mut self, id: &str) {
+        let commands = &mut self.recent_details.commands;
+        commands.retain(|known| known != id);
+        commands.insert(0, id.to_owned());
+        commands.truncate(MAX_RECENT_COMMANDS);
     }
 
     /// 返回最近目录（`folder` 为 `true` 时）或最近文件 `path` 的打开时间；旧记录没有时间。
@@ -142,9 +181,13 @@ impl State {
             let session = state.session_for(path);
             session.map(|s| (s.folders.len(), s.name.clone()))
         };
+        let (details, old) = (&self.recent_details, &previous.recent_details);
         self.recent != previous.recent
             || self.recent_files != previous.recent_files
-            || self.recent_details != previous.recent_details
+            || details.folder_times != old.folder_times
+            || details.file_times != old.file_times
+            || details.aliases != old.aliases
+            || details.pinned != old.pinned
             || (self.recent.iter()).any(|path| group(self, path) != group(previous, path))
     }
 
@@ -201,6 +244,13 @@ impl State {
             .filter_map(Json::as_str)
             .map(PathBuf::from)
             .collect();
+        let commands = root.get("recentCommands").and_then(Json::as_array);
+        for id in commands.into_iter().flatten().filter_map(Json::as_str) {
+            let known = &mut self.recent_details.commands;
+            if known.len() < MAX_RECENT_COMMANDS && !known.iter().any(|each| each == id) {
+                known.push(id.to_owned());
+            }
+        }
         self.prune_recent_details();
         // 手工修改过的文件里置顶的目录可能没排在前面：理顺，保持各自原有的先后。
         let pins = &self.recent_details.pinned;
@@ -228,6 +278,10 @@ impl State {
                 .map(|p| Json::String(key(p)))
                 .collect();
             fields.push(("recentPinned", Json::Array(pinned)));
+        }
+        if !details.commands.is_empty() {
+            let commands = details.commands.iter().cloned().map(Json::String);
+            fields.push(("recentCommands", Json::Array(commands.collect())));
         }
         if !details.aliases.is_empty() {
             let name = |(path, name): (&PathBuf, &String)| (key(path), Json::String(name.clone()));

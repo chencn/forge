@@ -9,7 +9,7 @@ use super::*;
 use crate::app::{Focus, OutlineTarget, ResultRow, SyncState};
 use crate::layout::{
     PANEL_CHEVRON, PANEL_LEFT, PANEL_TEXT, PanelButton, PanelParts, PanelTool, RowAction,
-    SearchButton, row_actions,
+    SearchButton, SidebarView, row_actions,
 };
 
 mod overflow;
@@ -63,8 +63,8 @@ pub(super) fn draw_panel(app: &mut App, frame: &mut Frame<'_>) -> Option<Rect> {
         let mut query = std::mem::take(&mut app.panels.global.query);
         let mut replace = std::mem::take(&mut app.panels.global.replace);
         let wraps = (
-            wrap_area_field(app, frame, width, &mut query, query_focused),
-            wrap_area_field(app, frame, width, &mut replace, replace_focused),
+            wrap_ui_area(app, frame, width, &mut query, query_focused),
+            wrap_ui_area(app, frame, width, &mut replace, replace_focused),
         );
         app.panels.global.query = query;
         app.panels.global.replace = replace;
@@ -195,7 +195,7 @@ fn draw_panel_inputs(
     };
     let area = lines(parts.query_text_area(), query_h);
     let mut caret = frame.within(parts.query, |frame| {
-        draw_area_field(
+        draw_ui_area(
             app,
             frame,
             area,
@@ -246,7 +246,7 @@ fn draw_panel_inputs(
                     replace_h,
                 );
                 let c = frame.within(parts.replace, |frame| {
-                    draw_area_field(
+                    draw_ui_area(
                         app,
                         frame,
                         area,
@@ -318,11 +318,15 @@ fn draw_panel_inputs(
                     let c = draw_bar_field(app, frame, area, field, placeholder, focused);
                     caret = caret.or(c);
                 }
-                // 文件掩码开关：掩码有内容且应用时用强调色；关掉时文字留着，淡色。
+                // 文件掩码开关：打开时有底色，掩码有内容时再用强调色。关掉时文字留着。
                 let button = parts.mask_toggle;
-                let on = g.mask_applied();
-                draw_button(frame, p, button, panel, hovered(PanelButton::Mask), on);
-                let color = if on { p.accent } else { p.text_muted };
+                let hover = hovered(PanelButton::Mask);
+                draw_button(frame, p, button, panel, hover, !g.mask_off);
+                let color = if g.mask_applied() {
+                    p.accent
+                } else {
+                    p.text_muted
+                };
                 icons::wildcard(frame, center(button), color, panel);
                 // 没有打开目录时两个开关宽度为 0，不绘制（见 `PanelParts::new`）。
                 if folder {
@@ -661,7 +665,7 @@ fn draw_file_row(
     let Some(text) = file_text(app, f) else {
         return;
     };
-    draw_file_icon(frame, p, (row.x + PANEL_LEFT, cy), text.name, clip);
+    draw_file_icon(frame, app, (row.x + PANEL_LEFT, cy), text.name, clip);
     let x = row.x + PANEL_TEXT;
 
     // 右端的匹配数绘制为与按钮同高的胶囊；文字的右边界按胶囊计算，悬停时保持不变。
@@ -824,6 +828,7 @@ pub(in crate::view) fn tooltip(app: &App) -> Option<(Rect, String)> {
             let rect = app.hits.problems.iter().find(|(_, i)| *i == index)?.0;
             Some((rect, app.problem_tip(index)?))
         }
+        Hover::Status(crate::app::StatusItem::Plugin(serial)) => app.code_status_tooltip(serial),
         Hover::Status(item @ crate::app::StatusItem::Debug) => {
             let rect = app.hits.status.iter().find(|(_, i)| *i == item)?.0;
             let label = app.debug_name().map_or_else(
@@ -887,6 +892,10 @@ pub(in crate::view) fn tooltip(app: &App) -> Option<(Rect, String)> {
                 None => t!("workspace-start-remote").to_owned(),
             };
             Some((rect, with_key(&label, Some(Action::RemoteConnect))))
+        }
+        Hover::Status(item @ crate::app::StatusItem::PluginPanel(at)) => {
+            let rect = app.hits.status.iter().find(|(_, i)| *i == item)?.0;
+            Some((rect, app.plugin_panel_page_title(at)?))
         }
         Hover::Status(item @ crate::app::StatusItem::Position) => {
             let rect = app.hits.status.iter().find(|(_, i)| *i == item)?.0;
@@ -1080,6 +1089,14 @@ pub(in crate::view) fn tooltip(app: &App) -> Option<(Rect, String)> {
             };
             Some((rect, label.to_owned()))
         }
+        Hover::MarkdownToc(target @ crate::app::preview::markdown::TocTarget::Heading(i)) => {
+            if !app.hits.markdown_toc_ellipsized.contains(&i) {
+                return None;
+            }
+            let rect = app.hits.markdown_toc.iter().find(|(_, t)| *t == target)?.0;
+            let title = app.preview.markdown.toc_titles.as_ref()?.titles.get(i)?;
+            Some((rect, title.text.clone()))
+        }
         Hover::Outline(target @ OutlineTarget::FoldAll) => {
             let rect = app.hits.outline.iter().find(|(_, t)| *t == target)?.0;
             let label = if app.outline_any_expanded() {
@@ -1126,23 +1143,37 @@ pub(in crate::view) fn tooltip(app: &App) -> Option<(Rect, String)> {
                 return Some((rect, t!("workspace-tip-git-refresh").to_owned()));
             }
             if target == CommitTarget::CollapseAll {
-                return Some((rect, t!("menu-commit-collapse-all").to_owned()));
+                let label = if app.commit_all_collapsed() {
+                    t!("menu-commit-expand-all")
+                } else {
+                    t!("menu-commit-collapse-all")
+                };
+                return Some((rect, label.to_owned()));
             }
             Some((rect, t!("workspace-tip-more-actions").to_owned()))
         }
         Hover::Merge(target) => super::git::merge::tooltip(app, target),
-        // 附属工作树：写明是哪个仓库的工作树、在哪里（项目名写的是工作树自己的目录名）。
+        // 附属工作树或远程项目：工作树写明所属仓库和路径；远程项目写完整项目名与主机标记。
         Hover::ProjectName => {
-            let main = app.git.main_worktree()?;
-            let root = app.git.root.as_deref()?;
-            let name = crate::app::git::worktree::worktree_name(main);
-            let path = winc_editor::display_path(root, None);
-            let tip = t!("workspace-tip-worktree-of", name = name, path = path);
-            Some((app.hits.project, tip))
+            if let Some(main) = app.git.main_worktree()
+                && let Some(root) = app.git.root.as_deref()
+            {
+                let name = crate::app::git::worktree::worktree_name(main);
+                let path = winc_editor::display_path(root, None);
+                let tip = t!("workspace-tip-worktree-of", name = name, path = path);
+                return Some((app.hits.project, tip));
+            }
+            if let Some(ws) = app.editor.workspace.as_ref()
+                && winc_backend::is_remote(&ws.root)
+            {
+                return Some((app.hits.project, ws.name.clone()));
+            }
+            None
         }
         Hover::RulerChange(hunk) => app.ruler_tip(hunk),
         Hover::Blame(line) => app.blame_tip(line),
         Hover::InlineBlame(line) => app.inline_blame_tip(line),
+        Hover::PluginNote(key) => app.plugin_note_tip(key),
         Hover::LatexStatus => Some((app.hits.latex_status, app.latex_status_tip()?)),
         Hover::LatexProblem(line) => app.latex_problem_tip(line),
         Hover::Change(target) => {
@@ -1254,11 +1285,13 @@ pub(in crate::view) fn tooltip(app: &App) -> Option<(Rect, String)> {
                 ));
             }
             let title = doc.name();
-            let path = (doc.path.as_deref()).or_else(|| {
-                doc.diff
-                    .as_deref()
-                    .and_then(winc_editor::diff_view::DiffView::file_path)
-            });
+            let path = (doc.path.as_deref())
+                .or_else(|| {
+                    doc.diff
+                        .as_deref()
+                        .and_then(winc_editor::diff_view::DiffView::file_path)
+                })
+                .or_else(|| app.plugin_page_file(doc.id));
             let label = match path.and_then(std::path::Path::parent) {
                 Some(dir) => format!("{title}\n{}", winc_editor::display_path(dir, None)),
                 // 没有对应文件的标签（未命名文件、日志等）只在名称被截短时提示完整名称。
@@ -1266,6 +1299,15 @@ pub(in crate::view) fn tooltip(app: &App) -> Option<(Rect, String)> {
                 None => return None,
             };
             Some((hit.tab, label))
+        }
+        Hover::TabNav(forward) => {
+            let [back, fwd] = app.tabs.nav?;
+            let (rect, action) = if forward {
+                (fwd, Action::GoForward)
+            } else {
+                (back, Action::GoBack)
+            };
+            Some((rect, with_key(action.title(), Some(action))))
         }
         Hover::TabList => Some((app.tabs.list?, t!("workspace-tip-all-tabs").to_owned())),
         Hover::Rail(button) => {
@@ -1275,6 +1317,18 @@ pub(in crate::view) fn tooltip(app: &App) -> Option<(Rect, String)> {
                 .find(|(_, b)| *b == button)?
                 .0;
             Some((rect, app.rail_tip(button)))
+        }
+        Hover::ViewTab(view) => {
+            let rect = app.sidebar_tabs().find(|(_, v)| *v == view)?.0;
+            let label = match (view, app.commit_count_text()) {
+                (SidebarView::Commit, Some(count)) => {
+                    let name = t!("workspace-tip-commit-changes", count = count);
+                    with_key(&name, Some(Action::ShowCommit))
+                }
+                (SidebarView::Plugin(id), _) => app.plugin_view_title(id),
+                _ => view.label(),
+            };
+            Some((rect, label))
         }
         Hover::Panel(PanelButton::Tool(tool)) => {
             let parts = app.panel_parts();
@@ -1341,13 +1395,13 @@ pub(in crate::view) fn tooltip(app: &App) -> Option<(Rect, String)> {
         }
         Hover::RowAction(index, action) => {
             let (replace, dismiss) = app.result_actions(index);
-            let is_file = matches!(
+            let whole = matches!(
                 app.panels.global.rows().get(index),
-                Some(ResultRow::File(_))
+                Some(ResultRow::Dir(_) | ResultRow::File(_))
             );
             match action {
                 RowAction::Replace => {
-                    let label = if is_file {
+                    let label = if whole {
                         t!("workspace-search-row-replace-all")
                     } else {
                         t!("workspace-search-row-replace")

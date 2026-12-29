@@ -88,7 +88,12 @@ fn the_end_of_the_operation_forgets_the_password_and_closes_the_dialog() {
     app.git.branch.password = Some((Asker::Remote, "s".into(), "p".into()));
     app.end_remote_questions();
     assert_eq!(app.git.branch.password, None);
-    assert!(!app.git.branch.declined);
+    assert!(
+        !app.git
+            .branch
+            .declined
+            .load(std::sync::atomic::Ordering::Relaxed)
+    );
 }
 
 #[test]

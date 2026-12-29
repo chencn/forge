@@ -160,28 +160,37 @@ impl SheetFilter {
             .collect()
     }
 
-    /// 计算应用筛选与排序后的可见行号列表；未启用任何筛选和排序（或仅有表头行）时返回 `None`。
+    /// 计算应用筛选与排序后的可见行号列表；未启用任何筛选和排序（或没有数据行）时返回 `None`。
     ///
-    /// 返回的列表始终以第 0 行（表头）开头，其余为满足全部列筛选条件并按排序规则排列的数据行号。
+    /// 无独立列头时返回列表以第 0 行（表头）开头，其余为满足全部列筛选条件并按排序规则排列的数据行号；
+    /// 有独立列头（如 SQLite）时全部行均为数据行。
     pub fn compute_rows(&self, sheet: &Sheet) -> Option<Vec<usize>> {
-        if !self.is_active() || sheet.row_count() <= 1 {
+        let start = sheet.data_start_row();
+        if !self.is_active() || sheet.row_count() <= start {
             return None;
         }
         let active = self.active_columns(None);
         let mut rows = Vec::with_capacity(sheet.row_count());
-        rows.push(0);
-        for r in 1..sheet.row_count() {
+        for r in 0..start {
+            rows.push(r);
+        }
+        for r in start..sheet.row_count() {
             if row_matches(sheet, r, &active) {
                 rows.push(r);
             }
         }
 
         if let Some((sort_col, order)) = self.sort
-            && rows.len() > 2
+            && rows.len() > start + 1
         {
-            rows[1..].sort_by(|&a, &b| {
-                compare_cells(sheet.cell(a, sort_col), sheet.cell(b, sort_col), order)
-            });
+            let mut keyed: Vec<(SortKey<'_>, usize)> = rows[start..]
+                .iter()
+                .map(|&row| (SortKey::new(sheet.cell(row, sort_col)), row))
+                .collect();
+            keyed.sort_by(|(a, _), (b, _)| a.compare(b, order));
+            for (slot, (_, row)) in rows[start..].iter_mut().zip(keyed) {
+                *slot = row;
+            }
         }
         Some(rows)
     }
@@ -206,14 +215,15 @@ pub struct UniqueValues {
 ///
 /// 遵循其他列的生效筛选（级联筛选），但忽略 `column` 自身的筛选，以便用户随时重新勾选被排除的值。
 pub fn unique_values(sheet: &Sheet, column: usize, filter: &SheetFilter) -> UniqueValues {
-    if sheet.row_count() <= 1 {
+    let start = sheet.data_start_row();
+    if sheet.row_count() <= start {
         return UniqueValues::default();
     }
     let others = filter.active_columns(Some(column));
 
     let mut counts: HashMap<&str, usize> = HashMap::new();
     let mut truncated = false;
-    for r in 1..sheet.row_count() {
+    for r in start..sheet.row_count() {
         if !row_matches(sheet, r, &others) {
             continue;
         }
@@ -227,11 +237,15 @@ pub fn unique_values(sheet: &Sheet, column: usize, filter: &SheetFilter) -> Uniq
         }
     }
 
-    let mut items: Vec<(String, usize)> = counts
+    let mut keyed: Vec<(SortKey<'_>, &str, usize)> = counts
         .into_iter()
-        .map(|(text, count)| (text.to_owned(), count))
+        .map(|(text, count)| (SortKey::new(text), text, count))
         .collect();
-    items.sort_by(|(a, _), (b, _)| compare_cells(a, b, SortOrder::Ascending));
+    keyed.sort_by(|(a, ..), (b, ..)| a.compare(b, SortOrder::Ascending));
+    let items = keyed
+        .into_iter()
+        .map(|(_, text, count)| (text.to_owned(), count))
+        .collect();
     UniqueValues { items, truncated }
 }
 
@@ -250,27 +264,46 @@ pub fn parse_numeric(text: &str) -> Option<f64> {
     parsed.filter(|v| v.is_finite())
 }
 
-/// 比较两个单元格文字：空白格始终排在末尾；两者均为数值时按数值大小，否则按不区分大小写的字典序。
-fn compare_cells(a: &str, b: &str, order: SortOrder) -> Ordering {
-    let ta = a.trim();
-    let tb = b.trim();
-    match (ta.is_empty(), tb.is_empty()) {
-        (true, true) => return Ordering::Equal,
-        (true, false) => return Ordering::Greater,
-        (false, true) => return Ordering::Less,
-        (false, false) => {}
+/// 单元格文字的排序键，排序前每格只计算一次。
+enum SortKey<'a> {
+    /// 数值。
+    Number(f64),
+    /// 小写化的文字和去掉两端空白的原文。
+    Text(String, &'a str),
+    /// 空白格。
+    Blank,
+}
+
+impl<'a> SortKey<'a> {
+    fn new(cell: &'a str) -> Self {
+        let text = cell.trim();
+        if text.is_empty() {
+            Self::Blank
+        } else if let Some(number) = parse_numeric(text) {
+            Self::Number(number)
+        } else {
+            Self::Text(text.to_lowercase(), text)
+        }
     }
-    let cmp = match (parse_numeric(ta), parse_numeric(tb)) {
-        (Some(na), Some(nb)) => na.total_cmp(&nb),
-        _ => ta
-            .chars()
-            .flat_map(char::to_lowercase)
-            .cmp(tb.chars().flat_map(char::to_lowercase))
-            .then_with(|| ta.cmp(tb)),
-    };
-    match order {
-        SortOrder::Ascending => cmp,
-        SortOrder::Descending => cmp.reverse(),
+
+    /// 按 `order` 比较：空白格始终排在末尾，升序时数值在文字之前，文字按不区分大小写的字典序。
+    ///
+    /// 数值与文字不按字典序互相比较：`9 < 10`、`10 < 1a`、`1a < 9` 会成环，标准库的排序遇到
+    /// 这样的顺序会 panic。
+    fn compare(&self, other: &Self, order: SortOrder) -> Ordering {
+        let cmp = match (self, other) {
+            (Self::Blank, Self::Blank) => return Ordering::Equal,
+            (Self::Blank, _) => return Ordering::Greater,
+            (_, Self::Blank) => return Ordering::Less,
+            (Self::Number(a), Self::Number(b)) => a.total_cmp(b),
+            (Self::Number(_), Self::Text(..)) => Ordering::Less,
+            (Self::Text(..), Self::Number(_)) => Ordering::Greater,
+            (Self::Text(a, raw_a), Self::Text(b, raw_b)) => a.cmp(b).then_with(|| raw_a.cmp(raw_b)),
+        };
+        match order {
+            SortOrder::Ascending => cmp,
+            SortOrder::Descending => cmp.reverse(),
+        }
     }
 }
 

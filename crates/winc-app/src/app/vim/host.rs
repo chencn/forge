@@ -4,7 +4,7 @@ use crate::app::scroll::set_scroll_line;
 use std::ops::Range;
 
 use winc_core::{Change, Indent, Lines, Selection};
-use winc_editor::{Command, Content, Document, FoldCommand, ModalPattern};
+use winc_editor::{Command, Content, Document, FoldCommand, ModalLine, ModalPattern};
 use winc_vim::Scroll;
 use winc_vim::{AppCommand, Fold, Host, HostOption, Indentation, Input, Message, Place, Query};
 
@@ -65,17 +65,22 @@ pub(super) enum Deferred {
     PreviewScroll(f32),
 }
 
-/// Vim 层对剪贴板的访问。
-pub(super) struct Clip<'a>(pub(super) &'a mut crate::app::editor::clipboard::Clipboard);
+/// Vim 层对剪贴板的访问；第二个字段为假时（如 `winc/sendKeys`）静默禁止读写系统剪贴板。
+pub(super) struct Clip<'a>(
+    pub(super) &'a mut crate::app::editor::clipboard::Clipboard,
+    pub(super) bool,
+);
 
 impl Clip<'_> {
     fn get(&mut self) -> Option<String> {
-        self.0.text()
+        self.1.then(|| self.0.text()).flatten()
     }
 
     /// 把 `text` 写入剪贴板；以换行结尾的文本按整行记录。
     fn set(&mut self, text: &str) {
-        self.0.set_text(text.to_owned(), text.ends_with('\n'));
+        if self.1 {
+            self.0.set_text(text.to_owned(), text.ends_with('\n'));
+        }
     }
 }
 
@@ -88,6 +93,8 @@ pub(super) struct DocHost<'a> {
     pub(super) messages: Vec<Message>,
     /// 最近一次查找的模式及其编译结果。
     pub(super) pattern: &'a mut Option<(Query, ModalPattern)>,
+    /// 本次按键中最近一次按分组匹配的行。
+    pub(super) matched: Option<ModalLine>,
     /// 处理结束后由应用执行的动作。
     pub(super) deferred: Vec<Deferred>,
     /// 在可编辑的 Markdown 预览中时为预览的排版，显示行与滚动按排版计算。
@@ -169,6 +176,10 @@ impl Host for DocHost<'_> {
             _ => self.doc.set_selections(selections, primary),
         }
         self.doc.goal_cell = None;
+    }
+
+    fn max_selections(&self) -> usize {
+        winc_editor::MAX_CURSORS
     }
 
     fn apply(&mut self, changes: Vec<Change>, before: usize, after: usize) -> bool {
@@ -288,11 +299,20 @@ impl Host for DocHost<'_> {
         }
     }
 
-    fn find(&mut self, query: &Query, from: usize, forward: bool) -> Option<(usize, usize)> {
-        self.compiled(query)?;
+    fn prepare_query(&mut self, query: &Query) -> bool {
+        if self.compiled(query).is_none() {
+            return false;
+        }
         let highlight = Deferred::Highlight(query.clone());
         if !self.deferred.contains(&highlight) {
             self.deferred.push(highlight);
+        }
+        true
+    }
+
+    fn find(&mut self, query: &Query, from: usize, forward: bool) -> Option<(usize, usize)> {
+        if !self.prepare_query(query) {
+            return None;
         }
         let (_, pattern) = self.pattern.as_ref()?;
         self.doc.find_modal(pattern, from, forward)
@@ -443,7 +463,7 @@ impl Host for DocHost<'_> {
     fn find_groups(&mut self, query: &Query, from: usize) -> Option<Vec<Option<(usize, usize)>>> {
         self.compiled(query)?;
         let (_, pattern) = self.pattern.as_ref()?;
-        self.doc.match_modal(pattern, from)
+        self.doc.match_modal(pattern, from, &mut self.matched)
     }
 
     fn track(&mut self, positions: Vec<usize>) {

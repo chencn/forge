@@ -1,93 +1,105 @@
-//! 终端标签的拆分：一个标签里并排几个终端，面板在下方时左右排，在右侧时上下排。
+//! 终端标签的拆分：一个标签里可以左右、上下拆分终端。
 //!
 //! 前台的终端占的那一块就是终端的内容区域（`App::terminal_content_card`），其余终端绘制、
 //! 滚动时临时换到前台（[`App::with_terminal_pane`]）。
 
+use super::split_layout::{PaneDivider, PaneGeometry, PaneLayout};
 use super::*;
 use crate::app::Hover;
-use crate::app::workspace::panes::{DIVIDER, GRIP};
+use crate::app::workspace::panes::DIVIDER;
 
 /// 拆分的终端最小的宽度（上下排时为终端区的高度，逻辑像素）：拖动分隔线时不再缩小。
 ///
 /// 取自调参：约容纳十个字符或四行，窄到这里已无法正常使用。
 const PANE_MIN: f32 = 80.0;
 
-/// 按份额 `shares`（见 `TermTab::share`）把整块内容区域 `card` 分给各终端；`column` 为真时上下排。
-///
-/// 上下排时分的是标签栏以下的部分，每一块往上多出一截，使 `header_height` 量出的标签栏正好
-/// 盖住这一截，网格从各自那一块的终端区开始。
-pub(crate) fn pane_cards(card: Rect, shares: &[f32], column: bool) -> Vec<Rect> {
-    let n = shares.len().max(1);
-    let gaps = DIVIDER * (n - 1) as f32;
-    let header = if column { header_height(card) } else { 0.0 };
-    let (start, length) = match column {
-        false => (card.x, card.w),
-        true => (card.y + header, card.h - header),
-    };
-    let room = (length - gaps).max(0.0);
-    let total: f32 = shares.iter().sum();
-    let fraction = |s: f32| {
-        if total > 0.0 {
-            s / total
-        } else {
-            1.0 / n as f32
+impl TermTab {
+    /// 把排列中的第 `at` 个终端换到前台，布局仍属于整个标签。
+    pub(in crate::app) fn rotate_pane(&mut self, at: usize) {
+        let Some(mut split) = self.split.take() else {
+            return;
+        };
+        let at = at.min(split.others.len());
+        if at != split.at {
+            let other = at - usize::from(at > split.at);
+            let next = split.others.remove(other);
+            let parked = split.at - usize::from(at < split.at);
+            split.others.insert(parked, std::mem::replace(self, next));
+            split.at = at;
         }
-    };
-    let mut at = start;
-    (0..n)
-        .map(|i| {
-            let last = i + 1 == n;
-            let size = match last {
-                true => (start + length - at).max(0.0),
-                false => (room * fraction(shares.get(i).copied().unwrap_or(1.0))).floor(),
-            };
-            let rect = match column {
-                false => Rect::new(at, card.y, size, card.h),
-                true if i == 0 => Rect::new(card.x, card.y, card.w, size + header),
-                true => {
-                    // 下面几块离窗口顶栏远，标签栏是 `HEADER` 高；离得近时两种算法都取顶栏的高度。
-                    let lift = header_height(Rect::new(card.x, at - HEADER, card.w, 0.0));
-                    Rect::new(card.x, at - lift, card.w, size + lift)
-                }
-            };
-            at += size + DIVIDER;
-            rect
-        })
-        .collect()
+        self.split = Some(split);
+    }
+
+    /// 当前终端的后面插入一个新 shell，新的 shell 成为前台。
+    pub(in crate::app) fn insert_pane(&mut self, tab: TermTab, axis: Option<Axis>) {
+        let mut old = std::mem::replace(self, tab);
+        let mut split = old.split.take().unwrap_or_else(|| {
+            Box::new(TermSplit {
+                others: Vec::new(),
+                at: 0,
+                layout: PaneLayout::Pane(old.id),
+            })
+        });
+        split.layout.insert(old.id, self.id, axis);
+        split.others.insert(split.at, old);
+        split.at += 1;
+        self.split = Some(split);
+    }
+
+    /// 前台终端所在的一行或一列恢复平分，`dock_column` 为默认拆分当前是否上下排列。
+    pub(super) fn even_panes(&mut self, dock_column: bool) {
+        if let Some(split) = &mut self.split {
+            split.layout.even(self.id, dock_column);
+        }
+    }
+
+    pub(super) fn remove_pane(&mut self, id: u16) {
+        if self.id == id {
+            let at = self.pane_at();
+            self.rotate_pane(if at + 1 < self.pane_count() {
+                at + 1
+            } else {
+                at - 1
+            });
+        }
+        let split = self.split.as_mut().expect("拆分过的终端");
+        let at = split
+            .others
+            .iter()
+            .position(|pane| pane.id == id)
+            .expect("按编号找到的终端");
+        split.others.remove(at);
+        split.at -= usize::from(at < split.at);
+        split.layout.remove(id);
+        if split.others.is_empty() {
+            self.split = None;
+        }
+    }
 }
 
 impl App {
-    /// 当前标签各终端之间的分隔线；没有拆分时为空。
-    pub(crate) fn terminal_pane_dividers(&self) -> Vec<Rect> {
-        let Some(tab) = self.terminal.tab().filter(|t| t.pane_count() > 1) else {
-            return Vec::new();
-        };
-        let card = self.terminal_whole_card();
-        let column = self.terminal_group_right();
-        let cards = pane_cards(card, &tab.pane_shares(), column);
-        let header = header_height(card);
-        (cards.windows(2))
-            .map(|pair| match column {
-                false => Rect::new(pair[0].right(), card.y + header, DIVIDER, card.h - header),
-                true => Rect::new(card.x, pair[0].bottom(), card.w, DIVIDER),
+    pub(super) fn terminal_pane_geometry(&self) -> PaneGeometry {
+        self.terminal
+            .tab()
+            .and_then(|tab| tab.split.as_ref())
+            .map_or_else(PaneGeometry::default, |split| {
+                split
+                    .layout
+                    .geometry(self.terminal_whole_card(), self.terminal_group_right())
             })
-            .collect()
     }
 
-    /// 当前标签中 `(x, y)` 所在的分隔线：第几条（第 `n` 个与第 `n + 1` 个终端之间）。可拖动的范围
-    /// 是分隔线两侧各放宽 [`GRIP`]；被浮层遮住或该处未显示当前终端时为 `None`。
+    pub(crate) fn terminal_pane_dividers(&self) -> Vec<PaneDivider> {
+        self.terminal_pane_geometry().dividers
+    }
+
     pub(in crate::app) fn terminal_split_at(&self, x: f32, y: f32) -> Option<usize> {
         if !self.terminal_shown_at(x, y) {
             return None;
         }
-        let column = self.terminal_group_right();
-        self.terminal_pane_dividers().iter().position(|line| {
-            let grip = match column {
-                false => Rect::new(line.x - GRIP, line.y, line.w + 2.0 * GRIP, line.h),
-                true => Rect::new(line.x, line.y - GRIP, line.w, line.h + 2.0 * GRIP),
-            };
-            grip.contains(x, y)
-        })
+        self.terminal_pane_dividers()
+            .iter()
+            .position(|d| d.hit(x, y))
     }
 
     /// 正被悬停或拖动的分隔线（见 [`Self::terminal_split_at`]）。
@@ -102,59 +114,28 @@ impl App {
     /// 把第 `index` 条分隔线拖到 `(x, y)`：两侧的终端重新分配它们合起来的大小，各自不小于
     /// [`PANE_MIN`]，其余终端不变。
     pub(in crate::app) fn drag_terminal_split(&mut self, index: usize, (x, y): (f32, f32)) {
-        let Some(mut shares) = self.terminal.tab().map(TermTab::pane_shares) else {
-            return;
-        };
-        if index + 1 >= shares.len() {
-            return;
+        let dividers = self.terminal_pane_dividers();
+        let Some(d) = dividers.get(index) else { return };
+        let size = d.end - d.start - DIVIDER;
+        if size >= PANE_MIN * 2.0 {
+            let at = if d.column { y } else { x };
+            let first = (at - d.start).clamp(PANE_MIN, size - PANE_MIN);
+            self.set_terminal_split(index, first / size);
         }
-        let (card, column) = (self.terminal_whole_card(), self.terminal_group_right());
-        let cards = pane_cards(card, &shares, column);
-        let (start, end, at) = match column {
-            false => (cards[index].x, cards[index + 1].right(), x),
-            true => {
-                let top = cards[index].y + header_height(cards[index]);
-                (top, cards[index + 1].bottom(), y)
-            }
-        };
-        let size = end - start - DIVIDER;
-        if size < PANE_MIN * 2.0 {
-            return;
-        }
-        let first = (at - start).clamp(PANE_MIN, size - PANE_MIN);
-        let pair = shares[index] + shares[index + 1];
-        shares[index] = pair * first / size;
-        shares[index + 1] = pair - shares[index];
-        self.set_terminal_shares(&shares);
     }
 
-    /// 双击第 `index` 条分隔线：两侧的终端平分它们合起来的大小。
     pub(in crate::app) fn reset_terminal_split(&mut self, index: usize) {
-        let Some(mut shares) = self.terminal.tab().map(TermTab::pane_shares) else {
-            return;
-        };
-        if index + 1 >= shares.len() {
-            return;
-        }
-        let half = (shares[index] + shares[index + 1]) / 2.0;
-        shares[index] = half;
-        shares[index + 1] = half;
-        self.set_terminal_shares(&shares);
+        self.set_terminal_split(index, 0.5);
     }
 
-    /// 按排列顺序设置当前标签各终端的份额 `shares`，并重新排版。
-    fn set_terminal_shares(&mut self, shares: &[f32]) {
-        let index = self.terminal.active;
-        if index >= self.terminal.tabs.len() {
-            return;
+    fn set_terminal_split(&mut self, mut index: usize, fraction: f32) {
+        let dock_column = self.terminal_group_right();
+        if let Some(split) = self.terminal.tab_mut().and_then(|tab| tab.split.as_mut())
+            && split.layout.resize(&mut index, fraction, dock_column)
+        {
+            self.relayout();
+            self.request_redraw();
         }
-        let (mut all, at) = self.terminal.take_group(index);
-        for (tab, &share) in all.iter_mut().zip(shares) {
-            tab.share = share;
-        }
-        self.terminal.put_group(index, all, at);
-        self.relayout();
-        self.request_redraw();
     }
 
     /// 当前标签中 `(x, y)` 所在的、不在前台的终端的位置；被浮层遮住或该处未显示当前终端时为
@@ -164,14 +145,11 @@ impl App {
             return None;
         }
         let tab = self.terminal.tab().filter(|t| t.pane_count() > 1)?;
-        let card = self.terminal_whole_card();
-        let cards = pane_cards(card, &tab.pane_shares(), self.terminal_group_right());
-        let inside = |c: &Rect| {
-            let header = header_height(*c);
-            let body = Rect::new(c.x, c.y + header, c.w, c.h - header);
-            body.contains(x, y)
-        };
-        let at = cards.iter().position(inside)?;
+        let at = self
+            .terminal_pane_geometry()
+            .bodies
+            .iter()
+            .position(|body| body.contains(x, y))?;
         (at != tab.pane_at()).then_some(at)
     }
 
@@ -196,8 +174,7 @@ impl App {
         if let Some(tab) = self.terminal.tabs.get_mut(index) {
             self.scroll.bars.exchange(&mut tab.scrollbars, &area);
         }
-        let (all, _) = self.terminal.take_group(index);
-        self.terminal.put_group(index, all, at);
+        self.terminal.tabs[index].rotate_pane(at);
         if let Some(tab) = self.terminal.tabs.get_mut(index) {
             self.scroll.bars.exchange(&mut tab.scrollbars, &area);
         }
@@ -231,6 +208,23 @@ impl App {
         self.focus_terminal_pane(at);
         self.set_focus(Focus::Terminal);
         self.request_redraw();
+    }
+
+    /// 切到正在用的一栏中编号是 `id` 的终端，可以是拆分出的，返回它所在标签的序号。
+    pub(in crate::app) fn select_terminal_id(&mut self, id: u16) -> Option<usize> {
+        let index = self
+            .terminal
+            .tabs
+            .iter()
+            .position(|tab| tab.panes().any(|pane| pane.id == id))?;
+        let tab = &self.terminal.tabs[index];
+        let offset = tab.panes().position(|pane| pane.id == id)?;
+        let pane = match offset {
+            0 => tab.pane_at(),
+            n => n - 1 + usize::from(n > tab.pane_at()),
+        };
+        self.select_terminal_pane(index, pane);
+        Some(index)
     }
 
     /// 关掉第 `index` 个标签中排在第 `at` 个的终端（竖向列表里那一行的关闭按钮、中键），其余的
@@ -299,17 +293,22 @@ impl App {
 
     /// 编号为 `id` 的标签能不能拆分：它前台的终端还在运行。
     pub(in crate::app) fn terminal_splittable(&self, id: u16) -> bool {
-        let tab = self.terminal.tabs.iter().find(|t| t.id == id);
+        let tab = self
+            .terminal
+            .tabs
+            .iter()
+            .flat_map(TermTab::panes)
+            .find(|t| t.id == id);
         !self.terminal.crashed && tab.is_some_and(|t| t.ended.is_none())
     }
 
     /// 拆分当前的终端标签：新终端在当前终端的目录里启动，排在它后面；没有终端时新建一个。
-    pub(in crate::app) fn split_terminal(&mut self) {
+    pub(in crate::app) fn split_terminal(&mut self, axis: Option<Axis>) {
         let Some(tab) = self.terminal.tab().filter(|t| t.ended.is_none()) else {
             return self.new_terminal_tab();
         };
         let (id, cwd) = (tab.id, tab.cwd.clone());
-        self.terminal.split_into = Some(id);
+        self.terminal.split_into = Some((id, axis));
         self.new_terminal_tab_in(cwd);
     }
 }

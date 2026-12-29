@@ -21,6 +21,64 @@ fn saved_images_never_overwrite() {
 }
 
 #[test]
+fn image_folder_resolves_project_root_and_rejects_missing_workspace() {
+    let root = Path::new("/repo");
+    let readme = Path::new("/repo/README.md");
+    let guide = Path::new("/repo/docs/guide.md");
+
+    assert_eq!(
+        image_folder(readme, Some(root), Some("${ProjectRoot}/.asset")),
+        Some(PathBuf::from("/repo/.asset"))
+    );
+    assert_eq!(
+        image_folder(guide, Some(root), Some("${ProjectRoot}/.asset/${filename}")),
+        Some(PathBuf::from("/repo/.asset/guide"))
+    );
+    assert_eq!(
+        image_folder(guide, Some(root), Some("${projectRoot}/.asset")),
+        Some(PathBuf::from("/repo/.asset"))
+    );
+    // 未打开项目目录或占位符写法无效时不能误落到其他路径。
+    assert_eq!(
+        image_folder(guide, None, Some("${ProjectRoot}/.asset")),
+        None
+    );
+    assert_eq!(
+        image_folder(guide, Some(root), Some("${ProjectRoot}extra")),
+        None
+    );
+    assert_eq!(
+        image_folder(guide, Some(root), Some("foo/${ProjectRoot}")),
+        None
+    );
+    // 未含项目根变量的相对目录仍相对文档目录解析。
+    assert_eq!(
+        image_folder(guide, None, Some("assets/${filename}")),
+        Some(PathBuf::from("/repo/docs/assets/guide"))
+    );
+
+    let saved = PathBuf::from("/repo/.asset/image.png");
+    assert_eq!(
+        markdown_links(
+            Some(Path::new("/repo")),
+            Some(root),
+            std::slice::from_ref(&saved)
+        )
+        .text,
+        "![image](.asset/image.png)"
+    );
+    assert_eq!(
+        markdown_links(
+            Some(Path::new("/repo/docs")),
+            Some(root),
+            std::slice::from_ref(&saved)
+        )
+        .text,
+        "![image](../.asset/image.png)"
+    );
+}
+
+#[test]
 fn copies_files_and_folders_without_overwriting() {
     let dir = scratch("copy");
     let src = dir.join("src");

@@ -1,13 +1,10 @@
 //! 从 Git 地址安装与更新插件的流程、状态记录、清理和界面截图测试。
 
-use std::sync::Arc;
-
 use winc_backend::fs;
 use winc_editor::format::Cancel;
 use winc_editor::git::Git;
 
 use super::*;
-use crate::app::plugins::PluginCatalog;
 
 pub(super) fn local_git() -> Option<Git> {
     Git::find(&winc_editor::shell::Shell::with_vars(
@@ -75,21 +72,6 @@ pub(super) fn temp_dirs(root: &Path) -> Vec<PathBuf> {
         })
         .map(|entry| entry.path())
         .collect()
-}
-
-pub(super) fn reload_plugins(app: &mut App, root: &Path) {
-    app.receive_plugins(Some(Arc::new(PluginCatalog::load(
-        root.to_path_buf(),
-        &[],
-        || true,
-    ))));
-}
-
-pub(super) fn plugin_app(dir: &Path, root: &Path) -> App {
-    let mut app = app_with(dir, false);
-    app.config.plugins_enabled = Some(true);
-    reload_plugins(&mut app, root);
-    app
 }
 
 #[test]

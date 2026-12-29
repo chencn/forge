@@ -17,9 +17,9 @@ use crate::app::DialogCache;
 use crate::app::Focus;
 use crate::icons::Direction;
 use crate::layout::{
-    ActionButton, ICON_MARGIN, PLUGIN_SETTING_INDENT, ProductParts, Setting, SettingControl,
-    SettingRow, SettingsLayout, SettingsPage, SettingsPart, StepperParts, THEME_CHOICES,
-    icon_thumb, icon_tile, settings_thumb, theme_segment, theme_thumb, theme_tile,
+    ActionButton, PLUGIN_SETTING_INDENT, ProductParts, Setting, SettingControl, SettingRow,
+    SettingsLayout, SettingsPage, SettingsPart, StepperParts, THEME_CHOICES, settings_thumb,
+    theme_segment, theme_thumb, theme_tile,
 };
 use winc_config::ThemeChoice;
 use winc_i18n::t;
@@ -199,18 +199,16 @@ fn draw_search_box(
 /// 绘制分类栏：每项一个图标加名称，行样式与文件树的行相同：当前页铺选中底色，悬停的项铺淡底色。
 fn draw_nav(app: &App, frame: &mut Frame<'_>, layout: &SettingsLayout) {
     for &(page, row) in &layout.pages {
-        // 「语言服务器」「Git」「终端」「调试」「远程」五项随各自的模块淡入淡出（`App::track_modules`），
+        // 「Git」「终端」「远程」随各自的模块、「调试」随终端模块淡入淡出（`App::track_modules`），
         // 高度在布局中按显示比例收放；图标和文字仍按整行的高度居中，不随高度挤压。
         let opacity = match page {
-            SettingsPage::Terminal => app
+            SettingsPage::Terminal | SettingsPage::Debug => app
                 .motion
                 .module_fx
                 .terminal
                 .opacity(app.terminal_enabled()),
             SettingsPage::Git => app.motion.module_fx.git.opacity(app.git_enabled()),
             SettingsPage::Remote => app.motion.module_fx.remote.opacity(app.remote_enabled()),
-            SettingsPage::LanguageServices => app.motion.module_fx.lsp.opacity(app.lsp_enabled()),
-            SettingsPage::Debug => app.motion.module_fx.debug.opacity(app.debug_enabled()),
             _ => 1.0,
         };
         let full = Rect::new(row.x, row.y, row.w, SETTINGS_NAV_ROW);
@@ -254,7 +252,6 @@ fn draw_nav_row(
         SettingsPage::Terminal => icons::console(frame, icon, p.text, layout.nav),
         SettingsPage::Debug => icons::bug_scaled(frame, icon, 1.0, p.text, layout.nav),
         SettingsPage::Remote => icons::remote(frame, icon, p.text, layout.nav),
-        SettingsPage::Ai => icons::sparkle(frame, icon, p.text, layout.nav),
         SettingsPage::Modules => icons::modules(frame, icon, p.text, layout.nav),
         SettingsPage::Keys => icons::keyboard(frame, icon, p.text, layout.nav),
         SettingsPage::About => icons::about(frame, icon, p.text, layout.nav),
@@ -450,7 +447,11 @@ fn draw_row(
             .map_or("", |(name, _)| name.as_str()),
         _ => plugin_value.map_or_else(|| row.setting.label(), |value| value.title.as_str()),
     };
-    let indent = if searching && plugin_value.is_some() {
+    let indent = if searching
+        && matches!(
+            row.setting,
+            Setting::PluginValue(.., winc_layout::SettingsPage::Plugins)
+        ) {
         PLUGIN_SETTING_INDENT
     } else {
         0.0
@@ -478,10 +479,7 @@ fn draw_row(
     let tall = row.row.h >= SETTINGS_ROW_TALL;
     match row.setting.control() {
         // 主题的缩略图排满整行，名称是上面的组标题。
-        SettingControl::ThemeList
-        | SettingControl::AppIcons
-        | SettingControl::Product
-        | SettingControl::Preview => {}
+        SettingControl::ThemeList | SettingControl::Product | SettingControl::Preview => {}
         _ if tall => {
             let (top, bottom) = two_lines(row.row);
             let end = ui_text(frame, app, x, top, &label, p.text, clip);
@@ -632,6 +630,7 @@ fn draw_row(
             if matches!(
                 row.setting,
                 Setting::OpenConfig
+                    | Setting::OpenProjectConfig
                     | Setting::DefaultApps
                     | Setting::ExportSettings
                     | Setting::ImportSettings
@@ -640,7 +639,9 @@ fn draw_row(
             ) =>
         {
             let label = match row.setting {
-                Setting::OpenConfig => t!("settings-open-config-button"),
+                Setting::OpenConfig | Setting::OpenProjectConfig => {
+                    t!("settings-open-config-button")
+                }
                 Setting::DefaultApps => t!("settings-default-apps-button"),
                 Setting::ExportSettings => t!("settings-export-button"),
                 Setting::ImportSettings => t!("settings-import-button"),
@@ -672,20 +673,13 @@ fn draw_row(
             }
             None
         }
-        SettingControl::Stepper => {
-            draw_stepper(app, frame, row, clip);
-            None
-        }
+        SettingControl::Stepper => draw_stepper(app, frame, row, clip),
         SettingControl::Themes => {
             draw_mode(app, frame, row, clip);
             None
         }
         SettingControl::ThemeList => {
             draw_theme_grid(app, frame, row, clip);
-            None
-        }
-        SettingControl::AppIcons => {
-            draw_icon_grid(app, frame, row, clip);
             None
         }
     }
@@ -804,7 +798,7 @@ fn draw_reset(
     }
     let p = &*app.palette;
     let hovered = app.settings.hover == Some(SettingsPart::Reset(setting));
-    let focused = matches!(setting, Setting::PluginValue(plugin, index, kind)
+    let focused = matches!(setting, Setting::PluginValue(plugin, index, kind, SettingsPage::Plugins)
         if app.settings.keyboard && app.focus == Focus::Settings
             && app.settings.selected == Setting::PluginReset(plugin, index, kind));
     let color = if hovered || focused {
@@ -867,7 +861,7 @@ fn draw_product(app: &mut App, frame: &mut Frame<'_>, row: &SettingRow, clip: Re
     let built;
     let pixels: &[u8] = match app.about_logo_build() {
         Some(build) if build < 1.0 => {
-            built = crate::app::setup::logo_frame(app.app_icon(), size, build);
+            built = crate::app::setup::logo_frame(size, build);
             &built
         }
         _ => app.product_logo(size),
@@ -1046,6 +1040,10 @@ fn draw_field(app: &mut App, frame: &mut Frame<'_>, row: &SettingRow, clip: Rect
         .unwrap_or_default()
         .to_owned();
     let latex_auto = app.latex_tool_label();
+    let debug_auto = match row.setting {
+        Setting::DebugAdapter(name) => app.debug_adapter_command(name).to_owned(),
+        _ => String::new(),
+    };
     let (configured, placeholder) = match row.setting {
         Setting::PluginValue(..) | Setting::GithubToken => (
             app.plugin_value_text(row.setting)
@@ -1088,9 +1086,7 @@ fn draw_field(app: &mut App, frame: &mut Frame<'_>, row: &SettingRow, clip: Rect
         Setting::LatexPath => (app.config.latex_path.clone(), latex_auto.as_str()),
         Setting::DebugAdapter(name) => (
             app.config.debug_adapters.get(name).cloned(),
-            (winc_lsp::dap::ADAPTERS.iter())
-                .find(|adapter| adapter.name == name)
-                .map_or("", |adapter| adapter.commands[0]),
+            debug_auto.as_str(),
         ),
         Setting::TerminalStartFolder => (
             app.config.terminal_start_folder.clone(),
@@ -1125,11 +1121,7 @@ fn draw_field(app: &mut App, frame: &mut Frame<'_>, row: &SettingRow, clip: Rect
             app.config.ai_reasoning_effort.clone(),
             t!("settings-ai-effort-unset"),
         ),
-        // 密钥不显示明文，只显示末尾几位，用于区分不同的密钥。
-        Setting::AiApiKey => (
-            app.config.ai_api_key.as_deref().map(masked),
-            t!("settings-ai-api-key-unset"),
-        ),
+        Setting::AiApiKey => (app.ai_api_key_text(), app.ai_api_key_placeholder()),
         _ => (app.config.editor_font.clone(), t!("settings-font-default")),
     };
     // 字体和路径输入框的文字不进入右端的按钮。
@@ -1171,8 +1163,8 @@ fn draw_field(app: &mut App, frame: &mut Frame<'_>, row: &SettingRow, clip: Rect
         let focused = app.focus == Focus::Setting;
         let (setting, mut field) = app.settings.editing.take().expect("刚刚判断过在编辑");
         let caret = if field.is_multiline() {
-            let wrap = super::fields::wrap_area_field(app, frame, area.w, &mut field, focused);
-            super::fields::draw_area_field(app, frame, area, &mut field, wrap, placeholder, focused)
+            let wrap = super::fields::wrap_ui_area(app, frame, area.w, &mut field, focused);
+            super::fields::draw_ui_area(app, frame, area, &mut field, wrap, placeholder, focused)
         } else {
             draw_bar_field(app, frame, area, &mut field, placeholder, focused)
         };
@@ -1246,9 +1238,16 @@ fn draw_switch(app: &App, frame: &mut Frame<'_>, row: &SettingRow, clip: Rect) {
 
 /// 绘制数值步进控件：「− 13 ＋」。
 ///
-/// 按钮平时没有底色，悬停时才有；到达可调范围的上下限时，对应一侧的按钮变淡。
-fn draw_stepper(app: &App, frame: &mut Frame<'_>, row: &SettingRow, clip: Rect) {
-    let p = &*app.palette;
+/// 按钮平时没有底色，悬停时才有，到达可调范围的上下限时，对应一侧的按钮变淡。可以直接输入的
+/// 数值悬停时铺底色，正在输入时换成输入框并返回光标矩形。
+fn draw_stepper(
+    app: &mut App,
+    frame: &mut Frame<'_>,
+    row: &SettingRow,
+    clip: Rect,
+) -> Option<Rect> {
+    let palette = std::sync::Arc::clone(&app.palette);
+    let p = &*palette;
     let parts = StepperParts::new(row.control);
     let (value, at_min, at_max) = app.setting_value(row.setting);
 
@@ -1271,6 +1270,19 @@ fn draw_stepper(app: &App, frame: &mut Frame<'_>, row: &SettingRow, clip: Rect) 
         }
     }
 
+    if let Some((setting, mut field)) = (app.settings.editing).take_if(|(s, _)| *s == row.setting) {
+        let rect = parts.value;
+        frame.rect_clipped(rect.inset(-1.5, -1.5), RADIUS_ROW + 1.5, p.accent, clip);
+        frame.rect_clipped(rect, RADIUS_ROW, p.editor_bg, clip);
+        let focused = app.focus == Focus::Setting;
+        let caret = draw_bar_field(app, frame, rect.inset(2.0, 0.0), &mut field, "", focused);
+        app.settings.editing = Some((setting, field));
+        return caret;
+    }
+
+    if app.settings.hover == Some(SettingsPart::Field(row.setting)) {
+        frame.rect_clipped(parts.value, RADIUS_ROW, p.hover, clip);
+    }
     let w = frame.measure(Font::ui(app.fonts.ui), &value);
     let x = (parts.value.x + (parts.value.w - w) / 2.0).round();
     caps_label(
@@ -1282,6 +1294,7 @@ fn draw_stepper(app: &App, frame: &mut Frame<'_>, row: &SettingRow, clip: Rect) 
         p.text,
         clip,
     );
+    None
 }
 
 /// 绘制「模式」：跟随系统、浅色、深色三段的分段控件，样式与顶栏的视图切换相同——一条底槽，
@@ -1389,46 +1402,6 @@ fn draw_theme_grid(app: &App, frame: &mut Frame<'_>, row: &SettingRow, clip: Rec
         // 缩略图自带一圈很淡的边，和组底色相近的缩略图（深色放在深色上）也有清楚的轮廓。
         outline(frame, p.popup_border, thumb, THUMB_RADIUS, clip);
         draw_tile_label(app, frame, tile, thumb, theme.name(), selected, clip);
-    }
-}
-
-/// 绘制应用图标的各个款式：每个款式一个图标，下方是名称。
-///
-/// 图标按当前缩放从款式的 SVG 渲染，与屏幕像素一一对应，留存到关闭设置。选定的款式外圈是
-/// 2 像素的强调色，和图标之间隔一圈组底色；悬停的外圈是一道淡边。
-fn draw_icon_grid(app: &mut App, frame: &mut Frame<'_>, row: &SettingRow, clip: Rect) {
-    let palette = std::sync::Arc::clone(&app.palette);
-    let chosen = app.app_icon();
-    for (i, icon) in winc_config::AppIcon::ALL.into_iter().enumerate() {
-        let tile = icon_tile(row.control, i);
-        if tile.inset(-3.0, -3.0).intersect(clip).h <= 0.0 {
-            continue;
-        }
-        let thumb = icon_thumb(tile);
-        let size = (thumb.w * frame.scale()).round() as u32;
-        let selected = chosen == icon;
-        let hovered = app.settings.hover == Some(SettingsPart::AppIcon(icon));
-        // 图标四周有透明边，圆环贴着可见的底板画。
-        let margin = thumb.w * ICON_MARGIN;
-        let body = thumb.inset(margin, margin);
-        let radius = body.w * 222.0 / 920.0;
-        draw_tile_ring(frame, &palette, body, radius, 3.0, selected, hovered, clip);
-        frame.pixels(
-            (thumb.x, thumb.y),
-            size,
-            size,
-            app.icon_thumb(i, size),
-            clip,
-        );
-        draw_tile_label(
-            app,
-            frame,
-            tile,
-            thumb,
-            crate::layout::app_icon_label(icon),
-            selected,
-            clip,
-        );
     }
 }
 
@@ -1580,12 +1553,4 @@ fn outline(frame: &mut Frame<'_>, color: Color, rect: Rect, radius: f32, clip: R
     let inner = rect.inset(0.5, 0.5);
     let shapes = Stroke::rounded_rect(Rect::new(inner.x, inner.y, inner.w, inner.h), radius - 0.5);
     frame.stroke(&shapes, 1.0, color, clip);
-}
-
-/// 返回密钥 `key` 的显示文本：8 个圆点加末尾 4 个字符；不超过 8 个字符时只显示圆点。
-fn masked(key: &str) -> String {
-    let count = key.chars().count();
-    let shown = if count > 8 { 4 } else { 0 };
-    let tail: String = key.chars().skip(count - shown).collect();
-    format!("{}{tail}", "•".repeat(8))
 }

@@ -208,6 +208,12 @@ fn every_cursor_runs_the_command_and_registers_keep_each_piece() {
     s.host.set_selections(points(&[0, 8]), 0);
     s.keys("P");
     assert_eq!(s.text(), "o\na\nxone two\no\na\nxabc def\nxyz");
+
+    // 按行的命令在同一行的几个光标上只执行一次，不波及下一行。
+    let mut s = Session::new("one two\nabc\nxyz\nend");
+    s.host.set_selections(points(&[0, 4, 9]), 0);
+    s.keys("dd");
+    assert_eq!(s.text(), "xyz\nend");
 }
 
 #[test]
@@ -235,4 +241,21 @@ fn replace_mode_restores_what_it_overwrote_and_ends_at_the_line_end() {
     s.host.read_only = true;
     s.keys("R");
     assert_eq!(s.vim.mode(), Mode::Normal);
+}
+
+#[test]
+fn pasting_a_block_over_a_block_undoes_in_one_step() {
+    let original = "abcdefgh\nij\nklmnopqrst";
+    let mut s = Session::new(original);
+    s.keys("2l<C-v>jly<C-v>jj2lp");
+    assert_eq!(s.text(), "abcfgh\nij\nklpqrst");
+    assert_eq!(s.caret(), (0, 2));
+    assert_eq!(s.host.groups, 0);
+
+    // 一次撤销恢复被替换的原块与插入的内容，重做再恢复粘贴结果。
+    s.keys("u");
+    assert_eq!((s.text().as_str(), s.caret()), (original, (0, 2)));
+    assert_eq!(s.host.groups, 0);
+    s.keys("<C-r>");
+    assert_eq!(s.text(), "abcfgh\nij\nklpqrst");
 }

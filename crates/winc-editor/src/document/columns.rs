@@ -3,7 +3,86 @@
 use super::*;
 use winc_core::text::{Advance, Behind, SUB, Units};
 
+/// 表格中从引号内开始的各行：以引号开头的字段含有换行时，换行之后的各行。
+pub(super) struct OpenLines {
+    revision: u64,
+    separator: char,
+    /// 查找时的文字。
+    rope: ropey::Rope,
+    /// 依次为（行号，行首所在字段的序号），按行号递增。
+    lines: Vec<(usize, usize)>,
+}
+
+impl OpenLines {
+    /// 返回第 `line` 行开头所在的引号内字段的序号。
+    fn field(&self, line: usize) -> Option<usize> {
+        let at = self.lines.binary_search_by_key(&line, |&(line, _)| line);
+        Some(self.lines[at.ok()?].1)
+    }
+
+    /// 更新为 `rope` 的结果：从第一处改动的行查起，改动之后某一行的行首与原来的状态相同时，其后各行
+    /// 沿用原来的结果。
+    fn update(&mut self, rope: &ropey::Rope) {
+        let (head, old_end, new_end) = changed_lines(&self.rope, rope);
+        let mut open = self.field(head);
+        let kept = self.lines.partition_point(|&(line, _)| line < head);
+        let old = OpenLines {
+            lines: self.lines.split_off(kept),
+            rope: std::mem::replace(&mut self.rope, rope.clone()),
+            ..*self
+        };
+        self.lines.extend(open.map(|field| (head, field)));
+        let last = rope.len_lines() - 1;
+        for (line, text) in (head..last).zip(rope.lines_at(head)) {
+            if line >= new_end {
+                let old_line = line - new_end + old_end;
+                if open == old.field(old_line) {
+                    let rest = old.lines.iter().filter(|&&(at, _)| at > old_line);
+                    let moved = rest.map(|&(at, field)| (at - old_line + line, field));
+                    self.lines.extend(moved);
+                    return;
+                }
+            }
+            // 不在引号内、也不含引号的行不影响下一行。引号和分隔符都是 ASCII 字符，按字节查找即可。
+            if open.is_some() || text.chunks().any(|chunk| chunk.as_bytes().contains(&b'"')) {
+                let mut fields = Fields::new(open);
+                for byte in text.chunks().flat_map(str::bytes) {
+                    fields.separates(char::from(byte), self.separator);
+                }
+                open = fields.open();
+            }
+            if let Some(field) = open {
+                self.lines.push((line + 1, field));
+            }
+        }
+    }
+}
+
 impl Document {
+    /// 表格的第 `line` 行从引号内开始时，返回行首所在字段的序号，供着色和按列对齐使用（见
+    /// [`Fields::new`]）。
+    ///
+    /// 不是表格，或文件超过 `ALIGN_MAX` 时返回 `None`。结果按版本缓存，改动后只查找受影响的行。
+    pub fn open_field(&self, line: usize) -> Option<usize> {
+        let separator = self.delimiter()?;
+        let rope = self.text.rope().filter(|r| r.len_bytes() <= ALIGN_MAX)?;
+        let mut memo = self.open_lines.borrow_mut();
+        let lines = match &mut *memo {
+            Some(lines) if lines.separator == separator => lines,
+            stale => stale.insert(OpenLines {
+                revision: self.revision.wrapping_sub(1),
+                separator,
+                rope: ropey::Rope::new(),
+                lines: Vec::new(),
+            }),
+        };
+        if lines.revision != self.revision {
+            lines.update(rope);
+            lines.revision = self.revision;
+        }
+        lines.field(line)
+    }
+
     /// 返回 CSV、TSV 按列对齐时每一列的起始显示列。列宽由该列所有行中最宽的一格决定。
     ///
     /// 不是表格，或文件超过 `ALIGN_MAX` 时返回 `None`，此时按普通文本显示。
@@ -37,7 +116,7 @@ impl Document {
                 let (head, old_end, new_end) = changed_lines(&old, rope);
                 let removed = old.slice(old.line_to_char(head)..old.line_to_char(old_end));
                 let inserted = rope.slice(rope.line_to_char(head)..rope.line_to_char(new_end));
-                if widths.update(removed.chunks(), inserted.chunks()) {
+                if widths.update(self.open_field(head), removed.chunks(), inserted.chunks()) {
                     widths
                 } else {
                     ColumnWidths::measure(separator, rope.chunks(), rule)
@@ -88,8 +167,14 @@ impl Document {
         let content = self.text.line_content(line);
         let gaps = self.inlay_gaps(line);
         let rule = self.cell_rule(tab_width).with_advance(Advance::GRID);
+        let open = columns.and_then(|_| self.open_field(line));
         match columns {
-            Some(columns) => Aligned { columns, rule }.col_to_cell(content.slice(), col),
+            Some(columns) => Aligned {
+                columns,
+                rule,
+                open,
+            }
+            .col_to_cell(content.slice(), col),
             None => winc_core::text::col_to_cell_gapped(content.slice(), col, rule, gaps),
         }
     }
@@ -121,8 +206,14 @@ impl Document {
         let content = self.text.line_content(line);
         let gaps = self.inlay_gaps(line);
         let rule = self.cell_rule(tab_width).with_advance(Advance::GRID);
+        let open = columns.and_then(|_| self.open_field(line));
         match columns {
-            Some(columns) => Aligned { columns, rule }.cell_to_col(content.slice(), cell),
+            Some(columns) => Aligned {
+                columns,
+                rule,
+                open,
+            }
+            .cell_to_col(content.slice(), cell),
             None => winc_core::text::cell_to_col_gapped(content.slice(), cell, rule, gaps),
         }
     }
@@ -315,7 +406,7 @@ impl Document {
         if let Some(columns) = columns {
             let mut xs = Vec::new();
             columns.layout(
-                self.text.line_content(line).slice(),
+                (self.text.line_content(line).slice(), self.open_field(line)),
                 self.cell_rule(tab_width).with_advance(Advance::GRID),
                 usize::MAX,
                 &mut xs,

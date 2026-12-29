@@ -13,6 +13,7 @@ impl App {
             Setting::FormatOnSave => (self.config.format_on_save)
                 .unwrap_or_else(|| !self.plugin_format_on_save_languages().is_empty()),
             Setting::FixOnSave => self.config.fix_on_save == Some(true),
+            Setting::OrganizeImportsOnSave => self.config.organize_imports_on_save == Some(true),
             Setting::LspAutoStart => self.config.lsp_auto_start == Some(true),
             Setting::LspInlayHints => self.lsp_inlays_enabled(),
             Setting::LspProblems => self.config.lsp_problems == Some(true),
@@ -51,13 +52,17 @@ impl App {
             Setting::ItalicComments => self.italic_comments(),
             Setting::WheelZoom => self.config.wheel_zoom != Some(false),
             Setting::HttpResponseBeside => self.config.http_split_response == Some(true),
+            Setting::OpenPlacesBeside => self.config.open_places_beside != Some(false),
             Setting::Outline => self.config.outline != Some(false),
             Setting::LineNumbers => self.line_numbers_shown(),
             Setting::DiffInline => self.config.diff_inline == Some(true),
+            Setting::DiffAlign => self.config.diff_align_unchanged == Some(true),
             Setting::DiffCollapse => self.config.diff_collapse_unchanged != Some(false),
             Setting::DiffIndentHeuristic => self.config.diff_indent_heuristic != Some(false),
             Setting::StatusBar => self.config.status_bar != Some(false),
             Setting::FullTabNames => self.config.full_tab_names != Some(false),
+            Setting::TabBarNavigation => self.config.tab_bar_navigation != Some(false),
+            Setting::TabActionCloseVisibility => self.tab_close_button_visible(),
             Setting::CloseTabOnDoubleClick => self.close_tab_on_double_click(),
             Setting::RenameOnTabClick => self.config.rename_on_tab_click != Some(false),
             Setting::NewFileOnDoubleClick => self.config.new_file_on_double_click == Some(true),
@@ -113,11 +118,12 @@ impl App {
             Setting::GitCombinedDiff => self.config.git_combined_diff == Some(true),
             Setting::TerminalModule => self.terminal_enabled(),
             Setting::RemoteModule => self.remote_enabled(),
-            Setting::LspModule => self.lsp_enabled(),
             Setting::PluginsModule => self.plugins_enabled(),
-            Setting::DebugModule => self.debug_enabled(),
             Setting::PluginCheckUpdates => self.config.plugins_check_updates != Some(false),
             Setting::Plugin(index) | Setting::PluginHeader(index) => self.plugin_on(index),
+            Setting::PluginOwnSettings(plugin) => self.plugin_settings_own(plugin),
+            Setting::PluginFilePage(_, row) => (self.settings.listed.plugin_file_page(row))
+                .is_some_and(|line| self.state.file_page_on(&line.plugin, &line.page)),
             Setting::PluginValue(..) => {
                 self.plugin_value(setting)
                     .and_then(winc_config::Json::as_bool)
@@ -153,7 +159,22 @@ impl App {
         self.settings_set_switch(setting, !self.switch_on(setting));
     }
 
+    /// 切换设置中的「大纲」开关。
+    pub(in crate::app) fn toggle_outline_setting(&mut self) {
+        self.settings_set_switch(Setting::Outline, !self.switch_on(Setting::Outline));
+    }
+
     pub(super) fn settings_set_switch(&mut self, setting: Setting, on: bool) {
+        if !on && matches!(setting, Setting::PluginsModule) {
+            self.after_page_messages(None, None, |app| {
+                app.apply_switch(Setting::PluginsModule, false)
+            });
+            return;
+        }
+        self.apply_switch(setting, on);
+    }
+
+    fn apply_switch(&mut self, setting: Setting, on: bool) {
         if self.switch_on(setting) == on {
             return;
         }
@@ -165,6 +186,7 @@ impl App {
             Setting::InsertFinalNewline => self.config.files_insert_final_newline = Some(on),
             Setting::FormatOnSave => self.config.format_on_save = Some(on),
             Setting::FixOnSave => self.config.fix_on_save = Some(on),
+            Setting::OrganizeImportsOnSave => self.config.organize_imports_on_save = Some(on),
             Setting::LspAutoStart => {
                 self.config.lsp_auto_start = Some(on);
                 if on {
@@ -230,13 +252,17 @@ impl App {
             Setting::ItalicComments => self.config.editor_italic_comments = Some(on),
             Setting::WheelZoom => self.config.wheel_zoom = Some(on),
             Setting::HttpResponseBeside => self.config.http_split_response = Some(on),
+            Setting::OpenPlacesBeside => self.config.open_places_beside = Some(on),
             Setting::Outline => self.config.outline = Some(on),
             Setting::LineNumbers => self.config.line_numbers = Some(on),
             Setting::DiffInline => self.config.diff_inline = Some(on),
+            Setting::DiffAlign => self.config.diff_align_unchanged = Some(on),
             Setting::DiffCollapse => self.config.diff_collapse_unchanged = Some(on),
             Setting::DiffIndentHeuristic => self.config.diff_indent_heuristic = Some(on),
             Setting::StatusBar => self.config.status_bar = Some(on),
             Setting::FullTabNames => self.config.full_tab_names = Some(on),
+            Setting::TabBarNavigation => self.config.tab_bar_navigation = Some(on),
+            Setting::TabActionCloseVisibility => self.config.tab_action_close_visibility = Some(on),
             Setting::CloseTabOnDoubleClick => self.config.close_tab_on_double_click = Some(on),
             Setting::RenameOnTabClick => self.config.rename_on_tab_click = Some(on),
             Setting::NewFileOnDoubleClick => self.config.new_file_on_double_click = Some(on),
@@ -302,28 +328,24 @@ impl App {
             Setting::GitLineCounts => self.config.git_line_counts = Some(on),
             Setting::GitAutoFetch => self.config.git_auto_fetch = Some(on),
             Setting::GitLogAllBranches => self.config.git_log_all_branches = Some(on),
-            Setting::GitGenerateCommitMessage => self.config.git_generate_commit_message = Some(on),
-            Setting::TerminalModule => {
-                self.config.terminal_enabled = Some(on);
-                // 调试在终端中运行程序，终端关闭时一并关闭。
-                if !on && self.config.debug_enabled.is_some() {
-                    self.config.debug_enabled = Some(false);
-                }
+            Setting::GitGenerateCommitMessage => {
+                self.config.git_generate_commit_message = Some(on);
+                self.sync_ai_commit_visibility();
             }
+            Setting::TerminalModule => self.config.terminal_enabled = Some(on),
             Setting::RemoteModule => self.config.remote_enabled = Some(on),
-            Setting::LspModule => self.config.lsp_enabled = Some(on),
-            Setting::PluginsModule => self.config.plugins_enabled = Some(on),
-            Setting::DebugModule => {
-                self.config.debug_enabled = Some(on);
-                if on && !self.terminal_enabled() {
-                    self.config.terminal_enabled = Some(true);
-                    self.reload_run_configs();
+            Setting::PluginsModule => {
+                if !on && self.keep_editing_pages_anywhere(None) {
+                    return;
                 }
+                self.config.plugins_enabled = Some(on);
             }
             Setting::PluginCheckUpdates => self.config.plugins_check_updates = Some(on),
             Setting::Plugin(index) | Setting::PluginHeader(index) => {
                 return self.set_plugin(index, on);
             }
+            Setting::PluginOwnSettings(plugin) => return self.set_plugin_settings_own(plugin, on),
+            Setting::PluginFilePage(_, row) => return self.set_file_page_on(row, on),
             Setting::PluginValue(..) => {
                 return self.set_plugin_value(setting, winc_config::Json::Bool(on));
             }
@@ -396,7 +418,7 @@ impl App {
             };
             self.set_focus(focus);
         }
-        if setting == Setting::DiffInline {
+        if matches!(setting, Setting::DiffInline | Setting::DiffAlign) {
             self.apply_diff_layout();
         }
         if setting == Setting::DiffCollapse {
@@ -448,12 +470,9 @@ impl App {
         }
         if matches!(
             setting,
-            Setting::PluginsModule | Setting::PluginCheckUpdates
+            Setting::PluginsModule | Setting::PluginCheckUpdates | Setting::TerminalModule
         ) {
             self.plugins_config_changed();
-        }
-        if setting == Setting::LspModule {
-            self.lsp_module_changed();
         }
         if setting == Setting::SystemTitleBar {
             self.sync_title_bar();
@@ -465,8 +484,6 @@ impl App {
                 self.stop_terminal();
             }
             self.reload_run_configs();
-        }
-        if matches!(setting, Setting::TerminalModule | Setting::DebugModule) {
             self.debug_module_changed();
         }
         if matches!(

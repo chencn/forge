@@ -900,6 +900,31 @@ mod tests {
                 .is_none()
         );
 
+        // {file} 命令处理副本：原地改写时结果取自副本，只打印处理情况时内容不变。
+        for (command, expected) in [
+            (
+                "sh -c 'tr a-z A-Z < \"$1\" > \"$1.out\" && mv \"$1.out\" \"$1\"; echo ok' _ {file}",
+                Some("HELLO WORLD\nSECOND LINE\n"),
+            ),
+            ("sh -c 'echo ok' _ {file}", None),
+        ] {
+            let job = LargeJob {
+                plan: Plan::new(lang, &path, None, Some(command)).expect("plan file"),
+                text: large.try_clone().expect("clone"),
+                line_ending: LineEnding::Lf,
+                timeout: Duration::from_secs(10),
+            };
+            let res = formatter.run_large(job, &Cancel::default());
+            let out = res.expect("run_large file").map(|res| {
+                let mut out = Vec::new();
+                res.text.write_to(&mut out).expect("write_to");
+                String::from_utf8(out).expect("utf8")
+            });
+            assert_eq!(out.as_deref(), expected, "{command}");
+            let original = std::fs::read(&path).expect("original intact");
+            assert_eq!(original, b"hello world\nsecond line\n", "{command}");
+        }
+
         // {temp-file} 就地临时文件外部工具：验证不改原文件、流式读回结果。
         let plan_temp = Plan::new(
             lang,

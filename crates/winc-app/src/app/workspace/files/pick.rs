@@ -12,8 +12,8 @@ const KEYMAP_EXTENSIONS: &[&str] = &["xml", "json", "jsonc"];
 pub enum PickField {
     /// 插件对话框中的第几个字段。
     Input(usize),
-    /// 插件设置页中的一项设置。
-    Setting(Box<winc_layout::Setting>),
+    /// 插件的一项设置，依次为它的行、插件标识和设置标识。
+    Setting(Box<(winc_layout::Setting, String, String)>),
 }
 
 /// 系统文件对话框的用途。
@@ -138,6 +138,11 @@ impl Pick {
         self.mode() == PickMode::OpenFolder
     }
 
+    /// 是否选一个文件或项目文件直接打开。
+    pub(in crate::app) fn opens_file(&self) -> bool {
+        matches!(self, Pick::Open | Pick::OpenProject)
+    }
+
     /// 对话框标题（Linux 桌面门户与 Windows 系统对话框共用，末尾省略号由调用方去除）。
     #[cfg(not(target_os = "macos"))]
     fn title(&self) -> &'static str {
@@ -212,9 +217,14 @@ impl App {
         let (name, dir) = match &kind {
             Pick::SaveAs(id) => {
                 let doc = self.editor.document(*id);
-                let name = self.save_name(*id);
-                let dir = doc
-                    .and_then(|d| d.path.as_ref()?.parent().map(Path::to_path_buf))
+                let page = self.plugin_page_file(*id);
+                let name = page.map_or_else(
+                    || self.save_name(*id),
+                    |p| winc_editor::display_name(p).into_owned(),
+                );
+                let dir = page
+                    .or_else(|| doc.and_then(|d| d.path.as_deref()))
+                    .and_then(|path| path.parent().map(Path::to_path_buf))
                     .or_else(|| self.editor.root().map(Path::to_path_buf));
                 (name, dir)
             }
@@ -291,7 +301,15 @@ impl App {
             if self.window.file_dialog.is_some() {
                 self.dialog_shown(false);
                 if matches!(kind, Pick::SaveAs(_)) {
-                    self.closing.continuation = None;
+                    if self
+                        .closing
+                        .continuation
+                        .take()
+                        .is_some_and(|p| p.request == Some(CloseRequest::Quit))
+                    {
+                        crate::app::lifecycle::closing::quit_abandoned();
+                    }
+                    self.resume_page_close();
                 }
                 return;
             }
@@ -336,6 +354,9 @@ impl App {
             let mut dialog = rfd::FileDialog::new().set_title(kind.title().trim_end_matches('…'));
             let main = if let Some(window) = self.window.handle.as_deref() {
                 let Some(main) = crate::windows::begin_file_dialog(window) else {
+                    if matches!(kind, Pick::SaveAs(_)) {
+                        self.on_picked(kind, None);
+                    }
                     return;
                 };
                 Some(main)
@@ -348,16 +369,16 @@ impl App {
             if let Some((label, exts)) = &filter {
                 dialog = dialog.add_filter(*label, exts);
             }
+            let save_as = match &kind {
+                Pick::SaveAs(id) => Some(*id),
+                _ => None,
+            };
             // 对话框在常驻的后台 STA 线程上运行，事件循环正常运行且不反复卸载 COM。
             let dispatched = crate::windows::run_file_dialog(move || {
                 // 最先构造 `DialogOwner`，确保即便后续准备目录阶段提前退出或 panic，也会经 `Drop` 恢复主窗口。
                 let owner = main.and_then(crate::windows::DialogOwner::new);
-                // 从发行版内用户的主目录开始，查不到时从根目录开始。查询可能要等发行版启动，
-                // 不在界面线程上进行。
                 if let Pick::WslFolder(distro) = &kind {
-                    let root = winc_editor::wsl::distro_root(distro);
-                    let home = winc_editor::wsl::home_dir(&root);
-                    dialog = dialog.set_directory(home.unwrap_or(root));
+                    dialog = dialog.set_directory(winc_editor::wsl::distro_root(distro));
                 }
                 if let Some(owner) = &owner {
                     dialog = dialog.set_parent(owner);
@@ -370,8 +391,13 @@ impl App {
                 drop(owner);
                 let _ = proxy.send_event(UserEvent::Picked(kind, path));
             });
-            if !dispatched && let Some(window) = self.window.handle.as_deref() {
-                crate::windows::restore_after_file_dialog(window);
+            if !dispatched {
+                if let Some(window) = self.window.handle.as_deref() {
+                    crate::windows::restore_after_file_dialog(window);
+                }
+                if let Some(id) = save_as {
+                    self.on_picked(Pick::SaveAs(id), None);
+                }
             }
         }
 
@@ -387,8 +413,9 @@ impl App {
     #[cfg(all(unix, not(target_os = "macos")))]
     pub(in crate::app) fn pick_failed(&mut self, kind: Pick, error: Option<&str>) {
         self.window.file_dialog = None;
-        // 选目录时系统的面板不可用：在应用内的面板中选（见 `App::browse_local_folders`）。
-        if error.is_none() && kind.chooses_folder() {
+        // 选目录、打开文件或项目时系统的面板不可用：在应用内的面板中选（见
+        // `App::browse_local_folders`）。
+        if error.is_none() && (kind.chooses_folder() || kind.opens_file()) {
             self.browse_local_folders(kind);
             return;
         }
@@ -442,7 +469,15 @@ impl App {
             | Pick::PluginInputSaveFile { .. } => None,
         };
 
-        let Some(path) = path else { return };
+        let Some(path) = path else {
+            if let Some(prompt) = continuation {
+                if prompt.request == Some(CloseRequest::Quit) {
+                    crate::app::lifecycle::closing::quit_abandoned();
+                }
+                self.resume_page_close();
+            }
+            return;
+        };
 
         match kind {
             Pick::Open => self.open_picked_file(&path),
@@ -474,10 +509,17 @@ impl App {
                 PickField::Setting(setting) => self.plugin_setting_picked(*setting, path),
             },
             Pick::SaveAs(id) => {
-                if self.save_picked(id, path)
-                    && let Some(prompt) = continuation
-                {
-                    self.save_then_close(prompt);
+                if self.editable_page(id) {
+                    self.save_page(id, Some(path), continuation);
+                } else if self.save_picked(id, path) {
+                    if let Some(prompt) = continuation {
+                        self.save_then_close(prompt);
+                    }
+                } else if let Some(prompt) = continuation {
+                    if prompt.request == Some(CloseRequest::Quit) {
+                        crate::app::lifecycle::closing::quit_abandoned();
+                    }
+                    self.resume_page_close();
                 }
             }
         }

@@ -10,6 +10,7 @@ use std::sync::mpsc::{Receiver, RecvTimeoutError};
 use crate::transport::{self, Control, Exit, Launch, Process, Setup, Spawned};
 use crate::{SyncKind, json};
 
+use super::files::FileWatch;
 use super::*;
 
 /// 全文同步合并相邻改动的等待时间（120 毫秒）。
@@ -46,12 +47,12 @@ pub(super) fn process(
         uri,
         options,
         settings: _,
-        watch: watching,
+        remote,
         process_id,
         initialize_timeout: _,
     } = setup;
     let folder = folder(&root, &uri);
-    let initialize = initialize(&uri, &folder, options.as_deref(), watching, process_id);
+    let initialize = initialize(&uri, &folder, options.as_deref(), process_id);
     if lock(&shared.state).stopping {
         return Ok(());
     }
@@ -69,7 +70,7 @@ pub(super) fn process(
             let process = Process::spawn(command.current_dir(&root)).inspect_err(|_| {
                 lock(&shared.state).failure = Some(Failure::Launch);
             })?;
-            process.piped().inspect_err(|_| {
+            transport::local(process).inspect_err(|_| {
                 lock(&shared.state).failure = Some(Failure::Transport);
             })?
         }
@@ -86,8 +87,14 @@ pub(super) fn process(
     let reader = std::thread::Builder::new()
         .name("winc-lsp-reader".into())
         .spawn(move || {
-            let watch = watching.then_some(root.as_path());
-            let result = reader::run(stdout, &read_send, &read_shared, watch, &folder);
+            let files = FileWatch::new(
+                root,
+                &uri,
+                remote,
+                read_send.clone(),
+                Arc::clone(&read_shared),
+            );
+            let result = reader::run(stdout, &read_send, &read_shared, files, &folder);
             let _ = read_send.send(Input::Closed(result));
         })?;
     let stderr_shared = Arc::clone(shared);
@@ -126,25 +133,10 @@ pub(super) fn process(
 }
 
 /// 阻塞读取服务器的标准错误，保留末尾不超过上限的字节，到达文件末尾后通知监控线程。
-fn read_stderr(mut stderr: impl Read, shared: &Shared) {
-    /// 每次读取标准错误的缓冲区大小（8 KiB）。
-    ///
-    /// 取标准库 `BufReader` 目前的默认容量。标准错误只用于保留日志，不需要更大的单次读取。
-    const CHUNK: usize = 8 << 10;
-    let mut buffer = [0; CHUNK];
-    loop {
-        match stderr.read(&mut buffer) {
-            Ok(0) => break,
-            Ok(n) => {
-                let mut log = lock(&shared.log);
-                let excess = (log.len() + n).saturating_sub(LOG_BYTES);
-                log.drain(..excess);
-                log.extend(&buffer[..n]);
-            }
-            Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
-            Err(_) => break,
-        }
-    }
+fn read_stderr(stderr: impl Read, shared: &Shared) {
+    transport::read_chunks(stderr, |chunk| {
+        transport::retain_tail(&mut lock(&shared.log), chunk);
+    });
     lock(&shared.state).stderr_closed = true;
     shared.notify.notify_all();
 }
@@ -350,6 +342,15 @@ pub(super) fn run(
         };
 
         out.clear();
+        // 服务器收到工作区编辑的应答后即认为各文档已含该编辑，重命名、命令等请求的结果也涉及
+        // 其他文档，因此先发出全部待同步的全文。
+        let mut flush_all = || -> io::Result<()> {
+            for (uri, change) in full.drain() {
+                write_full(&mut output, &mut out, &uri, change)?;
+            }
+            out.clear();
+            Ok(())
+        };
         match input {
             Input::Closed(result) => {
                 if let Err(error) = result {
@@ -422,12 +423,7 @@ pub(super) fn run(
             Input::Watched(message) if !stopping && caps.is_some() => out = message,
             Input::Configure if !stopping && caps.is_some() => configuration(&mut out, shared),
             Input::EditReply(id, result) if !exit_sent => {
-                // 服务器收到应答后即认为文档已含该编辑。编辑可能涉及多个文档，
-                // 因此先发出全部待同步的全文。
-                for (uri, change) in full.drain() {
-                    write_full(&mut output, &mut out, &uri, change)?;
-                }
-                out.clear();
+                flush_all()?;
                 interactive::edit_reply(&mut out, id, result);
             }
             Input::Cancel(id) if !stopping => {
@@ -446,10 +442,7 @@ pub(super) fn run(
                     pending.sent = true;
                     let uri = pending.uri.clone();
                     drop(state);
-                    if let Some(change) = full.remove(&uri) {
-                        write_full(&mut output, &mut out, &uri, change)?;
-                        out.clear();
-                    }
+                    flush_all()?;
                     encode_request(&mut out, id, &uri, request);
                 } else if let Some(pending) = state.pending.remove(&id) {
                     let empty = state.pending.is_empty();
@@ -487,6 +480,7 @@ fn configuration(out: &mut String, shared: &Shared) {
 fn supports(caps: &Capabilities, request: &Request) -> bool {
     match request {
         Request::Interactive(request) => request.supported(&caps.interactive),
+        Request::Raw { .. } => true,
         Request::Hover(_) => caps.hover,
         Request::Definition(_) => caps.definition,
         Request::Navigate(kind, _) => kind.method().is_some() && kind.supported(caps),
@@ -642,6 +636,12 @@ fn encode_request(out: &mut String, id: RequestId, uri: &str, request: Request) 
             interactive::encode(out, id, uri, request);
             return;
         }
+        Request::Raw { method, params } => {
+            let _ = write!(out, r#"{{"jsonrpc":"2.0","id":{id},"method":"#);
+            json::string(out, method);
+            let _ = write!(out, r#","params":{params}}}"#);
+            return;
+        }
         Request::Hover(pos) => ("textDocument/hover", *pos),
         Request::Definition(pos) => ("textDocument/definition", *pos),
         Request::Navigate(kind, pos) => match kind.method() {
@@ -728,13 +728,11 @@ fn folder(root: &Path, uri: &str) -> String {
 }
 
 /// 构造初始化请求，声明客户端支持的位置编码、工作区请求和文档功能。`options` 是服务器的初始化
-/// 选项的 JSON 原文，`watch` 为是否由客户端监视文件，`process_id` 为告知服务器的客户端进程号，
-/// 为 `None` 时写为 `null`。
+/// 选项的 JSON 原文，`process_id` 为告知服务器的客户端进程号，为 `None` 时写为 `null`。
 pub(super) fn initialize(
     uri: &str,
     folder: &str,
     options: Option<&str>,
-    watch: bool,
     process_id: Option<u32>,
 ) -> String {
     let mut out =
@@ -754,24 +752,21 @@ pub(super) fn initialize(
     out.push_str(concat!(
         r#","capabilities":{"general":{"positionEncodings":["utf-32","utf-16"]},"#,
         r#""workspace":{"workspaceFolders":true,"configuration":true,"applyEdit":true,"workspaceEdit":{"documentChanges":true},"#,
-        r#""didChangeWatchedFiles":{"dynamicRegistration":"#,
-    ));
-    out.push_str(if watch { "true" } else { "false" });
-    out.push_str(concat!(
-        r#","relativePatternSupport":true},"#,
+        r#""didChangeWatchedFiles":{"dynamicRegistration":true,"relativePatternSupport":true},"#,
         r#""semanticTokens":{"refreshSupport":true},"inlayHint":{"refreshSupport":true},"diagnostics":{"refreshSupport":true}},"#,
         r#""window":{"workDoneProgress":true,"showDocument":{"support":true}},"#,
-        r#""textDocument":{"publishDiagnostics":{"versionSupport":true,"tagSupport":{"valueSet":[1,2]}},"#,
+        r#""textDocument":{"publishDiagnostics":{"versionSupport":true,"tagSupport":{"valueSet":[1,2]},"dataSupport":true},"#,
         r#""inactiveRegionsCapabilities":{"inactiveRegions":true},"#,
         r#""diagnostic":{"dynamicRegistration":false,"relatedDocumentSupport":false},"#,
         r#""definition":{"linkSupport":true},"implementation":{"linkSupport":true},"#,
         r#""declaration":{"linkSupport":true},"typeDefinition":{"linkSupport":true},"typeHierarchy":{"dynamicRegistration":false},"#,
         r#""documentSymbol":{"hierarchicalDocumentSymbolSupport":true},"#,
-        r#""rename":{"prepareSupport":true},"documentHighlight":{},"#,
+        r#""foldingRange":{"lineFoldingOnly":true},"#,
+        r#""rename":{"prepareSupport":true},"documentHighlight":{},"linkedEditingRange":{},"#,
         r#""signatureHelp":{"contextSupport":true,"signatureInformation":{"documentationFormat":["plaintext","markdown"],"parameterInformation":{"labelOffsetSupport":true},"activeParameterSupport":true}},"#,
         r#""codeAction":{"isPreferredSupport":true,"disabledSupport":true,"dataSupport":true,"resolveSupport":{"properties":["edit"]},"codeActionLiteralSupport":{"codeActionKind":{"valueSet":["","quickfix","refactor","refactor.extract","refactor.inline","refactor.rewrite","source","source.organizeImports","source.fixAll"]}}},"#,
         r#""semanticTokens":{"requests":{"range":true,"full":{"delta":true}},"tokenTypes":["namespace","type","class","enum","interface","struct","typeParameter","parameter","variable","property","enumMember","event","function","method","macro","keyword","modifier","comment","string","number","regexp","operator","decorator","label","#,
-        r#""typeAlias","typedef","union","concept","builtinType","field","primitive","attribute","module","templateParameter","macroParameter","character","header","escape","formatSpecifier","directive"],"#,
+        r#""typeAlias","typedef","union","concept","builtinType","field","primitive","attribute","module","templateParameter","macroParameter","selfParameter","clsParameter","character","header","escape","formatSpecifier","directive"],"#,
         r#""tokenModifiers":["declaration","definition","readonly","static","deprecated","abstract","async","modification","documentation","defaultLibrary","inactive"],"formats":["relative"]},"#,
         r#""hover":{"contentFormat":["markdown","plaintext"]},"#,
         r#""inlayHint":{"resolveSupport":{"properties":["tooltip","label.tooltip","label.location","textEdits"]}},"#,

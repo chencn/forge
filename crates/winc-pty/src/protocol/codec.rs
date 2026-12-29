@@ -27,6 +27,10 @@ pub(super) mod kind {
     pub const RECORD: u8 = 10;
     /// 取一段输出。
     pub const OUTPUT: u8 = 11;
+    /// 新建程序在远端运行的终端。
+    pub const SPAWN_REMOTE: u8 = 12;
+    /// 远端终端的变化。
+    pub const REMOTE_EVENT: u8 = 13;
 
     /// 握手，辅助进程启动后的第一条消息。
     pub const HELLO: u8 = 64;
@@ -48,6 +52,8 @@ pub(super) mod kind {
     pub const BLOCKS: u8 = 71;
     /// 伪终端断开。
     pub const DISCONNECTED: u8 = 72;
+    /// 对远端终端的请求。
+    pub const REMOTE_REQUEST: u8 = 73;
 }
 
 impl Message for ToHelper {
@@ -71,8 +77,7 @@ impl Message for ToHelper {
             } => {
                 w.u8(kind::SPAWN);
                 w.u16(*tab);
-                w.bool(program.is_some());
-                w.bytes(program.as_deref().unwrap_or_default());
+                w.opt_bytes(program.as_deref());
                 w.u32(args.len() as u32);
                 for arg in args {
                     w.bytes(arg);
@@ -86,12 +91,10 @@ impl Message for ToHelper {
                 }
                 w.u32(*scrollback);
                 w.size(*size);
-                w.bool(integration.is_some());
-                w.bytes(integration.as_deref().unwrap_or_default());
+                w.opt_bytes(integration.as_deref());
                 w.bytes(banner);
                 w.bytes(replay);
-                w.bool(record.is_some());
-                w.bytes(record.as_deref().unwrap_or_default());
+                w.opt_bytes(record.as_deref());
             }
             ToHelper::Input { tab, bytes, rest } => {
                 w.u8(kind::INPUT);
@@ -158,6 +161,43 @@ impl Message for ToHelper {
                     w.raw(color);
                 }
             }
+            ToHelper::SpawnRemote {
+                tab,
+                command,
+                scrollback,
+                size,
+                banner,
+                replay,
+                record,
+            } => {
+                w.u8(kind::SPAWN_REMOTE);
+                w.u16(*tab);
+                w.bytes(command);
+                w.u32(*scrollback);
+                w.size(*size);
+                w.bytes(banner);
+                w.bytes(replay);
+                w.opt_bytes(record.as_deref());
+            }
+            ToHelper::Remote { tab, event } => {
+                w.u8(kind::REMOTE_EVENT);
+                w.u16(*tab);
+                match event {
+                    RemoteEvent::Output(bytes) => {
+                        w.u8(0);
+                        w.bytes(bytes);
+                    }
+                    RemoteEvent::Written(count) => {
+                        w.u8(1);
+                        w.u32(*count);
+                    }
+                    RemoteEvent::End(code) => {
+                        w.u8(2);
+                        w.bool(code.is_some());
+                        w.i32(code.unwrap_or_default());
+                    }
+                }
+            }
         }
         w.finish();
     }
@@ -168,8 +208,7 @@ impl Message for ToHelper {
         let message = match r.u8()? {
             kind::SPAWN => {
                 let tab = r.u16()?;
-                let has_program = r.bool()?;
-                let program = r.bytes()?.to_vec();
+                let program = r.opt_bytes()?;
                 let args = (0..r.count()?)
                     .map(|_| r.bytes().map(<[u8]>::to_vec))
                     .collect::<Result<_, _>>()?;
@@ -180,25 +219,17 @@ impl Message for ToHelper {
                     .collect::<Result<_, _>>()?;
                 ToHelper::Spawn {
                     tab,
-                    program: has_program.then_some(program),
+                    program,
                     args,
                     login,
                     cwd,
                     env,
                     scrollback: r.u32()?,
                     size: r.size()?,
-                    integration: {
-                        let has = r.bool()?;
-                        let dir = r.bytes()?.to_vec();
-                        has.then_some(dir)
-                    },
+                    integration: r.opt_bytes()?,
                     banner: r.bytes()?.to_vec(),
                     replay: r.bytes()?.to_vec(),
-                    record: {
-                        let has = r.bool()?;
-                        let path = r.bytes()?.to_vec();
-                        has.then_some(path)
-                    },
+                    record: r.opt_bytes()?,
                 }
             }
             kind::INPUT => ToHelper::Input {
@@ -245,6 +276,28 @@ impl Message for ToHelper {
                     palette,
                 })
             }
+            kind::SPAWN_REMOTE => ToHelper::SpawnRemote {
+                tab: r.u16()?,
+                command: r.bytes()?.to_vec(),
+                scrollback: r.u32()?,
+                size: r.size()?,
+                banner: r.bytes()?.to_vec(),
+                replay: r.bytes()?.to_vec(),
+                record: r.opt_bytes()?,
+            },
+            kind::REMOTE_EVENT => ToHelper::Remote {
+                tab: r.u16()?,
+                event: match r.u8()? {
+                    0 => RemoteEvent::Output(r.bytes()?.to_vec()),
+                    1 => RemoteEvent::Written(r.u32()?),
+                    2 => {
+                        let has = r.bool()?;
+                        let code = r.i32()?;
+                        RemoteEvent::End(has.then_some(code))
+                    }
+                    _ => return Err(DecodeError("未知的远端终端变化")),
+                },
+            },
             _ => return Err(DecodeError("未知的消息类型")),
         };
         r.end()?;
@@ -327,10 +380,11 @@ impl Message for FromHelper {
                 w.u16(*tab);
                 w.bytes(name.as_bytes());
             }
-            FromHelper::Exited { tab, code } => {
+            FromHelper::Exited { tab, code, signal } => {
                 w.u8(kind::EXITED);
                 w.u16(*tab);
                 w.i32(*code);
+                w.u8(signal.unwrap_or(0));
             }
             FromHelper::Disconnected { tab } => {
                 w.u8(kind::DISCONNECTED);
@@ -350,6 +404,30 @@ impl Message for FromHelper {
                 });
                 w.bytes(program.as_bytes());
                 w.bytes(error.as_bytes());
+            }
+            FromHelper::Remote { tab, request } => {
+                w.u8(kind::REMOTE_REQUEST);
+                w.u16(*tab);
+                match request {
+                    RemoteRequest::Start { command, size } => {
+                        w.u8(0);
+                        w.bytes(command);
+                        w.size(*size);
+                    }
+                    RemoteRequest::Input(bytes) => {
+                        w.u8(1);
+                        w.bytes(bytes);
+                    }
+                    RemoteRequest::Resize(size) => {
+                        w.u8(2);
+                        w.size(*size);
+                    }
+                    RemoteRequest::Read(count) => {
+                        w.u8(3);
+                        w.u32(*count);
+                    }
+                    RemoteRequest::Close => w.u8(4),
+                }
             }
         }
         w.finish();
@@ -428,6 +506,7 @@ impl Message for FromHelper {
             kind::EXITED => FromHelper::Exited {
                 tab: r.u16()?,
                 code: r.i32()?,
+                signal: Some(r.u8()?).filter(|&signal| signal != 0),
             },
             kind::DISCONNECTED => FromHelper::Disconnected { tab: r.u16()? },
             kind::FAILED => FromHelper::Failed {
@@ -439,6 +518,20 @@ impl Message for FromHelper {
                 },
                 program: r.string()?,
                 error: r.string()?,
+            },
+            kind::REMOTE_REQUEST => FromHelper::Remote {
+                tab: r.u16()?,
+                request: match r.u8()? {
+                    0 => RemoteRequest::Start {
+                        command: r.bytes()?.to_vec(),
+                        size: r.size()?,
+                    },
+                    1 => RemoteRequest::Input(r.bytes()?.to_vec()),
+                    2 => RemoteRequest::Resize(r.size()?),
+                    3 => RemoteRequest::Read(r.u32()?),
+                    4 => RemoteRequest::Close,
+                    _ => return Err(DecodeError("未知的远端终端请求")),
+                },
             },
             _ => return Err(DecodeError("未知的消息类型")),
         };

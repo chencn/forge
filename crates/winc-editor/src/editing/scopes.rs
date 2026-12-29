@@ -84,23 +84,25 @@ pub fn sticky(
     // 之后判断哪些行属于同一个块时需要逐行的结果，因此先记录每一行的 `Ancestry`；
     // 每行的计算从上方最近一个已计算的行继续。
     let mut known = std::mem::take(memo);
-    let mut around: Vec<Vec<Scope>> = Vec::with_capacity(rows.len());
+    if let Some(&first) = rows.first() {
+        keep_anchor(text, language, first, tab_width, quoted, &mut known);
+    }
+    // 每一行外层的块，以及 Markdown 中该行之前是否处于代码块围栏内。
+    let mut around: Vec<(Vec<Scope>, bool)> = Vec::with_capacity(rows.len());
     for &line in &rows {
-        let hint = known
-            .iter()
-            .filter(|a| a.line <= line)
-            .max_by_key(|a| a.line);
+        let hint = nearest(&known, line);
         let ancestry = ancestry(text, language, line, tab_width, quoted, hint);
-        around.push(enclosing(text, language, &ancestry, tab_width, quoted));
+        let scopes = enclosing(text, language, &ancestry, tab_width, quoted);
+        around.push((scopes, ancestry.fenced));
         known.push(ancestry);
     }
-    known.sort_by_key(|a| a.line);
-    known.dedup_by_key(|a| a.line);
-    let keep = known.len().saturating_sub(MEMO);
-    *memo = known.split_off(keep);
+    if let Some(&first) = rows.first() {
+        trim(&mut known, first);
+    }
+    *memo = known;
 
     let inside = |i: usize, scope: &Scope| {
-        rows[i] == scope.start || around[i].iter().any(|a| a.start == scope.start)
+        rows[i] == scope.start || around[i].0.iter().any(|a| a.start == scope.start)
     };
 
     let mut stack: Vec<Scope> = Vec::new();
@@ -109,10 +111,10 @@ pub fn sticky(
         let Some(&probe) = rows.get(d) else {
             break;
         };
-        let mut here = around[d].clone();
+        let (mut here, fenced) = around[d].clone();
         if partial
             && here.len() == d
-            && let Some(own) = own_scope(text, language, probe, tab_width, quoted)
+            && let Some(own) = own_scope(text, language, probe, tab_width, fenced, quoted)
             && own.start == probe
             && here.last().is_none_or(|outer| outer.start != own.start)
         {
@@ -122,7 +124,15 @@ pub fn sticky(
         let Some(&scope) = here.get(d).filter(|_| same_outer) else {
             break;
         };
-        let end = scope_end(text, language, scope.start, probe, tab_width, quoted);
+        let end = scope_end(
+            text,
+            language,
+            scope.start,
+            probe,
+            tab_width,
+            fenced,
+            quoted,
+        );
         let last = (d..rows.len())
             .take_while(|&i| inside(i, &scope))
             .last()
@@ -142,15 +152,68 @@ pub fn sticky(
 /// 需容纳屏幕顶部的数行，以及向下滚动时新滚入顶部的数行。取自调参：16 行覆盖常见窗口高度。
 const MEMO: usize = 16;
 
+/// 参照行：查看某一行之前，在其上方 `ANCHOR` 行处保留一个结果。
+///
+/// 改动位于屏幕上时，屏幕顶部各行的结果随改动失效，向上滚动时上方也没有已计算的行。参照行不受
+/// 屏幕上的改动影响，从该行继续计算只需查看数百行。
+const ANCHOR: usize = 4 * SCAN_DOWN;
+
+/// `ancestry` 是否可以作为第 `line` 行的参照行：不受该行及其下方的改动影响，且相距不远。
+///
+/// 允许的距离是 [`ANCHOR`] 的两倍，逐行滚动时不必每次重新计算参照行。
+fn is_anchor(ancestry: &Ancestry, line: usize) -> bool {
+    ancestry.survives_edit_at(line) && ancestry.line + 2 * ANCHOR >= line
+}
+
+/// 返回 `known` 中位于第 `line` 行或其上方、离该行最近的结果。
+fn nearest(known: &[Ancestry], line: usize) -> Option<&Ancestry> {
+    known
+        .iter()
+        .filter(|a| a.line <= line)
+        .max_by_key(|a| a.line)
+}
+
+/// `known` 中没有第 `line` 行的参照行时计算一个。`line` 接近文档开头时不需要参照行。
+fn keep_anchor(
+    text: &impl Lines,
+    language: &Language,
+    line: usize,
+    tab_width: usize,
+    quoted: &mut dyn FnMut(usize) -> bool,
+    known: &mut Vec<Ancestry>,
+) {
+    if line <= ANCHOR || known.iter().any(|a| is_anchor(a, line)) {
+        return;
+    }
+    let at = line - ANCHOR;
+    let hint = nearest(known, at);
+    let found = ancestry(text, language, at, tab_width, quoted, hint);
+    known.push(found);
+}
+
+/// 把 `known` 按行号排序，只保留最靠下的 [`MEMO`] 个结果和第 `line` 行的参照行。
+fn trim(known: &mut Vec<Ancestry>, line: usize) {
+    known.sort_by_key(|a| a.line);
+    known.dedup_by_key(|a| a.line);
+    let recent = known.split_off(known.len().saturating_sub(MEMO));
+    let anchor = known.iter().rposition(|a| is_anchor(a, line));
+    let anchor = anchor.map(|i| known.swap_remove(i));
+    known.clear();
+    known.extend(anchor);
+    known.extend(recent);
+}
+
 /// 返回包含 `line` 的块：`line` 是块的开头，或是块开头后半部分所在的行时返回该块；
 /// 否则返回 `None`。
 ///
 /// 开头的后半部分指 `void f()` 下一行单独的 `{`，以及多行参数列表收尾的 `) -> T {`。
+/// `fenced` 表示 Markdown 中该行之前是否处于代码块围栏内。
 fn own_scope(
     text: &impl Lines,
     language: &Language,
     line: usize,
     tab_width: usize,
+    fenced: bool,
     quoted: &mut dyn FnMut(usize) -> bool,
 ) -> Option<Scope> {
     let header = |at: usize| {
@@ -161,14 +224,20 @@ fn own_scope(
             last_row: None,
         }
     };
-    if starts_block(text, language, line, tab_width, quoted) {
+    if language.id == "markdown" {
+        let mut fences = Fences {
+            at: Some((line, fenced)),
+        };
+        return heading_starts_section(text, line, &mut fences).then(|| header(line));
+    }
+    if starts_code_block(text, language, line, tab_width, quoted) {
         return Some(header(line));
     }
     let next = line + 1;
     let brace_below = next < text.line_count()
         && head(text, next).slice().to_string().trim() == "{"
         && header_start(text, next, tab_width) == line
-        && starts_block(text, language, next, tab_width, quoted);
+        && starts_code_block(text, language, next, tab_width, quoted);
     brace_below.then(|| header(next))
 }
 
@@ -191,15 +260,6 @@ impl ScopeMemo {
             self.found.clear();
         }
         &mut self.found
-    }
-
-    /// 返回版本 `revision`、Tab 宽度 `tab_width` 下可以复用的结果；条件不同时为空。
-    pub(crate) fn get(&self, revision: u64, tab_width: usize) -> &[Ancestry] {
-        if self.key == (revision, tab_width) {
-            &self.found
-        } else {
-            &[]
-        }
     }
 
     /// 丢弃本次记录的结果：高亮尚未推算到位时，字符串中的行可能被当作代码。
@@ -231,20 +291,19 @@ impl Ancestry {
 /// 返回 `line` 外层的块数，即外层块固定显示在顶部时占用的行数。
 ///
 /// 光标移到被固定行遮住的位置时，需要多滚动相应行数。`memo` 是 [`sticky`] 记录的结果，
-/// 从上方最近一行已计算的结果继续计算，无需向上查看 `SCAN_UP` 行。
+/// 从上方最近一行已计算的结果继续计算，无需向上查看 `SCAN_UP` 行。其中没有参照行时补上一个，
+/// 供之后的计算复用。
 pub fn depth(
     text: &impl Lines,
     language: &Language,
     line: usize,
     tab_width: usize,
     quoted: &mut dyn FnMut(usize) -> bool,
-    memo: &[Ancestry],
+    memo: &mut Vec<Ancestry>,
 ) -> usize {
-    let hint = memo
-        .iter()
-        .filter(|a| a.line <= line)
-        .max_by_key(|a| a.line);
-    let ancestry = ancestry(text, language, line, tab_width, quoted, hint);
+    keep_anchor(text, language, line, tab_width, quoted, memo);
+    trim(memo, line);
+    let ancestry = ancestry(text, language, line, tab_width, quoted, nearest(memo, line));
     enclosing(text, language, &ancestry, tab_width, quoted).len()
 }
 
@@ -259,17 +318,16 @@ fn enclosing(
     tab_width: usize,
     quoted: &mut dyn FnMut(usize) -> bool,
 ) -> Vec<Scope> {
+    // 标题只占一行，没有后半部分。
+    if language.id == "markdown" {
+        return headings_around(text, ancestry);
+    }
     let line = ancestry.line;
-    let mut found = if language.id == "markdown" {
-        headings_around(text, ancestry)
-    } else {
-        let mut found: Vec<Scope> = ancestry.levels.iter().map(|&(scope, _)| scope).collect();
-        // 内层块的开头行可能与外层块相同（`append(` 下一行是 `{`）：同一行不重复固定，
-        // 保留外层的块，其范围包含内层。
-        found.dedup_by(|inner, outer| inner.start == outer.start);
-        found
-    };
-    if let Some(own) = own_scope(text, language, line, tab_width, quoted)
+    let mut found: Vec<Scope> = ancestry.levels.iter().map(|&(scope, _)| scope).collect();
+    // 内层块的开头行可能与外层块相同（`append(` 下一行是 `{`）：同一行不重复固定，
+    // 保留外层的块，其范围包含内层。
+    found.dedup_by(|inner, outer| inner.start == outer.start);
+    if let Some(own) = own_scope(text, language, line, tab_width, false, quoted)
         && own.start < line
         && found.last().is_none_or(|outer| outer.start != own.start)
     {
@@ -355,16 +413,53 @@ fn ancestry(
     }
 }
 
-/// 是否为注释或预处理指令；这类行不是块的开头。
-///
-/// 语言的行注释符，以及以 `#`、`*` 或块注释起始符开头的行都按注释处理。Python 的 `#` 注释、
-/// C 的 `#ifdef` 常顶格写在缩进的代码中间。
-fn is_comment(trimmed: &str, language: &Language) -> bool {
-    let line_comment = language
+/// 是否为该语言的行注释。
+fn is_line_comment(trimmed: &str, language: &Language) -> bool {
+    language
         .line_comments
         .iter()
-        .any(|c| trimmed.starts_with(c));
-    line_comment || trimmed.starts_with(['#', '*']) || trimmed.starts_with("/*")
+        .any(|c| trimmed.starts_with(c))
+}
+
+/// 是否以该语言的块注释起始符开头。
+fn starts_block_comment(trimmed: &str, language: &Language) -> bool {
+    language
+        .block_comments
+        .iter()
+        .any(|(open, _)| trimmed.starts_with(open))
+}
+
+/// 是否为注释或预处理指令；这类行不是代码块的开头。
+///
+/// 语言的行注释符，以及以 `#`、`*` 或块注释起始符开头的行都按注释处理。Python 的 `#` 注释、
+/// C 的 `#ifdef` 常顶格写在缩进的代码中间。`starts_code_with_marks` 列出的语言除外。
+fn is_comment(trimmed: &str, language: &Language) -> bool {
+    is_line_comment(trimmed, language)
+        || starts_block_comment(trimmed, language)
+        || (trimmed.starts_with(['#', '*']) && !starts_code_with_marks(language))
+        || trimmed.starts_with("/*")
+}
+
+/// 代码行是否常以 `#` 或 `*` 开头：样式表的选择器、JavaScript 的私有成员和生成器方法、Typst 的
+/// 代码，以及含有这些代码的网页和组件。
+fn starts_code_with_marks(language: &Language) -> bool {
+    matches!(
+        language.id,
+        "css"
+            | "scss"
+            | "sass"
+            | "less"
+            | "wxss"
+            | "javascript"
+            | "typescript"
+            | "tsx"
+            | "vue"
+            | "svelte"
+            | "astro"
+            | "angular"
+            | "html"
+            | "typst"
+    )
 }
 
 /// 是否为紧接在块开头之后的续行：单独的 `{`，或以 `)`、`]` 开头（参数列表的收尾）。
@@ -424,17 +519,18 @@ fn indent_of(text: &impl Lines, line: usize, tab_width: usize) -> usize {
 /// 返回以 `start` 为开头的块的最后一行（行号从 0 起）。
 ///
 /// `inside` 是已知位于块内的一行，从该行向下查找；向下 [`SCAN_DOWN`] 行内没有结束，
-/// 且未到文档末尾时返回 `None`。
+/// 且未到文档末尾时返回 `None`。`fenced` 表示 Markdown 中 `inside` 行之前是否处于代码块围栏内。
 fn scope_end(
     text: &impl Lines,
     language: &Language,
     start: usize,
     inside: usize,
     tab_width: usize,
+    fenced: bool,
     quoted: &mut dyn FnMut(usize) -> bool,
 ) -> Option<usize> {
     if language.id == "markdown" {
-        return section_end(text, start, inside);
+        return section_end(text, start, inside, fenced);
     }
     let indent = indent_of(text, start, tab_width);
     let mut last = inside;
@@ -450,7 +546,7 @@ fn scope_end(
         // 仅收尾的 `);` 不算，块到该行的上一行为止。
         let header = own == indent
             && continues_header(slice.to_string().trim())
-            && starts_block(text, language, line, tab_width, quoted);
+            && starts_code_block(text, language, line, tab_width, quoted);
         if own <= indent && !header {
             return Some(last);
         }
@@ -554,14 +650,17 @@ fn headings_around(text: &impl Lines, ancestry: &Ancestry) -> Vec<Scope> {
 /// 返回 `start` 行标题所在的节的最后一行（行号从 0 起）。
 ///
 /// 节到下一个同级或更高级标题之前结束，末尾的空行不计。向下查看到 `inside` 之后
-/// [`SCAN_DOWN`] 行为止，范围内未结束且未到文档末尾时返回 `None`。
-fn section_end(text: &impl Lines, start: usize, inside: usize) -> Option<usize> {
+/// [`SCAN_DOWN`] 行为止，范围内未结束且未到文档末尾时返回 `None`。`inside` 是已知位于节内的一行，
+/// `fenced` 表示该行之前是否处于代码块围栏内。
+fn section_end(text: &impl Lines, start: usize, inside: usize, mut fenced: bool) -> Option<usize> {
     let level = heading_level(head(text, start).slice())?;
-    // 从标题开始逐行统计代码块围栏，才能判断 `inside` 之后的 `#` 是否位于代码块内。
-    let mut fenced = false;
-    let mut last = start;
+    fenced ^= is_fence(head(text, inside).slice());
+    let mut last = (start..=inside)
+        .rev()
+        .find(|&line| !is_empty_line(head(text, line).slice()))
+        .unwrap_or(start);
     let limit = text.line_count().min(inside + SCAN_DOWN);
-    for line in start + 1..limit {
+    for line in inside + 1..limit {
         let content = head(text, line);
         let slice = content.slice();
         if is_fence(slice) {
@@ -633,18 +732,65 @@ pub fn fold_ranges(
     tab_width: usize,
     quoted: &mut dyn FnMut(usize) -> bool,
 ) -> Vec<FoldRange> {
+    if language.id == "markdown" {
+        return heading_ranges(text);
+    }
+    let mut found = indent_ranges(text, language, tab_width, None, quoted);
+    if is_component_language(language) {
+        add_component_blocks(text, &mut found);
+    }
+    found.sort_by_key(|r| r.start);
+    found
+}
+
+/// 返回从第 `line` 行开始的块，只扫描到该块结束。起止行与 [`fold_ranges`] 的结果相同，层级从
+/// 该行算起。
+///
+/// 该行不是块的开头，或该语言的块不能单独确定（Markdown 和单文件组件）时返回 `None`。
+pub fn fold_range_at(
+    text: &impl Lines,
+    language: &Language,
+    tab_width: usize,
+    line: usize,
+    quoted: &mut dyn FnMut(usize) -> bool,
+) -> Option<FoldRange> {
+    if language.id == "markdown"
+        || is_component_language(language)
+        || line >= text.line_count()
+        || !starts_block(text, language, line, tab_width, quoted)
+    {
+        return None;
+    }
+    indent_ranges(text, language, tab_width, Some(line), quoted)
+        .into_iter()
+        .find(|r| r.start == line)
+}
+
+/// 按缩进和注释划分块，按块结束的先后排列。`only` 给出时从该行开始扫描，到从该行开始的块结束
+/// 为止。
+fn indent_ranges(
+    text: &impl Lines,
+    language: &Language,
+    tab_width: usize,
+    only: Option<usize>,
+    quoted: &mut dyn FnMut(usize) -> bool,
+) -> Vec<FoldRange> {
     struct Open {
         start: usize,
         indent: usize,
         end: Option<usize>,
     }
 
-    if language.id == "markdown" {
-        return heading_ranges(text);
+    struct Comment {
+        start: usize,
+        end: usize,
+        level: usize,
     }
 
     let mut open: Vec<Open> = Vec::new();
     let mut found = Vec::new();
+    let mut line_comment: Option<(Comment, usize)> = None;
+    let mut block_comment: Option<Comment> = None;
     let close = |o: Open, level: usize, found: &mut Vec<FoldRange>| {
         if let Some(end) = o.end {
             found.push(FoldRange {
@@ -654,20 +800,83 @@ pub fn fold_ranges(
             });
         }
     };
-    for line in 0..text.line_count() {
+    let flush_comment = |comment: Option<Comment>, found: &mut Vec<FoldRange>| {
+        if let Some(c) = comment
+            && c.end > c.start
+        {
+            found.push(FoldRange {
+                start: c.start,
+                end: c.end,
+                level: c.level,
+            });
+        }
+    };
+    let comment_level =
+        |open: &[Open], indent: usize| open.iter().filter(|o| o.indent < indent).count() + 1;
+    let extend_open = |open: &mut [Open], indent: usize, line: usize| {
+        for o in open
+            .iter_mut()
+            .filter(|o| o.indent < indent && o.end.is_some())
+        {
+            o.end = Some(line);
+        }
+    };
+    for line in only.unwrap_or(0)..text.line_count() {
+        // 其中的各块都先结束，从首行开始的块排在最后。
+        if only.is_some() && found.last().map(|r: &FoldRange| r.start) == only {
+            return found;
+        }
         let content = head(text, line);
         let slice = content.slice();
+        let is_quoted = quoted(line);
+        if let Some(comment) = &mut block_comment {
+            if is_quoted {
+                comment.end = line;
+                if !text::is_blank(slice) {
+                    extend_open(&mut open, text::indent_cells(slice, tab_width), line);
+                }
+                continue;
+            }
+            flush_comment(block_comment.take(), &mut found);
+        }
         if text::is_blank(slice) {
+            flush_comment(line_comment.take().map(|(c, _)| c), &mut found);
             continue;
         }
         let indent = text::indent_cells(slice, tab_width);
-        if is_comment(line_head(slice).as_str(), language) || quoted(line) {
-            for o in open
-                .iter_mut()
-                .filter(|o| o.indent < indent && o.end.is_some())
-            {
-                o.end = Some(line);
+        let head_buf = line_head(slice);
+        let head_str = head_buf.as_str();
+        if !is_quoted && starts_block_comment(head_str, language) {
+            flush_comment(line_comment.take().map(|(c, _)| c), &mut found);
+            extend_open(&mut open, indent, line);
+            block_comment = Some(Comment {
+                start: line,
+                end: line,
+                level: comment_level(&open, indent),
+            });
+            continue;
+        }
+        if !is_quoted && is_line_comment(head_str, language) {
+            extend_open(&mut open, indent, line);
+            match &mut line_comment {
+                Some((comment, c_indent)) if *c_indent == indent => comment.end = line,
+                _ => {
+                    flush_comment(line_comment.take().map(|(c, _)| c), &mut found);
+                    line_comment = Some((
+                        Comment {
+                            start: line,
+                            end: line,
+                            level: comment_level(&open, indent),
+                        },
+                        indent,
+                    ));
+                }
             }
+            continue;
+        }
+        flush_comment(line_comment.take().map(|(c, _)| c), &mut found);
+        if is_comment(head_str, language) || is_quoted {
+            extend_open(&mut open, indent, line);
             continue;
         }
         while open.last().is_some_and(|o| o.indent >= indent) {
@@ -684,14 +893,12 @@ pub fn fold_ranges(
             end: None,
         });
     }
+    flush_comment(block_comment.take(), &mut found);
+    flush_comment(line_comment.take().map(|(c, _)| c), &mut found);
     while let Some(o) = open.pop() {
         let level = open.len() + 1;
         close(o, level, &mut found);
     }
-    if is_component_language(language) {
-        add_component_blocks(text, &mut found);
-    }
-    found.sort_by_key(|r| r.start);
     found
 }
 
@@ -764,9 +971,9 @@ fn add_component_blocks(text: &impl Lines, found: &mut Vec<FoldRange>) {
     }
 }
 
-/// 是否为块的开头：`line` 之下第一个有内容的行缩进更深。
+/// 是否为可折叠块的开头（代码块或注释块）。
 ///
-/// 只向下查看 `SCAN_DOWN`（64）行，用于绘制行号栏中的折叠箭头，无需找到块的末尾。
+/// 只向下查看有限行，用于绘制行号栏中的折叠箭头，无需找到块的末尾。
 pub fn starts_block(
     text: &impl Lines,
     language: &Language,
@@ -777,6 +984,19 @@ pub fn starts_block(
     if language.id == "markdown" {
         return heading_starts_section(text, line, &mut Fences::default());
     }
+    starts_code_block(text, language, line, tab_width, quoted)
+        || starts_comment_block(text, language, line, tab_width, quoted)
+}
+
+/// 是否为代码块的开头：`line` 之下第一个有内容的行缩进更深，或为单文件组件顶层标签。
+/// 不用于 Markdown。
+fn starts_code_block(
+    text: &impl Lines,
+    language: &Language,
+    line: usize,
+    tab_width: usize,
+    quoted: &mut dyn FnMut(usize) -> bool,
+) -> bool {
     let content = head(text, line);
     let slice = content.slice();
     if text::is_blank(slice) || is_comment(line_head(slice).as_str(), language) || quoted(line) {
@@ -803,6 +1023,46 @@ pub fn starts_block(
         return text::indent_cells(slice, tab_width) > indent;
     }
     false
+}
+
+/// 是否为可折叠注释块的开头：跨行块注释的第一行，或同缩进连续两行及以上行注释的第一行。
+fn starts_comment_block(
+    text: &impl Lines,
+    language: &Language,
+    line: usize,
+    tab_width: usize,
+    quoted: &mut dyn FnMut(usize) -> bool,
+) -> bool {
+    if quoted(line) {
+        return false;
+    }
+    let content = head(text, line);
+    let slice = content.slice();
+    if text::is_blank(slice) {
+        return false;
+    }
+    let head_buf = line_head(slice);
+    let head_str = head_buf.as_str();
+    let count = text.line_count();
+    if starts_block_comment(head_str, language) {
+        return line + 1 < count && quoted(line + 1);
+    }
+    if !is_line_comment(head_str, language) || line + 1 >= count {
+        return false;
+    }
+    let indent = text::indent_cells(slice, tab_width);
+    let same_line_comment = |at: usize, quoted: &mut dyn FnMut(usize) -> bool| {
+        if quoted(at) {
+            return false;
+        }
+        let content = head(text, at);
+        let slice = content.slice();
+        !text::is_blank(slice)
+            && text::indent_cells(slice, tab_width) == indent
+            && is_line_comment(line_head(slice).as_str(), language)
+    };
+    let prev_same = line > 0 && same_line_comment(line - 1, quoted);
+    !prev_same && same_line_comment(line + 1, quoted)
 }
 
 /// 返回 `lines`（升序）中是块的开头的行，结果与逐行调用 [`starts_block`] 相同。

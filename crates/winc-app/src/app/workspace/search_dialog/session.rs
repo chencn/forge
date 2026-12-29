@@ -36,6 +36,8 @@ impl App {
         d.docked.then(|| AuxSearch {
             query: d.query.text().to_owned(),
             mask: d.mask.text().to_owned(),
+            exclude: d.exclude.text().to_owned(),
+            include_ignored: d.include_ignored,
             mask_on: d.mask_on,
             in_dir: d.scope == SearchScope::Directory,
             dir: d.dir.clone(),
@@ -69,6 +71,8 @@ impl App {
         if let Some(s) = &session.search {
             d.query.set_text(&s.query);
             d.mask.set_text(&s.mask);
+            d.exclude.set_text(&s.exclude);
+            d.include_ignored = s.include_ignored;
             d.mask_on = s.mask_on;
             d.scope = if s.in_dir {
                 SearchScope::Directory

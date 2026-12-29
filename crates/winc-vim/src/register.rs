@@ -101,15 +101,23 @@ impl Registers {
         self.slots.insert(name, Content { kind, text });
     }
 
-    /// 把宏 `content` 存入寄存器 `name`，无名寄存器与编号寄存器不变；大写字母表示追加。
-    pub(crate) fn set_macro(&mut self, name: char, content: Content) {
-        let slot = name.to_ascii_lowercase();
-        match self.slots.get_mut(&slot) {
-            Some(existing) if name.is_ascii_uppercase() => existing.text.push_str(&content.text),
-            _ => {
-                self.slots.insert(slot, content);
-            }
+    /// 把宏 `text` 存入寄存器 `name`，无名寄存器与编号寄存器不变，大写字母表示追加。返回存入之后
+    /// 寄存器中的文本。
+    pub(crate) fn set_macro(&mut self, name: char, text: String) -> &str {
+        let slot = self.slots.entry(name.to_ascii_lowercase());
+        let content = slot.or_insert_with(|| Content {
+            kind: Kind::Charwise,
+            text: String::new(),
+        });
+        if name.is_ascii_uppercase() {
+            content.text.push_str(&text);
+        } else {
+            *content = Content {
+                kind: Kind::Charwise,
+                text,
+            };
         }
+        &content.text
     }
 
     /// 把 `content` 解释成从系统剪贴板读到的文本：与最近一次写入剪贴板的文本相同时沿用

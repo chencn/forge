@@ -1,6 +1,7 @@
 //! 后台搜索：本机的目录由多个线程并行遍历和读取，远端主机上的目录交给远端的服务进程，结果
 //! 一并送回界面线程。
 
+use std::ffi::OsString;
 use std::ops::ControlFlow;
 use std::sync::mpsc::Sender;
 use std::thread;
@@ -27,6 +28,17 @@ impl ProjectSearch {
         };
         let (sender, receiver) = mpsc::channel();
         let run = Arc::new(Run::default());
+        let mut dirty_by_name: HashMap<OsString, Vec<(PathBuf, Rope)>> = HashMap::new();
+        for (path, rope) in dirty.iter() {
+            if !winc_backend::is_remote(path)
+                && let Some(name) = path.file_name()
+            {
+                dirty_by_name
+                    .entry(name.to_os_string())
+                    .or_default()
+                    .push((crate::canonical_path(path), rope.clone()));
+            }
+        }
         let walk = Walk {
             root: self.root.clone(),
             extra: Arc::clone(&self.labelled),
@@ -34,6 +46,7 @@ impl ProjectSearch {
             matcher: matcher.clone(),
             source,
             dirty,
+            dirty_by_name,
             run: Arc::clone(&run),
             wake: Arc::clone(wake),
             last_wake: Mutex::new(None),
@@ -109,6 +122,8 @@ pub(super) struct Walk {
     pub(super) matcher: Matcher,
     pub(super) source: Source,
     pub(super) dirty: Arc<HashMap<PathBuf, Rope>>,
+    /// 本机未保存文档按文件名分组的规范路径与内容：先按文件名快速跳过无关文件，命中时再比对规范路径。
+    dirty_by_name: HashMap<OsString, Vec<(PathBuf, Rope)>>,
     pub(super) run: Arc<Run>,
     wake: Arc<dyn Fn() + Send + Sync>,
     /// 上一次唤醒界面线程的时刻；为 `None`（第一批结果）时立即唤醒。
@@ -164,7 +179,7 @@ impl Walk {
             let paths = scope.paths(self.run.budget.stop_flag());
             winc_search::search_parallel(paths, &self.matcher, &self.run.budget, {
                 |searcher, path| {
-                    let found = match self.dirty.get(path) {
+                    let found = match self.dirty_rope(path) {
                         Some(rope) => searcher.text(rope).map(|matches| (matches, false)),
                         None => searcher.file(path),
                     };
@@ -184,6 +199,21 @@ impl Walk {
 
         let _ = sender.send(Message::Done);
         (self.wake)();
+    }
+
+    /// 查找 `path` 对应的未保存文档内容：先按原路径直接查，未命中且存在同名未保存文档时再按规范路径查。
+    fn dirty_rope(&self, path: &Path) -> Option<&Rope> {
+        if let Some(rope) = self.dirty.get(path) {
+            return Some(rope);
+        }
+        if self.dirty_by_name.is_empty() || winc_backend::is_remote(path) {
+            return None;
+        }
+        let candidates = self.dirty_by_name.get(path.file_name()?)?;
+        let real = crate::canonical_path(path);
+        candidates
+            .iter()
+            .find_map(|(p, rope)| (*p == real).then_some(rope))
     }
 
     /// 按内存中的内容搜索未命名的文档，结果以 [`untitled_key`] 为键、以名字为相对路径；达到

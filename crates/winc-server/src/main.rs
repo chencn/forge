@@ -6,7 +6,8 @@
 //! 目录，把变化写到标准输出（见 `winc_watch`）。环境中有 `WINC_ASKPASS_SOCKET` 时作为 `git` 或
 //! `ssh` 的 askpass 程序运行，把提示交给启动那条命令的服务进程，答复写到标准输出。以 `search`
 //! 等为参数时在本机搜索或列出文件（见 `winc_search::host`），以 `resolve` 等为参数时查询主机
-//! （见 [`host`]）。
+//! （见 [`host`]）。在 Unix 上以 `terminal` 为参数时运行一个终端（见
+//! `winc_backend::remote::open_terminal`）。
 
 mod host;
 
@@ -28,15 +29,27 @@ fn main() -> ExitCode {
     if let Some(run) = command.as_ref().and_then(host::find) {
         return host::run(run, args.collect());
     }
+    #[cfg(unix)]
+    if command.as_ref().is_some_and(|arg| arg == "terminal") {
+        return ExitCode::from(winc_backend::remote::serve_terminal());
+    }
     if command.is_some_and(|arg| arg == "watch") {
+        let first = args.next();
+        let (shallow, root) = match first.as_deref() {
+            Some(flag) if flag == "--shallow" => (true, args.next()),
+            _ => (false, first),
+        };
         // 目录按协议中的写法给出。
-        let root = args
-            .next()
-            .map(|root| host_path::native(&host_path::bytes(&root)));
+        let root = root.map(|root| host_path::native(&host_path::bytes(&root)));
         let Some(Ok(root)) = root else {
             return ExitCode::FAILURE;
         };
-        return match winc_watch::run(&root, false) {
+        let result = if shallow {
+            winc_watch::run_shallow(&root)
+        } else {
+            winc_watch::run(&root)
+        };
+        return match result {
             Ok(()) => ExitCode::SUCCESS,
             Err(error) => {
                 eprintln!("winc-server: {error}");

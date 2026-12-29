@@ -6,9 +6,11 @@
 mod gutter;
 mod inline_diagnostics;
 mod line;
+mod notes;
 mod place;
 
 pub(in crate::view) use gutter::{blame_ages, draw_blame_cell};
+pub(in crate::view) use line::draw_inline_blame_tail;
 pub(super) use line::{collect_bracket_colors, supports_bracket_colorization};
 
 use cpui_render::Color;
@@ -56,13 +58,21 @@ pub(super) fn draw_text_area(app: &mut App, frame: &mut Frame<'_>, index: usize)
     let doc = &mut app.editor.documents[index];
     let scroll = drawn_scroll_line(doc.scroll_line, lh);
     let first_row = scroll.floor().max(0.0) as usize;
-    // 动画中变化的行仅收起了一部分，因此下方额外绘制与这些行数量相同的行。
-    let rows = (layout.text.h / app.fonts.line_height).ceil() as usize
-        + 1
-        + motion_ref.map_or(0, |m| m.rows.len());
-    let mut segments = doc
-        .folds()
-        .segments(first_row, rows, doc.text().line_count());
+    let rows = (layout.text.h / lh).ceil() as usize + 1;
+    let count = doc.text().line_count();
+    let mut segments = doc.folds().segments(first_row, rows, count);
+    if let Some(m) = motion_ref {
+        // 动画中已收起的整行不绘制：先取块内露出的行，再取块之后移入视口的行。
+        let hidden = hidden / lh;
+        let skip = hidden as usize;
+        let shown = rows.min(m.rows.end.saturating_sub(first_row + skip));
+        let after = m.rows.end.max(first_row + skip);
+        let end = first_row + rows + hidden.ceil() as usize;
+        segments = doc.folds().segments(first_row, shown, count);
+        if after < end {
+            segments.extend(doc.folds().segments(after, end - after, count));
+        }
+    }
     // 颜色色块改变所在行的宽度：有变化时按新的断行重新确定可见的行，新进入视口的行再扫描一次。折叠
     // 动画中的折叠状态是临时换入的，不在其上重新断行，动画结束后再扫描。
     let swatches = app.config.color_decorators != Some(false);
@@ -118,6 +128,7 @@ pub(super) fn draw_text_area(app: &mut App, frame: &mut Frame<'_>, index: usize)
         Vec::new()
     };
     let brace = matching_brace(app, index);
+    let occurrences = screen_occurrences(app, index, &segments);
 
     // 文件中的合并冲突标记行。
     let conflicts = app.conflicts(index);
@@ -149,8 +160,12 @@ pub(super) fn draw_text_area(app: &mut App, frame: &mut Frame<'_>, index: usize)
     {
         let app = &*app;
         // 三栏合并中改动由连接带表示，不再标出与 `HEAD` 的差别。
+        // 插件给出行标记的文档绘制插件的标记。
+        let plugin_hunks = app.visible_line_hunks(&app.editor.documents[index], &segments);
         let hunks = if app.merge_panes_placed() {
             &[][..]
+        } else if let Some(hunks) = plugin_hunks.as_deref() {
+            hunks
         } else {
             app.git.changes.hunks(id)
         };
@@ -241,12 +256,9 @@ pub(super) fn draw_text_area(app: &mut App, frame: &mut Frame<'_>, index: usize)
             focused: app.focus == Focus::Editor,
             show_matches,
             // 光标所在的词在屏幕上其他位置的出现。查找条打开时只标注查找结果，重命名时只标注
-            // 服务器给出的出现，避免两种底色混杂；屏幕上只有该词本身时不标注。
+            // 服务器给出的出现，避免两种底色混杂。文件中只有该词本身时不标注。
             renamed,
-            occurrences: (!show_matches && renamed.is_none())
-                .then(|| Occurrences::of(doc))
-                .flatten()
-                .filter(|o| o.count(text, &segments) >= 2),
+            occurrences: occurrences.filter(|_| !show_matches && renamed.is_none()),
             brace,
             active_pairs: &active_pairs,
             foldable: &foldable,
@@ -277,6 +289,7 @@ pub(super) fn draw_text_area(app: &mut App, frame: &mut Frame<'_>, index: usize)
             breakpoints: app.debug_enabled(),
             http_requests: app.http_request_lines(doc),
             http_mark: app.http_mark(id),
+            notes: app.plugin_notes(doc),
             lsp_action: app
                 .lsp_action_line()
                 .filter(|(doc, _)| *doc == id)
@@ -369,6 +382,10 @@ pub(super) fn draw_text_area(app: &mut App, frame: &mut Frame<'_>, index: usize)
         app.hits.long_lines = scratch.long_hits;
         app.hits.inline_blame = scratch.inline_blame_hit;
         app.hits.http_runs = scratch.http_hits;
+        for (rect, _) in &mut scratch.note_hits {
+            *rect = rect.intersect(layout.editor);
+        }
+        app.hits.plugin_notes = scratch.note_hits;
     }
     draw_sticky(app, frame, index);
     if !partial || frame.damaged(layout.minimap) {
@@ -469,12 +486,16 @@ struct Screen<'a> {
     http_requests: Option<std::rc::Rc<[usize]>>,
     /// 正在发送或刚结束的请求：（请求行的行号，按钮的样子）。
     http_mark: Option<(usize, crate::app::editor::http::RunMark)>,
+    /// 插件在行尾和行号栏显示的标注。
+    notes: crate::app::plugins::code::ShownNotes<'a>,
     /// 本文档显示快速修复灯泡的行（从 0 起）；每帧查询一次，供各行共用。
     lsp_action: Option<usize>,
 }
 
 /// 行尾可点击的区域及其所在的行。
 type LineHits = Vec<(Rect, usize)>;
+/// 插件标注的位置。
+type NoteHits = Vec<(Rect, crate::app::plugins::code::NoteKey)>;
 
 /// 一行上的一条括号对竖线。
 struct VerticalGuide {
@@ -520,6 +541,8 @@ struct Scratch {
     inline_blame_hit: Option<(Rect, usize)>,
     /// `.http` 文件行号栏中发送请求的按钮及其所在的请求行。
     http_hits: LineHits,
+    /// 有提示或可以点击的插件标注。
+    note_hits: NoteHits,
     /// 这一帧所绘制的诊断及其提示。
     lsp_hits: Vec<crate::app::hits::DiagnosticHit>,
     /// 本帧绘制的内联提示各部分的命中范围。
@@ -565,6 +588,7 @@ impl Scratch {
             long_hits: Vec::new(),
             inline_blame_hit: None,
             http_hits: Vec::new(),
+            note_hits: Vec::new(),
             lsp_hits: Vec::new(),
             inlay_hits: Vec::new(),
             faded: Vec::new(),
@@ -691,14 +715,10 @@ impl Screen<'_> {
     ///
     /// 展开着的冲突由 [`Screen::draw_conflict_tints`] 按当前、对方分别上色。
     fn draw_merge_tints(&self, frame: &mut Frame<'_>) {
-        let Some((_, aligned)) = self
-            .app
-            .git
-            .merge
-            .panes
-            .as_ref()
-            .and_then(|p| p.aligned.as_ref())
-        else {
+        let Some(panes) = self.app.git.merge.panes.as_ref() else {
+            return;
+        };
+        let Some((_, aligned)) = panes.aligned.as_ref() else {
             return;
         };
         if !self.app.merge_panes_placed() {
@@ -709,33 +729,71 @@ impl Screen<'_> {
         let clip = Rect::new(editor.x, self.text_rect.y, editor.w, self.text_rect.h);
         // 冲突和审阅出来的冲突解决在两侧各有一段，底色半透明，只按第一侧绘制，避免叠加后
         // 颜色加深。
-        let segments = (aligned.iter().enumerate()).flat_map(|(side, align)| {
-            (align.segments().iter()).filter(move |segment| {
-                side == 0 || (segment.conflict.is_none() && !segment.resolved)
-            })
-        });
-        for segment in segments {
-            let shade = match segment.conflict {
-                Some(_) if !self.doc.folds().is_collapsed(segment.file.start) => continue,
-                Some(_) => git::merge::conflict_shade(p),
-                None if segment.resolved => git::merge::conflict_shade(p),
-                None => git::merge::merged_shade(p, segment),
-            };
-            let (color, edge) = (shade.line, shade.edge);
-            if segment.file.is_empty() {
-                let line = segment.file.start;
-                if self.visible.contains(&line) && self.shown(line) {
-                    let mark = Rect::new(editor.x, self.row_y(line) - 1.0, editor.w, 2.0);
-                    frame.rect_clipped(mark, 0.0, edge, clip);
+        let tab_width = self.doc.tab_width(self.app.editor.tab_width);
+        let wrapping = self.doc.is_wrapping();
+        let axis = self.app.metrics.text_x(self.origin_x);
+        let mut chars = Vec::new();
+        for (side, align) in aligned.iter().enumerate() {
+            for (seg_idx, segment) in align.segments().iter().enumerate() {
+                let shade = match segment.conflict {
+                    Some(_) if !self.doc.folds().is_collapsed(segment.file.start) => continue,
+                    Some(_) => git::merge::conflict_shade(p),
+                    None if segment.resolved => git::merge::conflict_shade(p),
+                    None => git::merge::merged_shade(p, segment),
+                };
+                let draw_line = side == 0 || (segment.conflict.is_none() && !segment.resolved);
+                if draw_line {
+                    let (color, edge) = (shade.line, shade.edge);
+                    if segment.file.is_empty() {
+                        let line = segment.file.start;
+                        if self.visible.contains(&line) && self.shown(line) {
+                            let mark = Rect::new(editor.x, self.row_y(line) - 1.0, editor.w, 2.0);
+                            frame.rect_clipped(mark, 0.0, edge, clip);
+                        }
+                        continue;
+                    }
+                    let start = segment.file.start.max(self.visible.start);
+                    for line in start..segment.file.end.min(self.visible.end) {
+                        if self.shown(line) {
+                            let h = self.doc.rows_of(line) as f32 * self.lh;
+                            let band = Rect::new(editor.x, self.row_y(line), editor.w, h);
+                            frame.rect_clipped(band, 0.0, color, clip);
+                        }
+                    }
                 }
-                continue;
-            }
-            let start = segment.file.start.max(self.visible.start);
-            for line in start..segment.file.end.min(self.visible.end) {
-                if self.shown(line) {
-                    let h = self.doc.rows_of(line) as f32 * self.lh;
-                    let band = Rect::new(editor.x, self.row_y(line), editor.w, h);
-                    frame.rect_clipped(band, 0.0, color, clip);
+                // 中间结果栏与左/右任一侧存在词级差异时绘制深色词级高亮。
+                if !wrapping
+                    && !segment.file.is_empty()
+                    && let Some(marks) = panes.inline[side].get(seg_idx).and_then(Option::as_ref)
+                {
+                    let start = segment.file.start.max(self.visible.start);
+                    for line in start..segment.file.end.min(self.visible.end) {
+                        if !self.shown(line) {
+                            continue;
+                        }
+                        let Some(line_marks) = marks.new.get(line - segment.file.start) else {
+                            continue;
+                        };
+                        if line_marks.is_empty() {
+                            continue;
+                        }
+                        chars.clear();
+                        let start_pos = self.doc.text().line_start(line);
+                        let len = self.doc.text().line_len(line);
+                        if let Some(slice) = self.doc.text_range(start_pos, start_pos + len) {
+                            chars.extend(slice.chars());
+                        }
+                        let y = self.row_y(line);
+                        for mark in line_marks {
+                            if let Some(span) = winc_editor::diff_view::mark_span(&chars, mark) {
+                                let x0 = axis.x(self.doc.col_to_x(line, span.start, tab_width));
+                                let x1 = axis.x(self.doc.col_to_x(line, span.end, tab_width));
+                                let rect =
+                                    Rect::new(x0, y + 2.0, (x1 - x0).max(2.0), self.lh - 4.0);
+                                frame.rect_clipped(rect, 3.0, shade.word, self.text_rect);
+                            }
+                        }
+                    }
                 }
             }
         }
@@ -860,7 +918,7 @@ impl Screen<'_> {
             return;
         }
         let editor = self.editor;
-        let height = self.lh * self.doc.line_breaks(line).rows() as f32;
+        let height = self.lh * self.doc.rows_of(line) as f32;
         let row = Rect::new(editor.x + 6.0, self.row_y(line), editor.w - 12.0, height);
         let color = self.app.palette.warning;
         frame.rect_clipped(row, RADIUS_ROW, color.alpha(color.a * 0.2), editor);
@@ -870,29 +928,76 @@ impl Screen<'_> {
     fn draw_selections(&self, frame: &mut Frame<'_>) {
         let row_y = |line: usize| self.row_y(line);
         let line_y = |line: usize| self.line_y(line);
-        let selections = std::iter::once(&self.selection).chain(self.extra);
+        // 当前查找匹配已经用独立的高亮底色和描边标出；主选区恰好等于该匹配时不重复画选区，
+        // 避免蓝色选区底色与暖色高亮叠加发脏，以及选区上下边缘从圆角高亮后方露出。
+        let primary = (!self.show_matches
+            || !self.extra.is_empty()
+            || self.app.bars.search.current_match()
+                != Some((self.selection.from(), self.selection.to())))
+        .then_some(&self.selection);
         // 按住修饰键时鼠标下的链接：下划线。
         let link = (self.app.pointer.link.as_ref())
-            .filter(|link| (link.doc, link.revision) == (self.doc.id, self.doc.revision))
+            .filter(|link| {
+                link.diff_side.is_none()
+                    && (link.doc, link.revision) == (self.doc.id, self.doc.revision)
+            })
             .map(|link| {
                 (
                     Selection::new(link.from, link.to),
                     Some(self.app.palette.text),
                 )
             });
-        let selections = selections.chain(&self.yanked).map(|&s| (s, None));
-        for marked in selections.chain(link) {
+        let mut held = None;
+        let mut draw = |marked: (Selection, Option<Color>), held: &mut Option<WrappedLine>| {
             if marked.0.is_empty() {
-                continue;
+                return;
             }
             let (app, segments, columns, origin_x) =
                 (self.app, self.segments, self.columns, self.origin_x);
             if self.doc.is_wrapping() {
-                draw_wrapped_selection(app, frame, marked, segments, origin_x, &line_y);
+                draw_wrapped_selection(app, frame, marked, segments, origin_x, &line_y, held);
             } else {
                 draw_selection(app, frame, marked, segments, columns, origin_x, &row_y);
             }
+        };
+        if let Some(&selection) = primary {
+            draw((selection, None), &mut held);
         }
+        let mut rest = self.extra;
+        while let Some(first) = rest.first() {
+            // 起止都在同一行内的一串选区。跨行的选区单独绘制。
+            let line = self.doc.text().line_of(first.from());
+            let end = self.doc.text().line_end(line);
+            let count = rest.partition_point(|s| s.to() <= end).max(1);
+            let (mut run, after) = rest.split_at(count);
+            rest = after;
+            if count >= SELECTION_RUN {
+                let shown = self.shown_positions(line, &mut held);
+                run = &run[run.partition_point(|s| s.to() <= shown.start)..];
+                run = &run[..run.partition_point(|s| s.from() < shown.end)];
+            }
+            for &selection in run {
+                draw((selection, None), &mut held);
+            }
+        }
+        for marked in (self.yanked.map(|s| (s, None)).into_iter()).chain(link) {
+            draw(marked, &mut held);
+        }
+    }
+
+    /// 返回第 `line` 行在屏幕上的位置范围（左闭右开），两端各多取一个字符或一段。
+    ///
+    /// 该行内整个在范围之外的选区不可见。
+    fn shown_positions(&self, line: usize, held: &mut Option<WrappedLine>) -> Range<usize> {
+        if self.doc.is_wrapping() {
+            return WrappedLine::hold(held, self.app, line, self.line_y(line))
+                .map_or(0..usize::MAX, WrappedLine::shown);
+        }
+        let axis = self.app.metrics.text_x(self.origin_x);
+        let col_at = |x: f32| self.doc.col_under(line, axis.units(x), self.tab_width);
+        let start = self.doc.text().line_start(line);
+        let first = col_at(self.text_rect.x).saturating_sub(1);
+        start + first..start + col_at(self.text_rect.right()) + 2
     }
 
     /// 把合并冲突的标记行绘制为标题，点击区域记录到 `hits`。
@@ -923,6 +1028,9 @@ impl Screen<'_> {
         }
     }
 }
+
+/// 同一行上的选区达到该个数时，先略去屏幕之外的再逐个绘制。
+const SELECTION_RUN: usize = 8;
 
 /// 返回 `all`（按位置排序、互不重叠的选区）中与位置范围 `shown` 相交的部分。
 ///

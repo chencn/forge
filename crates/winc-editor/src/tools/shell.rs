@@ -13,14 +13,14 @@ pub(crate) mod environment;
 mod lsp;
 pub(crate) mod process;
 
-pub(super) use lsp::project_has_tsserver;
+pub(super) use lsp::project_provides;
 pub use lsp::{
-    LspCheck, LspPlace, VersionCheck, lsp_local_path, lsp_native_path, lsp_path, lsp_uri,
-    validate_lsp_command,
+    LspCheck, LspPlace, VersionCheck, lsp_local_path, lsp_native_path, lsp_path, lsp_real_path,
+    lsp_uri, validate_lsp_command,
 };
 pub use process::{
-    BackgroundExit, BackgroundOutput, Cancel, Feed, Kept, LISTING_LIMIT, PLUGIN_TEXT_LIMIT,
-    capture_background, capture_listing,
+    BackgroundExit, BackgroundOutput, Cancel, Feed, Head, HeadOutput, Kept, LISTING_LIMIT,
+    PLUGIN_TEXT_LIMIT, capture_background, capture_head, capture_items, capture_listing,
 };
 
 use std::ffi::{OsStr, OsString};
@@ -120,6 +120,7 @@ impl Shell {
         // 远端连接所用的 `ssh` 也要用登录 shell 环境中的代理套接字，与格式化共用这一次查询。
         let socket = vars.iter().find(|(name, _)| name == "SSH_AUTH_SOCK");
         winc_backend::remote::set_agent_socket(socket.map(|(_, value)| value.clone()));
+        winc_backend::remote::set_docker_environment(Arc::clone(&vars));
         let listing = Listing::read(path_value(&vars, cfg!(windows)));
         *self.listing() = Some(Arc::new(listing));
         *self.0.vars.write().unwrap_or_else(PoisonError::into_inner) = Some(vars.clone());
@@ -135,6 +136,20 @@ impl Shell {
             let _resolving = self.resolving();
             self.load();
         }
+    }
+
+    /// Windows 上系统记录的 `PATH` 有变化时同 [`Shell::refresh`]，返回是否重新取过环境。没有变化时
+    /// 不列出各目录。
+    ///
+    /// 要读取系统记录的环境，应在后台线程调用。
+    pub fn refresh_path(&self) -> bool {
+        let now = winc_backend::local::environment();
+        let changed =
+            self.0.fixed.is_none() && path_value(&now, cfg!(windows)) != self.path_now().as_deref();
+        if changed {
+            self.refresh();
+        }
+        changed
     }
 
     fn listing(&self) -> std::sync::MutexGuard<'_, Option<Arc<Listing>>> {
@@ -159,7 +174,7 @@ impl Shell {
     }
 
     /// 仅按给出的完整文件名查找 Windows 插件程序。
-    pub(crate) fn find_exact(&self, name: &str) -> Option<PathBuf> {
+    pub fn find_exact(&self, name: &str) -> Option<PathBuf> {
         let vars = self.vars();
         let path = path_value(&vars, true)?;
         exact_in_dirs(name, std::env::split_paths(path), is_executable)
@@ -178,6 +193,11 @@ impl Shell {
     pub fn path_now(&self) -> Option<OsString> {
         let vars = self.0.fixed.clone().or_else(|| self.current())?;
         path_value(&vars, cfg!(windows)).map(OsStr::to_os_string)
+    }
+
+    /// 返回取到的环境变量，不等待：尚未取到环境时返回 `None`。
+    pub fn vars_now(&self) -> Option<Arc<Vec<(OsString, OsString)>>> {
+        self.0.fixed.clone().or_else(|| self.current())
     }
 
     /// 重新列出 `PATH` 各目录的文件，返回清单是否有变化。
@@ -205,6 +225,14 @@ impl Shell {
             .env("NO_COLOR", "1");
         command
     }
+}
+
+/// 本进程是否从终端启动，环境继承自终端中的 shell。
+///
+/// `TERM` 为 `linux` 时是在 Linux 的虚拟控制台登录后启动的图形会话：其中的程序都继承这个值，但
+/// 没有 `.zshrc` 等交互式 shell 的设置，不算从终端启动。
+pub fn started_from_terminal() -> bool {
+    std::env::var_os("TERM").is_some_and(|term| term != "linux")
 }
 
 /// 命令名是否按路径解析：含路径分隔符，或在 Windows 上含盘符前缀。

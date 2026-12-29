@@ -7,7 +7,10 @@ use super::{Block, Inline, Item, Style, sections, syntax};
 ///
 /// 目录随标题生成，标题改变时所在块的内容随之改变；没有标题时保留原段落。返回是否有这样的
 /// 段落，有时改动标题须重新解析全文。
-pub(super) fn contents(blocks: &mut [Block]) -> bool {
+pub(super) fn contents(
+    blocks: &mut [Block],
+    fits: impl FnOnce(&Block, usize) -> bool,
+) -> Option<bool> {
     // `[[TOC]]` 解析为名字是 `toc` 的维基链接，必须整段只含该链接本身，不能吞掉同段正文。
     let is_marker = |block: &Block| {
         let Block::Paragraph(inline) = block else {
@@ -20,15 +23,18 @@ pub(super) fn contents(blocks: &mut [Block]) -> bool {
         wiki || text.eq_ignore_ascii_case("[toc]")
     };
     if !blocks.iter().any(is_marker) {
-        return false;
+        return Some(false);
     }
     let Some(list) = contents_list(blocks, &[]) else {
-        return true;
+        return Some(true);
+    };
+    if !fits(&list, blocks.iter().filter(|b| is_marker(b)).count()) {
+        return None;
     };
     for block in blocks.iter_mut().filter(|block| is_marker(block)) {
         *block = list.clone();
     }
-    true
+    Some(true)
 }
 
 /// 返回目录收录的标题的级别和文字：顶层块中文字不全是空白的标题。

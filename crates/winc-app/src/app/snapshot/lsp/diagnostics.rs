@@ -98,6 +98,7 @@ fn file_lists_report_diagnostic_counts_severities_and_updates() {
         source: Some("test".into()),
         message: msg.into(),
         tags: Default::default(),
+        data: None,
     };
 
     const SOURCE: u64 = 0x5151;

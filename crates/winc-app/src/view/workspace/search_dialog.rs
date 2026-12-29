@@ -6,6 +6,7 @@ use winc_syntax::Token;
 use super::*;
 use crate::app::editor::definition::{Place, Places};
 use crate::app::hits::SearchPreview;
+use crate::app::workspace::search_dialog::preview::PreviewLines;
 use crate::app::workspace::search_dialog::{
     CLOSE_MARK, DialogPart, DialogParts, DockParts, PREVIEW_PAD, SIDE,
 };
@@ -51,7 +52,7 @@ fn draw_results_scrollbar(app: &mut App, frame: &mut Frame<'_>, list: Rect) {
 /// 样式与其他对话框相同：标题行右端是范围、「在底部显示」和关闭按钮，输入框、分段控件和按钮
 /// 沿用侧栏搜索、设置和表单对话框的样式，结果列表与跳转到定义的列表相同。
 fn draw_dialog(app: &mut App, frame: &mut Frame<'_>) {
-    let context = app.search_dialog_context();
+    app.load_search_preview();
     let parts = dialog_parts(app, frame);
     let p = &*app.palette;
     let card = parts.card;
@@ -62,13 +63,14 @@ fn draw_dialog(app: &mut App, frame: &mut Frame<'_>) {
     // 标题行：标题、结果统计，右端是范围、「在底部显示」和关闭按钮；标题与输入框的边框左对齐。
     let header = parts.bar;
     let x = card.x + SIDE;
-    let title_room = (parts.track.x - 12.0 - x).max(0.0);
+    let title_room = (parts.stop.x - 12.0 - x).max(0.0);
     let title = ellipsize(frame, t!("cmd-find-in-files"), app.fonts.ui, title_room);
     let end = ui_text(frame, app, x, header, &title, p.text, card);
     let (count, count_color) = summary(app);
-    let room = (parts.track.x - 12.0 - end - 10.0).max(0.0);
+    let room = (parts.stop.x - 12.0 - end - 10.0).max(0.0);
     let count = ellipsize(frame, &count, app.fonts.ui_small, room);
     ui_text_small(frame, app, end + 10.0, header, &count, count_color, card);
+    draw_stop(app, frame, parts.stop, Hover::SearchDialog, card);
     draw_scopes(app, frame, &parts);
     draw_export_buttons(
         app,
@@ -97,11 +99,10 @@ fn draw_dialog(app: &mut App, frame: &mut Frame<'_>) {
     );
     icons::close(frame, center(close), CLOSE_MARK, p.text_muted, close);
 
-    // 查询框：右端是三个开关和「过滤」；过滤打开时下面是文件掩码。
+    // 查询框：右端是三个开关和「过滤」，过滤打开时下面是文件掩码和「排除」。
     // Vim 的普通模式中按键作用于结果列表：输入框显示为未聚焦。
     let typing = !app.search_dialog_normal();
     let focused = app.focus == Focus::SearchDialog && typing;
-    let mask_focused = app.focus == Focus::SearchMask && typing;
     let d = &app.search_dialog;
     let settled = d.due.is_none();
     let error = d.engine.error().is_some() && settled;
@@ -114,37 +115,45 @@ fn draw_dialog(app: &mut App, frame: &mut Frame<'_>) {
         focused,
         error && !mask_error,
     );
-    if parts.mask.h > 0.0 {
-        field_box(
-            app,
-            frame,
-            parts.mask,
-            p.editor_bg,
-            mask_focused,
-            mask_error,
-        );
-    }
     let caret = {
         let mut query = std::mem::take(&mut app.search_dialog.query);
         let mut mask = std::mem::take(&mut app.search_dialog.mask);
+        let mut exclude = std::mem::take(&mut app.search_dialog.exclude);
         let placeholder = t!("workspace-search-placeholder");
-        let a = draw_bar_field(app, frame, parts.query, &mut query, placeholder, focused);
-        let b = (parts.mask.h > 0.0).then(|| {
-            let row = parts.mask;
-            let title = t!("workspace-search-include");
-            let end = ui_text_small(frame, app, row.x + 10.0, row, title, p.text_muted, row);
-            let area = Rect::new(
-                end + 8.0,
-                row.y,
-                (row.right() - 10.0 - end - 8.0).max(0.0),
-                row.h,
-            );
-            let example = t!("workspace-search-include-example");
-            draw_bar_field(app, frame, area, &mut mask, example, mask_focused)
-        });
+        let mut caret = draw_bar_field(app, frame, parts.query, &mut query, placeholder, focused);
+        if parts.mask.h > 0.0 {
+            let filters = [
+                (
+                    parts.mask,
+                    parts.mask.right() - 10.0,
+                    &mut mask,
+                    Focus::SearchMask,
+                    t!("workspace-search-include"),
+                    t!("workspace-search-include-example"),
+                ),
+                (
+                    parts.exclude,
+                    parts.ignored_toggle.x - 2.0,
+                    &mut exclude,
+                    Focus::SearchExclude,
+                    t!("workspace-search-exclude"),
+                    t!("workspace-search-exclude-example"),
+                ),
+            ];
+            for (row, right, field, focus, title, example) in filters {
+                let focused = app.focus == focus && typing;
+                let error = mask_error && !field.text().is_empty();
+                field_box(app, frame, row, p.editor_bg, focused, error);
+                let end = ui_text_small(frame, app, row.x + 10.0, row, title, p.text_muted, row);
+                let area = Rect::new(end + 8.0, row.y, (right - end - 8.0).max(0.0), row.h);
+                let c = draw_bar_field(app, frame, area, field, example, focused);
+                caret = caret.or(c);
+            }
+        }
         app.search_dialog.query = query;
         app.search_dialog.mask = mask;
-        a.or(b.flatten())
+        app.search_dialog.exclude = exclude;
+        caret
     };
     if caret.is_some() {
         app.ime.cursor = caret;
@@ -165,9 +174,24 @@ fn draw_dialog(app: &mut App, frame: &mut Frame<'_>) {
             hovered(app, DialogPart::MaskToggle),
             d.mask_on,
         );
-        let active = d.mask_on && !d.mask.text().is_empty();
+        let filled = !d.mask.text().is_empty() || !d.exclude.text().is_empty();
+        let active = d.mask_on && (filled || d.include_ignored);
         let color = if active { p.accent } else { p.text_muted };
         icons::filter(frame, center(filter), color, card);
+        if parts.mask.h > 0.0 {
+            let button = parts.ignored_toggle;
+            let on = d.include_ignored;
+            draw_button(
+                frame,
+                p,
+                button,
+                card,
+                hovered(app, DialogPart::Ignored),
+                on,
+            );
+            let color = if on { p.accent } else { p.text_muted };
+            icons::ignored_files(frame, center(button), color, card);
+        }
 
         // 各处匹配：与跳转到定义的列表相同；没有结果时在列表和预览的位置居中显示提示。
         let top = parts.list.bar.y;
@@ -198,7 +222,7 @@ fn draw_dialog(app: &mut App, frame: &mut Frame<'_>) {
                 head.x + PICKER_ICON_X,
                 icon_center_y(app, head, app.fonts.ui),
             );
-            draw_file_icon(frame, p, icon, name, card);
+            draw_file_icon(frame, app, icon, name, card);
             let x = head.x + PICKER_TEXT_X;
             let name_room = (head.right() - PICKER_ICON_X - x).max(0.0);
             let name = truncate_end(frame, name, app.fonts.ui, name_room);
@@ -206,17 +230,16 @@ fn draw_dialog(app: &mut App, frame: &mut Frame<'_>) {
             let room = (head.right() - PICKER_ICON_X - end - 8.0).max(0.0);
             let dir = ellipsize(frame, dir, app.fonts.ui_small, room);
             ui_text_small(frame, app, end + 8.0, head, &dir, p.text_dim, card);
-            let (at, first, lines, tokens) = context.as_ref()?;
+            let lines = d.preview.lines()?;
             frame.within(parts.preview, |frame| {
                 let len = d.lens.get(d.selected).copied();
-                let lines = (lines.as_slice(), tokens.as_slice());
                 Some(draw_context(
                     app,
                     frame,
                     parts.preview,
-                    (*at, *first),
                     lines,
                     (place, len),
+                    d.preview.x,
                 ))
             })
         })
@@ -239,7 +262,8 @@ fn draw_scopes(app: &App, frame: &mut Frame<'_>, parts: &DialogParts) {
         let enabled = match i {
             0 => app.editor.workspace.is_some(),
             1 => d.dir.is_some(),
-            _ => d.file_doc.is_some(),
+            2 => d.file_doc.is_some(),
+            _ => true,
         };
         let hover = enabled && app.pointer.hover == Hover::SearchDialog(DialogPart::Scope(i));
         if hover && i != selected {
@@ -283,20 +307,21 @@ fn dock_tip(app: &App) -> String {
     format!("{name}{}{key}", winc_layout::TIP_KEY)
 }
 
-/// 返回对话框、底部面板「搜索」标签和位置浮窗中悬停处的提示：按钮的名称和快捷键，「目录」是
+/// 返回对话框和底部面板「搜索」标签中悬停处的提示：按钮的名称和快捷键，「目录」是
 /// 目录的相对路径。
 pub(in crate::view) fn tooltip(app: &App, frame: &mut Frame<'_>) -> Option<(Rect, String)> {
     use winc_keymap::{KeyCode, Mods, Os, Stroke};
     use winc_layout::{SearchButton, TIP_KEY};
     let part = match app.pointer.hover {
-        Hover::PickerPart(crate::app::PickerPart::DockPlaces) => {
-            let rect = (app.hits.picker_parts.iter())
-                .find(|(_, part)| *part == crate::app::PickerPart::DockPlaces)?;
-            return Some((rect.0, dock_tip(app)));
-        }
         Hover::SearchDock(DialogPart::Option(i)) => {
             let button = [SearchButton::Case, SearchButton::Word, SearchButton::Regex][i];
             return Some((app.docked_parts()?.options[i], button.label()));
+        }
+        Hover::SearchDock(DialogPart::Stop) => {
+            return Some((
+                app.docked_parts()?.stop,
+                t!("workspace-search-tool-stop").to_owned(),
+            ));
         }
         Hover::SearchDock(DialogPart::CopyAll) => {
             return Some((
@@ -329,7 +354,12 @@ pub(in crate::view) fn tooltip(app: &App, frame: &mut Frame<'_>) -> Option<(Rect
             };
             Some((parts.mask_toggle, label.to_owned()))
         }
+        DialogPart::Ignored => Some((
+            parts.ignored_toggle,
+            t!("workspace-search-include-ignored").to_owned(),
+        )),
         DialogPart::Dock => Some((parts.dock, dock_tip(app))),
+        DialogPart::Stop => Some((parts.stop, t!("workspace-search-tool-stop").to_owned())),
         DialogPart::CopyAll => Some((
             parts.copy_all,
             t!("workspace-search-tool-copy-all").to_owned(),
@@ -365,7 +395,7 @@ pub(in crate::view) fn draw_dock(app: &mut App, frame: &mut Frame<'_>) {
     let Some(dock) = app.docked_parts() else {
         return;
     };
-    let context = app.search_dialog_context();
+    app.load_search_preview();
     let card = app.results_card();
     let row = dock.summary;
     match app.search_dialog.places.as_ref() {
@@ -399,7 +429,7 @@ pub(in crate::view) fn draw_dock(app: &mut App, frame: &mut Frame<'_>) {
             let divider = Rect::new(dock.preview.x, dock.preview.y, 1.0, dock.preview.h);
             frame.rect_clipped(divider, 0.0, p.separator, card);
             let place = places.items.get(d.selected)?;
-            let (at, first, lines, tokens) = context.as_ref()?;
+            let lines = d.preview.lines()?;
             // 第一行与列表的第一行在同一高度上居中。
             let lead =
                 crate::app::PICKER_PAD + (crate::app::PICKER_ROW - app.fonts.line_height) / 2.0;
@@ -411,14 +441,13 @@ pub(in crate::view) fn draw_dock(app: &mut App, frame: &mut Frame<'_>) {
             );
             frame.within(dock.preview, |frame| {
                 let len = d.lens.get(d.selected).copied();
-                let lines = (lines.as_slice(), tokens.as_slice());
                 Some(draw_context(
                     app,
                     frame,
                     area,
-                    (*at, *first),
                     lines,
                     (place, len),
+                    d.preview.x,
                 ))
             })
         })
@@ -465,6 +494,7 @@ fn draw_dock_query(app: &mut App, frame: &mut Frame<'_>, dock: &DockParts) {
     let hovered = |i| app.pointer.hover == Hover::SearchDock(DialogPart::Option(i));
     let toggles = [0, 1, 2].map(|i| (dock.options[i], on[i], hovered(i)));
     draw_search_options(app, frame, toggles, card);
+    draw_stop(app, frame, dock.stop, Hover::SearchDock, card);
     frame.rect_clipped(dock.actions_divider, 0.0, app.palette.separator, card);
     draw_dock_actions(app, frame, dock, card);
 }
@@ -478,6 +508,23 @@ fn draw_dock_actions(app: &App, frame: &mut Frame<'_>, dock: &DockParts, clip: R
         Hover::SearchDock,
         clip,
     );
+}
+
+/// 搜索途中绘制「停止搜索」按钮，供浮动对话框与底部结果标签共用。
+fn draw_stop(
+    app: &App,
+    frame: &mut Frame<'_>,
+    rect: Rect,
+    hover_for: fn(DialogPart) -> Hover,
+    clip: Rect,
+) {
+    if rect.w == 0.0 {
+        return;
+    }
+    let p = &*app.palette;
+    let hovered = app.pointer.hover == hover_for(DialogPart::Stop);
+    draw_button(frame, p, rect, clip, hovered, false);
+    icons::stop(frame, center(rect), p.text_muted, clip);
 }
 
 /// 绘制「复制全部匹配行」和「在编辑器中打开结果」两个按钮，供浮动对话框与底部结果标签共用。
@@ -541,6 +588,8 @@ fn draw_empty(app: &App, frame: &mut Frame<'_>, area: Rect, dialog: bool) {
         t!("workspace-search-empty")
     } else if !searching && !failed && d.engine.remote_failed() {
         t!("workspace-search-remote-failed")
+    } else if !searching && !failed && d.engine.is_truncated() {
+        t!("workspace-search-stopped")
     } else if !searching && !failed {
         t!("editor-places-no-match")
     } else {
@@ -624,7 +673,11 @@ fn summary(app: &App) -> (String, Color) {
     }
     let searching = engine.is_running() || pending;
     if searching && engine.total() == 0 {
-        return (t!("workspace-search-searching").to_owned(), p.text_dim);
+        let text = match engine.scanned() {
+            0 => t!("workspace-search-searching").to_owned(),
+            files => t!("workspace-search-searching-scanned", files = files),
+        };
+        return (text, p.text_dim);
     }
     let more = if engine.is_truncated() || engine.gave_up() || engine.remote_failed() {
         "+"
@@ -653,16 +706,21 @@ fn summary(app: &App) -> (String, Color) {
 /// 在预览区 `area` 中绘制选中处周围的几行：左侧是行号，选中的一行铺底色、匹配铺琥珀色底；
 /// 返回代码区域的几何，横向滚动和滑块用（见 [`SearchPreview`]）。
 ///
-/// `at` 是选中行与首行的行号，均从 0 起。`len` 是匹配的字符数。
-/// 各行共用横向滚动位置，首次绘制时使选中行的匹配可见。
-fn draw_context(
+/// `len` 是匹配的字符数。各行共用横向滚动量 `scroll`，为 `None` 时使选中行的匹配可见。
+pub(in crate::view) fn draw_context(
     app: &App,
     frame: &mut Frame<'_>,
     area: Rect,
-    (at, first): (usize, usize),
-    (lines, tokens): (&[String], &[Vec<Token>]),
+    preview: PreviewLines<'_>,
     (place, len): (&Place, Option<usize>),
+    scroll: Option<f32>,
 ) -> SearchPreview {
+    let PreviewLines {
+        at,
+        first,
+        lines,
+        tokens,
+    } = preview;
     let p = &*app.palette;
     let line_h = app.fonts.line_height;
     let top = area.y + PREVIEW_PAD;
@@ -709,7 +767,7 @@ fn draw_context(
         }
         _ => 0.0,
     };
-    let scroll = app.search_dialog.preview_x.unwrap_or(auto).clamp(0.0, max);
+    let scroll = scroll.unwrap_or(auto).clamp(0.0, max);
     let (ascent, descent) = (app.metrics.mono.ascent, app.metrics.mono.descent);
     for (k, text) in lines.iter().enumerate() {
         let n = first + k;

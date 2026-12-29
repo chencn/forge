@@ -271,7 +271,10 @@ pub fn guide(programs: &[&str], dir: &Path, has: impl Fn(&str) -> bool) -> Optio
     text.push_str(t!("format-install-intro"));
     text.push('\n');
 
-    let in_distro = crate::wsl::locate_here(dir).is_some();
+    let remote_linux = winc_backend::locate(dir).is_some_and(|at| {
+        at.target.distro().is_some()
+            || winc_backend::remote::host(&at.target) == Some(winc_backend::remote::Host::Linux)
+    });
     let several = installs.len() > 1;
     let indent = if several { "    " } else { "" };
     for install in installs {
@@ -290,17 +293,15 @@ pub fn guide(programs: &[&str], dir: &Path, has: impl Fn(&str) -> bool) -> Optio
         };
 
         if let Some(project) = install.package.and_then(|p| project_install(p, dir)) {
-            // 命令在发行版的终端里运行，要写发行版内的路径。
-            let target = crate::wsl::locate_here(&project.dir)
-                .map_or_else(|| project.dir.display().to_string(), |place| place.path);
+            let target = winc_backend::host_text(&project.dir);
             let cd = format!("cd {}", shell_quote(&target));
             section(project.title, &[cd, project.command]);
         }
         let (here, elsewhere): (Vec<&Way>, Vec<&Way>) = install
             .ways
             .iter()
-            .filter(|w| fits_this_system(w.via, in_distro))
-            .partition(|w| !in_distro && has(w.via));
+            .filter(|w| fits_this_system(w.via, remote_linux))
+            .partition(|w| !remote_linux && has(w.via));
         let commands = |ways: Vec<&Way>| ways.iter().map(|w| w.command.to_owned()).collect();
         let (here, elsewhere): (Vec<String>, Vec<String>) = (commands(here), commands(elsewhere));
         if here.is_empty() {
@@ -339,7 +340,7 @@ fn project_install(package: Package, dir: &Path) -> Option<ProjectInstall> {
                 .find(|level| winc_backend::fs::is_file(level.join("package.json")))?;
             let manager = node_manager(level);
             let text = winc_backend::fs::read_to_string(level.join("package.json")).ok()?;
-            let json = Json::parse(&text)?;
+            let json = Json::parse(text.strip_prefix('\u{feff}').unwrap_or(&text))?;
             Some(if super::tools::declares_dependency(&json, name) {
                 ProjectInstall {
                     title: t!("format-install-project-declared"),

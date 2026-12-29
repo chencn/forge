@@ -97,17 +97,17 @@ pub(super) struct Colors<'a> {
 impl Colors<'_> {
     fn default_fg(&self) -> Color {
         if self.reverse {
-            self.p.editor_bg
+            self.p.terminal_bg
         } else {
-            self.p.syntax_text
+            self.p.terminal_fg
         }
     }
 
     pub(super) fn default_bg(&self) -> Color {
         if self.reverse {
-            self.p.syntax_text
+            self.p.terminal_fg
         } else {
-            self.p.editor_bg
+            self.p.terminal_bg
         }
     }
 
@@ -344,10 +344,7 @@ pub(super) fn draw_line(
                     });
                     if let Some(unit) = whole {
                         joined = offset - c.len_utf8() + unit.len();
-                    } else if c != ' '
-                        && !draw_block_element(frame, c, at, fg, clip)
-                        && !super::powerline::draw_powerline(frame, c, at, fg, clip)
-                    {
+                    } else if c != ' ' && !draw_cell_graphic(frame, c, at, fg, clip) {
                         let at = (x_of(col), baseline);
                         let spare = spare_cell(
                             c,
@@ -506,6 +503,13 @@ pub(super) fn block_parts(c: char, mut part: impl FnMut([f32; 4], f32)) -> bool 
     true
 }
 
+/// 按矢量方式绘制制表符、方块元素或 Powerline 分隔符；普通文字字符返回假。
+fn draw_cell_graphic(frame: &mut Frame<'_>, c: char, at: Rect, color: Color, clip: Rect) -> bool {
+    super::box_drawing::draw_box_drawing(frame, c, at, color, clip)
+        || draw_block_element(frame, c, at, color, clip)
+        || super::powerline::draw_powerline(frame, c, at, color, clip)
+}
+
 /// 在格子 `at` 内绘制方块元素 `c`，相邻格子之间没有缝隙；其他字符不绘制并返回假。
 ///
 /// 字体的字形通常低于行高，直接绘制时上下两行之间会露出底色。
@@ -593,7 +597,7 @@ pub(super) fn draw_cursor(
     let (caret, ink) = if colors.reverse {
         (colors.default_fg(), colors.default_bg())
     } else {
-        (app.palette.caret, app.palette.editor_bg)
+        (colors.p.terminal_cursor, colors.p.terminal_cursor_text)
     };
     let (ascent, descent) = (app.metrics.terminal.ascent, app.metrics.terminal.descent);
     let baseline = baseline_in(at, ascent, descent);
@@ -691,7 +695,7 @@ fn draw_cluster(
     clip: Rect,
 ) {
     let attrs = cluster.style.attrs;
-    if attrs.has(Attrs::HIDDEN) || draw_block_element(frame, cluster.base, at, color, clip) {
+    if attrs.has(Attrs::HIDDEN) || draw_cell_graphic(frame, cluster.base, at, color, clip) {
         return;
     }
     let (cell, size) = (app.metrics.terminal_cell, app.fonts.terminal);
@@ -776,7 +780,7 @@ pub(super) fn draw_preedit(
     frame.surface_clipped(
         Rect::new(x, y, width, app.fonts.terminal_line_height),
         0.0,
-        p.editor_bg,
+        p.terminal_bg,
         clip,
     );
     let mut px = x;
@@ -793,7 +797,7 @@ pub(super) fn draw_preedit(
                     (font.0, cell, width as f32 * cell),
                     at,
                     (&chars, col),
-                    p.text,
+                    p.terminal_preedit,
                     clip,
                 );
         }
@@ -809,7 +813,7 @@ pub(super) fn draw_preedit(
     if app.blink.visible {
         let lh = app.fonts.terminal_line_height;
         let bar = Rect::new(at.round(), y + 1.0, 2.0, lh - 2.0);
-        frame.rect_clipped(bar, 1.0, p.caret, clip);
+        frame.rect_clipped(bar, 1.0, p.terminal_cursor, clip);
     }
     Some(at)
 }

@@ -53,6 +53,54 @@ fn large_input_and_output_do_not_deadlock() {
 }
 
 #[test]
+fn exit_keeps_the_group_owned_until_pipes_have_drained() {
+    let mut command = sh("exit 7");
+    command.stdout(Stdio::piped());
+    let cancel = Cancel::default();
+    let (mut child, registration) = spawn(&mut command, &cancel).unwrap();
+    let pid = child.id();
+    let stdout = pipe::capture(child.stdout.take(), &registration.group, None, None);
+    let stderr = pipe::capture(child.stderr.take(), &registration.group, None, None);
+    assert!(winc_backend::process::exited_unreaped(pid, true).unwrap());
+    assert!(!cancel.is_idle());
+    let (status, _, _) = registration.finish(
+        child,
+        Instant::now() + Duration::from_secs(5),
+        Some(stdout),
+        stderr,
+    );
+    assert_eq!(status.unwrap().code(), Some(7));
+    assert!(cancel.is_idle());
+}
+
+#[test]
+fn cancellation_ends_a_drain_even_if_its_output_stays_open() {
+    let dir = scratch("cancel-drain");
+    let pid = dir.join("pid");
+    let mut command = Command::new("/bin/bash");
+    command
+        .args(["-c", r#"set -m; sleep 4 & echo $! > "$1""#, "bash"])
+        .arg(&pid)
+        .stderr(Stdio::piped());
+    let cancel = Cancel::default();
+    let handle = cancel.clone();
+    let request = thread::spawn(move || {
+        thread::sleep(Duration::from_millis(50));
+        handle.cancel();
+    });
+    let began = Instant::now();
+    let result = run(&mut command, Vec::new(), Duration::from_secs(2), &cancel);
+    request.join().unwrap();
+    if let Ok(escaped) = std::fs::read_to_string(&pid) {
+        let _ = Command::new("kill").args(["-9", escaped.trim()]).status();
+    }
+    std::fs::remove_dir_all(dir).unwrap();
+    assert!(matches!(result, Err(RunError::Cancelled)), "{result:?}");
+    assert!(began.elapsed() < Duration::from_secs(1));
+    assert!(cancel.is_idle());
+}
+
+#[test]
 fn timeouts_kill_the_whole_group() {
     let started = Instant::now();
     let (result, [stdout, _]) = run_local(
@@ -79,7 +127,7 @@ fn dropping_a_stream_stops_descendants_after_the_launcher_exits() {
         .unwrap();
     let pids = std::str::from_utf8(&pid).unwrap();
     let (launcher, pid) = pids.split_once(' ').unwrap();
-    group::wait_for_exit(launcher.parse().unwrap()).unwrap();
+    assert!(winc_backend::process::exited_unreaped(launcher.parse().unwrap(), true).unwrap());
     assert!(alive(pid));
     drop(stream);
     assert!(gone(pid));

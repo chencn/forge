@@ -61,6 +61,8 @@ pub(crate) struct TextLink {
     /// 地址，写法同预览中链接的地址：维基链接以 [`WIKI`] 开头；为 `None` 时是名字，单击转到
     /// 定义。
     pub url: Option<String>,
+    /// 差异视图中所在的一侧（`LEFT` / `RIGHT`）；普通编辑区中为 `None`。
+    pub diff_side: Option<usize>,
 }
 
 impl App {
@@ -103,6 +105,7 @@ impl App {
             from: start + link.cols.start,
             to: start + link.cols.end,
             url: Some(url),
+            diff_side: None,
         })
     }
 
@@ -162,32 +165,49 @@ impl App {
         }
         let start = pos - col;
         let chars: Vec<char> = doc.text_range(start, start + len)?.chars().collect();
-        let range = language.name_range(&chars, col)?;
-        let mut tokens = Vec::new();
-        if !doc.highlighter.known_code_tokens(line, &mut tokens) {
-            return None;
-        }
-        let kind = tokens
-            .iter()
-            .find(|t| (t.start..t.end).contains(&range.start));
-        if kind.is_some_and(|t| {
-            matches!(
-                t.kind,
-                TokenKind::Keyword
-                    | TokenKind::Comment
-                    | TokenKind::String
-                    | TokenKind::Escape
-                    | TokenKind::Number
-            )
-        }) {
-            return None;
-        }
+        let range = navigable_name_range(language, &doc.highlighter, line, &chars, col)?;
         Some(TextLink {
             doc: doc.id,
             revision: doc.revision,
             from: start + range.start,
             to: start + range.end,
             url: None,
+            diff_side: None,
+        })
+    }
+
+    /// 返回差异视图第 `side` 侧中位置 `pos` 处可以转到定义的名字。
+    fn diff_definition_name_at(&self, side: usize, pos: usize) -> Option<TextLink> {
+        let doc = self.editor.active()?;
+        let view = doc.diff.as_deref()?;
+        let text_side = view.side(side);
+        let language = text_side.highlighter.language();
+        if NAMELESS.contains(&language.id) {
+            return None;
+        }
+        let text = &text_side.text;
+        let line = text.char_to_line(pos.min(text.len_chars()));
+        let line_start = text.line_to_char(line);
+        let slice = text.line(line);
+        if slice.len_chars() > LINE_MAX + 2 {
+            return None;
+        }
+        let col = pos.saturating_sub(line_start);
+        let chars: Vec<char> = slice
+            .chars()
+            .take_while(|c| !matches!(c, '\n' | '\r'))
+            .collect();
+        if chars.len() > LINE_MAX {
+            return None;
+        }
+        let range = navigable_name_range(language, &text_side.highlighter, line, &chars, col)?;
+        Some(TextLink {
+            doc: doc.id,
+            revision: doc.revision,
+            from: line_start + range.start,
+            to: line_start + range.end,
+            url: None,
+            diff_side: Some(side),
         })
     }
 
@@ -250,19 +270,22 @@ impl App {
             from,
             to,
             url: None,
+            diff_side: None,
         })
     }
 
     /// 返回前台窗格中鼠标指着的链接或名字；鼠标在行尾之后的空白处时没有。
     fn link_under_mouse(&self) -> Option<TextLink> {
         let (x, y) = self.pointer.mouse;
-        if !self.over_editor_text() {
-            return None;
+        if self.over_editor_text() {
+            let pos = self.pos_under(x, y)?;
+            return (self.result_link_at(pos))
+                .or_else(|| self.text_link_at(pos, false))
+                .or_else(|| self.definition_name_at(pos))
+                .filter(|link| (link.from..link.to).contains(&pos));
         }
-        let pos = self.pos_under(x, y)?;
-        (self.result_link_at(pos))
-            .or_else(|| self.text_link_at(pos, false))
-            .or_else(|| self.definition_name_at(pos))
+        let (side, pos) = self.diff_side_and_pos_at(x, y)?;
+        self.diff_definition_name_at(side, pos)
             .filter(|link| (link.from..link.to).contains(&pos))
     }
 
@@ -285,4 +308,35 @@ impl App {
         self.go_to(line, 0, 0);
         true
     }
+}
+
+/// 返回第 `line` 行 `col` 列处可跳转到定义的标识符列范围；关键字、注释、字符串和数字不算。
+fn navigable_name_range(
+    language: &winc_syntax::Language,
+    highlighter: &winc_syntax::Highlighter,
+    line: usize,
+    chars: &[char],
+    col: usize,
+) -> Option<std::ops::Range<usize>> {
+    let range = language.name_range(chars, col)?;
+    let mut tokens = Vec::new();
+    if !highlighter.known_code_tokens(line, &mut tokens) {
+        return None;
+    }
+    let kind = tokens
+        .iter()
+        .find(|t| (t.start..t.end).contains(&range.start));
+    if kind.is_some_and(|t| {
+        matches!(
+            t.kind,
+            TokenKind::Keyword
+                | TokenKind::Comment
+                | TokenKind::String
+                | TokenKind::Escape
+                | TokenKind::Number
+        )
+    }) {
+        return None;
+    }
+    Some(range)
 }

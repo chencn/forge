@@ -330,6 +330,9 @@ impl Vim {
                     Action::Redo
                 };
                 self.act(shared, host, with_register(None), action, None);
+                if self.failed {
+                    return Err(Failed);
+                }
             }
             _ => self.ex_app(host, line, given, args)?,
         }
@@ -489,9 +492,24 @@ impl Vim {
             let insert = insertion(start, format!("{ending}{moved}"));
             (vec![removal, insert], dest + count - 1)
         };
+        // 移动的行上的标记，记为所在的行与范围首行的距离和所在的列。
+        let marks: Vec<(char, usize, usize)> = ('a'..='z')
+            .chain(['<', '>'])
+            .filter_map(|name| {
+                let (line, col) = text.pos_to_line_col(host.mark(name)?);
+                (first..=last)
+                    .contains(&line)
+                    .then(|| (name, line - first, col))
+            })
+            .collect();
         let cursor = self.caret(host);
         if !self.edit(host, changes, cursor, first.min(dest)) {
             return Err(Failed);
+        }
+        let start = landed + 1 - count;
+        for (name, line, col) in marks {
+            let pos = host.text().line_start(start + line) + col;
+            host.set_mark(name, pos);
         }
         let text = host.text();
         let pos = text::first_non_blank(text, landed.min(text::last_line(text)));
@@ -576,10 +594,28 @@ impl Vim {
         let args = args.trim();
         let path = (!args.is_empty()).then(|| args.to_owned());
         let force = line.bang;
+        // 给出文件名时写出全部的行，不支持只写其中一部分的范围。
+        let whole = (0, text::last_line(host.text()));
+        let unsupported = match line.cmd {
+            // 不支持把文本交给外部命令，也不支持追加到文件末尾。
+            Cmd::Write => {
+                args.starts_with('!')
+                    || args.starts_with(">>")
+                    || path.is_some() && given.is_some_and(|s| s.lines() != whole)
+            }
+            // 只能写入当前的文件再关闭，也只能关闭当前的标签。
+            Cmd::WriteQuit => path.is_some(),
+            Cmd::Quit => given.is_some(),
+            Cmd::BufferDelete | Cmd::TabClose => path.is_some() || given.is_some(),
+            _ => false,
+        };
+        if unsupported {
+            return self.fail(host, Message::Unsupported);
+        }
         // 范围或参数给出的数。
-        let amount = given
-            .map(|span| span.last)
-            .or_else(|| ex::number(args).map(|(amount, _)| amount));
+        let amount = given.map(|span| span.last).or_else(|| {
+            ex::number(args).and_then(|(amount, rest)| rest.is_empty().then_some(amount))
+        });
         let step = isize::try_from(amount.unwrap_or(1)).unwrap_or(isize::MAX);
         let quit = |write| AppCommand::Quit { write, force };
         let command = match line.cmd {
@@ -614,11 +650,28 @@ impl Vim {
             Cmd::Help => AppCommand::Help,
             _ => return self.fail(host, Message::BadCommand),
         };
-        if host.app(command) {
+        if self.hand_over(host, command) {
             Ok(())
         } else {
             self.fail(host, Message::Unsupported)
         }
+    }
+
+    /// 把命令交给宿主，返回宿主是否接受。
+    ///
+    /// 宿主在按键处理结束之后才执行，其间的修改会写入保存的文件或作用于切换之前的文档，因此之后
+    /// 不再修改文本。宏与映射中单独的保存命令不受此限制，保存的是全部按键执行之后的文本。
+    pub(super) fn hand_over(&mut self, host: &mut impl Host, command: AppCommand) -> bool {
+        self.handed_over |= match command {
+            AppCommand::Write { path: None, .. } | AppCommand::WriteAll => !self.ex_last,
+            AppCommand::NoHighlight
+            | AppCommand::List(_)
+            | AppCommand::Help
+            | AppCommand::Hover
+            | AppCommand::SearchFiles => false,
+            _ => true,
+        };
+        host.app(command)
     }
 }
 

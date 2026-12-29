@@ -3,8 +3,11 @@
 //! 文本和文件列表由 arboard 读写；图片不经过 arboard，取出的 PNG 原样存盘，不解码也不重新
 //! 编码，也就不需要额外的图片编解码库。
 
-use super::files::ns_string;
+use super::files::{ns_string, url_path};
 use super::*;
+
+/// VS Code / Electron 在资源管理器中复制文件时写入的私有剪贴板类型（UTF-8 多行 `file://` URI）。
+const VSCODE_FILE_LIST: &str = "code/file-list";
 
 /// 剪贴板中 PNG 图片的类型标识（UTI `public.png`）。
 ///
@@ -36,6 +39,16 @@ pub fn pasteboard_has_image() -> bool {
     // SAFETY: `general` 返回的仍是同一个共享 NSPasteboard，在进程整个生命周期内有效且不归
     // 调用方所有；它的有效指针满足 `has_image_on` 要求的前提。
     unsafe { general().is_some_and(|board| has_image_on(board)) }
+}
+
+/// 读取 VS Code 在 macOS 资源管理器中复制文件时写入的 `code/file-list` 文件列表；没有时为空。
+///
+/// VS Code 在 macOS 上不写标准的 `public.file-url`，只在剪贴板中放入多行 `file://` URI。
+/// 标准文件列表为空时以此兜底，文件树粘贴和编辑区粘贴共用。
+#[cfg_attr(test, allow(dead_code))]
+pub fn pasteboard_vscode_files() -> Vec<PathBuf> {
+    // SAFETY: `general` 返回进程内共享、一直存活的 `NSPasteboard`，不归调用方所有。
+    unsafe { general().map_or_else(Vec::new, |board| vscode_files_on(board)) }
 }
 
 /// 把 PNG 图片 `png` 写入剪贴板，替换其中原有的内容；返回是否写入。
@@ -154,4 +167,45 @@ unsafe fn data_bytes(data: &AnyObject) -> Vec<u8> {
         }
         std::slice::from_raw_parts(bytes.cast::<u8>(), length).to_vec()
     }
+}
+
+/// 从剪贴板 `board` 中读取 `code/file-list` 格式的本地文件路径列表。
+///
+/// # Safety
+///
+/// `board` 必须指向有效的 `NSPasteboard`，并在调用期间保持存活。
+unsafe fn vscode_files_on(board: &AnyObject) -> Vec<PathBuf> {
+    let Some(kind) = ns_string(VSCODE_FILE_LIST) else {
+        return Vec::new();
+    };
+    // SAFETY: `dataForType:` 是公开 API；`kind` 由 `Retained` 持有，返回的 `NSData` 在本块内立即
+    // 拷贝为 `Vec<u8>`。
+    let raw = unsafe {
+        let data: *mut AnyObject = msg_send![board, dataForType: &*kind];
+        let Some(data) = data.as_ref() else {
+            return Vec::new();
+        };
+        data_bytes(data)
+    };
+    parse_vscode_file_list(&raw)
+}
+
+/// 解析 UTF-8 多行 `file://` URI 字节流，跳过空行、注释行与非本地文件 URL。
+fn parse_vscode_file_list(bytes: &[u8]) -> Vec<PathBuf> {
+    let Ok(text) = std::str::from_utf8(bytes) else {
+        return Vec::new();
+    };
+    text.lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty() && !line.starts_with('#'))
+        .filter_map(|line| {
+            let s = ns_string(line)?;
+            // SAFETY: `URLWithString:` 是公开类方法，`s` 存活至本块结束；返回值判空后交给 `url_path`
+            // 立即拷贝出文件系统字节表示。
+            unsafe {
+                let url: *mut AnyObject = msg_send![class!(NSURL), URLWithString: &*s];
+                url_path(url.as_ref()?)
+            }
+        })
+        .collect()
 }

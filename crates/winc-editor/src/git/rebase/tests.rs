@@ -73,6 +73,25 @@ fn a_plan_refuses_commits_off_the_branch_and_merges() {
     let _ = remove_repo(&root);
 }
 
+/// 随变基移动的分支写在并入其提交的各步之后，根提交丢弃时，指向它的分支不移动。
+#[test]
+fn branches_follow_the_commits_merged_into_theirs() {
+    use RebaseAction::*;
+    let branches = [("a", "refs/heads/low"), ("b", "refs/heads/mid")];
+    let branches = branches.map(|(oid, name)| (oid.to_owned(), name.to_owned()));
+    let steps = [("a", Drop), ("b", Pick), ("c", Fixup), ("d", Pick)];
+    let steps = steps.map(|(oid, action)| step(oid, action, None));
+    let rest = "pick b\nfixup c\nupdate-ref refs/heads/mid\npick d\n";
+    assert_eq!(
+        rebase_todo(&steps, &branches, true),
+        format!("drop a\n{rest}")
+    );
+    assert_eq!(
+        rebase_todo(&steps, &branches, false),
+        format!("drop a\nupdate-ref refs/heads/low\n{rest}")
+    );
+}
+
 #[test]
 fn commits_can_be_reordered_dropped_squashed_and_reworded() {
     use RebaseAction::*;

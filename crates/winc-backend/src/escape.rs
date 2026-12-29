@@ -1,7 +1,7 @@
 //! 远端文件名与 Windows 路径分段之间的可逆换算。
 //!
 //! 远端的文件名是任意字节（不含 `/` 和 NUL），Windows 的路径分段是 Unicode 文本且以 `\` 分隔。
-//! 换算与平台无关，只在 Windows 上使用。
+//! 本机或接收文件的主机为 Windows 时使用。
 
 #[cfg(test)]
 mod tests;
@@ -11,6 +11,7 @@ mod tests;
 /// `\`、`:`、`%` 和不构成有效 UTF-8 的字节写成 `%XX`（两位大写十六进制），其余字符原样保留；
 /// [`decode`] 还原出相同的字节。`:` 也要转义：以「字母加 `:`」开头的一段会被当作盘符，接到
 /// 路径之后时取代整个路径。
+#[cfg(any(windows, test))]
 pub(crate) fn encode(name: &[u8]) -> String {
     let mut out = String::with_capacity(name.len());
     for chunk in name.utf8_chunks() {
@@ -29,6 +30,7 @@ pub(crate) fn encode(name: &[u8]) -> String {
 }
 
 /// 把 [`encode`] 的结果 `segment` 还原为远端文件名；`%` 之后不是两位十六进制数字时返回 `None`。
+#[cfg(any(windows, test))]
 pub(crate) fn decode(segment: &str) -> Option<Vec<u8>> {
     let bytes = segment.as_bytes();
     let mut out = Vec::with_capacity(bytes.len());
@@ -59,6 +61,7 @@ const DEVICES: [&str; 22] = [
 /// 本机与远端之间复制时换算 Windows 路径中的一段名字 `segment`：从远端到本机时还原为远端的
 /// 原名，再改写成本机可用的名字（[`windows_name`]）；从本机到远端时转义（[`encode`]）。两侧
 /// 相同，或 `segment` 不是转义的结果时返回 `None`。
+#[cfg(any(windows, test))]
 pub(crate) fn carry(segment: &str, from_remote: bool, to_remote: bool) -> Option<String> {
     match (from_remote, to_remote) {
         (true, false) => Some(windows_name(&decode(segment)?)),
@@ -69,7 +72,7 @@ pub(crate) fn carry(segment: &str, from_remote: bool, to_remote: bool) -> Option
 
 /// 把远端文件名 `name` 写成 Windows 上可用的文件名：Windows 不允许的字符、控制字符、不构成
 /// UTF-8 的字节、结尾的点和空格写成 `%XX`，设备名的第一个字母也写成 `%XX`；其余原样，`%` 不转义。
-fn windows_name(name: &[u8]) -> String {
+pub(crate) fn windows_name(name: &[u8]) -> String {
     let mut out = String::with_capacity(name.len());
     for chunk in name.utf8_chunks() {
         for c in chunk.valid().chars() {

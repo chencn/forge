@@ -39,7 +39,7 @@ pub use plugin_input::*;
 pub use settings::*;
 pub use workspace::panel::*;
 pub use workspace::sidebar::*;
-pub use wrap::wrap_text;
+pub use wrap::{wrap_ranges, wrap_text};
 
 /// 窗口各主要区域的矩形，由 [`Layout::compute`] 生成。
 #[derive(Debug, Clone, Copy, Default)]
@@ -57,8 +57,10 @@ pub struct Layout {
     pub sidebar: Rect,
     /// 侧栏第二行：左边项目和分支，右端当前视图的工具。
     pub sidebar_header: Rect,
-    /// 侧栏中的文件树区域，位于项目名所在行之下；文件视图里不含底部的大纲。
+    /// 侧栏中的文件树区域，位于项目名所在行之下；文件视图里不含顶部的已打开编辑器和底部的大纲。
     pub tree: Rect,
+    /// 文件视图顶部的「已打开的编辑器」：标题行连同展开时的标签列表；关闭时为空。
+    pub open_editors: Rect,
     /// 文件视图底部的大纲：标题行连同展开时的符号列表；不在文件视图时为空。
     pub outline: Rect,
     /// 文件树上方的过滤框；关着时为空。
@@ -76,7 +78,7 @@ pub struct Layout {
     pub controls: Rect,
     /// 顶栏中放置标签和新建按钮的区域。
     pub tabs: Rect,
-    /// 前台窗格标签栏下方的插件工具栏，没有可见按钮时高度为 0。
+    /// 前台窗格标签栏最右端的插件工具栏轻胶囊，没有可见按钮时宽度为 0。
     pub plugin_toolbar: Rect,
     /// 标签栏右端切换「源代码 / 分栏 / 预览」的三个按钮（仅 SVG 等可预览的文件有，见
     /// [`preview_segments`]）；没有时为空矩形，由 `App::relayout` 放置。
@@ -124,6 +126,10 @@ pub struct Layout {
     pub other_terminal: Rect,
     /// 编辑区和另一侧终端面板之间的间距，拖动时调整该面板尺寸。
     pub other_terminal_divider: Rect,
+    /// 窗口最右边的插件面板卡片，收起时尺寸为 0。由 `App::relayout` 计算。
+    pub plugin_panel: Rect,
+    /// 编辑区和插件面板之间的间距，拖动时调整面板宽度。
+    pub plugin_panel_divider: Rect,
     /// 编辑区一栏（顶栏那一行连同下面的编辑区），终端面板最大化时铺满这一栏；面板关闭时尺寸
     /// 为 0。
     pub column: Rect,
@@ -149,7 +155,7 @@ impl Layout {
     /// - `gutter_width`：行号栏的宽度。
     /// - `status_height`：窗口底部留给状态栏的高度。
     /// - `left_end`：顶栏左端的窗口按钮（红绿灯或应用绘制的窗口按钮）的右端，左端没有按钮时
-    ///   为 0。
+    ///   为 0，以及侧栏视图切换的段数。
     #[allow(clippy::too_many_arguments)]
     pub fn compute(
         width: f32,
@@ -159,7 +165,7 @@ impl Layout {
         search_rows: (f32, f32),
         gutter_width: f32,
         status_height: f32,
-        left_end: f32,
+        (left_end, views): (f32, usize),
     ) -> Layout {
         let window = Rect::new(0.0, 0.0, width, height);
         let status = Rect::new(0.0, height - status_height, width, status_height);
@@ -168,7 +174,7 @@ impl Layout {
 
         // 取整：拖动分隔条时宽度来自鼠标位置，可能是小数。`visible_w` 已取整；若 `full_w` 不取整，
         // 两者的小数差会计入侧栏起点，拖动时整个侧栏随鼠标左右抖动。
-        let min_w = min_panel_width(left_end);
+        let min_w = min_panel_width(left_end, views);
         let full_w = panel_width
             .max(min_w)
             .min((width - 320.0).max(min_w))
@@ -261,6 +267,7 @@ impl Layout {
             sidebar,
             sidebar_header,
             tree,
+            open_editors: Rect::default(),
             outline: Rect::default(),
             tree_filter: Rect::default(),
             splitter,
@@ -290,6 +297,8 @@ impl Layout {
             terminal_divider: Rect::default(),
             other_terminal: Rect::default(),
             other_terminal_divider: Rect::default(),
+            plugin_panel: Rect::default(),
+            plugin_panel_divider: Rect::default(),
             column: Rect::default(),
             git_panel: Rect::default(),
             git_divider: Rect::default(),
@@ -348,23 +357,6 @@ impl Layout {
             if rect.h > 0.0 {
                 rect.y += dy;
             }
-        }
-    }
-
-    /// 在前台窗格的编辑区上沿留出插件工具栏，保持编辑区下沿不变。
-    pub fn reserve_plugin_toolbar(&mut self) {
-        let editor = self.editor;
-        let h = PLUGIN_TOOLBAR_HEIGHT.min(editor.h);
-        if h <= 0.0 || editor.w <= 0.0 {
-            return;
-        }
-        self.plugin_toolbar = Rect::new(editor.x, editor.y, editor.w, h);
-        for content in [&mut self.editor, &mut self.gutter, &mut self.text] {
-            content.y += h;
-            content.h -= h;
-        }
-        if self.search.h > 0.0 {
-            self.search.y += h;
         }
     }
 
@@ -505,8 +497,11 @@ pub const GIT_LANE: (f32, f32) = (11.0, 3.0);
 
 /// 差异视图概览标尺中旧行（左）和新行（右）两列标记的参数，含义同 [`GIT_LANE`]。
 ///
-/// 两列并排占满滑块左侧到可点击区域左缘（[`SCROLLBAR_HIT`]）的空间，与滑块仍相隔 1 逻辑像素。
-pub const DIFF_LANES: [(f32, f32); 2] = [(12.0, 2.0), (10.0, 2.0)];
+/// 两列并排放在滚动条热区（[`SCROLLBAR_HIT`]）内，各宽 4 逻辑像素，半透明滑块绘制在上方，
+/// 不侵入正文代码区；单行新增、删除和替换在长文件中也能清晰分辨。
+pub const DIFF_LANES: [(f32, f32); 2] = [(10.0, 4.0), (6.0, 4.0)];
+/// 差异视图概览标尺上单个标记的最小高度（逻辑像素）。
+pub const DIFF_RULER_MIN: f32 = 6.0;
 
 /// 概览标尺中诊断、查找结果、选中文字出现位置与书签一列标记的参数（离轨道右边的距离，宽度），
 /// 逻辑像素。
@@ -556,8 +551,13 @@ impl Ruler {
     /// 返回 `lane` 上从 `rows.start` 行到 `rows.end` 行的一段，至少 [`RULER_MIN`] 高；
     /// `rows` 为空时标记以该行的上沿为中心。
     pub fn rect(&self, lane: (f32, f32), rows: std::ops::Range<usize>) -> Rect {
+        self.rect_min(lane, rows, RULER_MIN)
+    }
+
+    /// 同 [`Ruler::rect`]，允许指定单段标记的最小高度 `min_h`（逻辑像素）。
+    pub fn rect_min(&self, lane: (f32, f32), rows: std::ops::Range<usize>, min_h: f32) -> Rect {
         let (y0, y1) = (self.y(rows.start), self.y(rows.end));
-        let h = (y1 - y0).max(RULER_MIN);
+        let h = (y1 - y0).max(min_h);
         let y = if rows.is_empty() { y0 - h / 2.0 } else { y0 };
         Rect::new(self.right - lane.0, y.round(), lane.1, h.round())
     }
@@ -570,7 +570,19 @@ impl Ruler {
         rows: std::ops::Range<usize>,
         color: Color,
     ) {
-        frame.rect_clipped(self.rect(lane, rows), 0.0, color, self.clip);
+        self.mark_min(frame, lane, rows, RULER_MIN, color);
+    }
+
+    /// 同 [`Ruler::mark`]，允许指定单段标记的最小高度 `min_h`（逻辑像素）。
+    pub fn mark_min(
+        &self,
+        frame: &mut Frame<'_>,
+        lane: (f32, f32),
+        rows: std::ops::Range<usize>,
+        min_h: f32,
+        color: Color,
+    ) {
+        frame.rect_clipped(self.rect_min(lane, rows, min_h), 0.0, color, self.clip);
     }
 
     /// 在第 `row` 个显示行的中间绘制横跨两列标记、高 2 逻辑像素的细线，标出光标所在行。
@@ -658,6 +670,8 @@ pub fn in_control_column(controls: &[Rect], gap: f32, x: f32) -> bool {
 /// 可以拖动的滚动条。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Scrollbar {
+    /// 页面或其容器的滚动条，按显示实例区分。
+    Page(u64),
     /// 编辑区的竖直滚动条。
     Editor,
     /// 编辑区的水平滚动条。

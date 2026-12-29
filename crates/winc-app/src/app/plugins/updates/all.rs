@@ -109,6 +109,28 @@ impl App {
         self.plugins.as_ref()?.updates.current.as_ref()
     }
 
+    #[cfg(test)]
+    pub(in crate::app::plugins) fn plugin_update_current_id(&self) -> Option<&str> {
+        self.plugin_update_current().map(|(id, _)| id.as_str())
+    }
+
+    #[cfg(test)]
+    pub(in crate::app::plugins) fn set_update_confirming_for_test(
+        &mut self,
+        current: &str,
+        pending: impl IntoIterator<Item = InstallPlugin>,
+    ) {
+        if let Some(plugins) = &mut self.plugins {
+            plugins.updates.current = Some((current.to_owned(), Step::Confirming));
+            plugins.updates.pending = pending.into_iter().collect();
+        }
+    }
+
+    #[cfg(test)]
+    pub(in crate::app::plugins) fn plugin_update_pending_len(&self) -> usize {
+        self.plugins.as_ref().map_or(0, |p| p.updates.pending.len())
+    }
+
     /// 「全部更新」是否正在克隆仓库。
     pub(in crate::app) fn plugin_update_cloning(&self) -> bool {
         matches!(self.plugin_update_current(), Some((_, Step::Cloning)))
@@ -139,6 +161,38 @@ impl App {
         if finished {
             self.next_plugin_update();
         }
+    }
+
+    /// 说明插件没有装好的原因 `errors`。独立设置窗口不绘制通知，改用提示框，此时返回 `true`：
+    /// 其余插件等提示框关闭后再继续，否则它们的确认框会因已有提示框而无法显示。
+    /// `more` 表示调用方在关闭提示框后还有排入队列的插件要继续处理。
+    pub(in crate::app) fn plugin_install_failed(
+        &mut self,
+        errors: Vec<String>,
+        more: bool,
+    ) -> bool {
+        if errors.is_empty() {
+            return false;
+        }
+        if !self.is_settings_window() {
+            for error in errors {
+                self.notify(NoticeKind::Error, error);
+            }
+            return false;
+        }
+        let waiting = matches!(
+            self.plugin_update_current(),
+            Some((_, Step::Ready | Step::Confirming))
+        );
+        let advance = !waiting && (more || self.plugin_update_all_running());
+        self.show_in_app_alert(
+            &errors.join("\n"),
+            "",
+            vec![AlertButton::cancel(t!("common-close"))],
+            None,
+            false,
+            move |_, _| advance.then_some(UserEvent::PluginUpdateNext),
+        )
     }
 
     fn set_plugin_update_step(&mut self, id: &str, from: &[Step], to: Step) -> bool {

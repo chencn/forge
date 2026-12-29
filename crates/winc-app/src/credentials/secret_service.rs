@@ -78,11 +78,27 @@ impl Session {
         String::from_utf8(value).map_err(|e| zbus::Error::Failure(e.to_string()))
     }
 
-    /// 在默认的密钥环中创建服务 `service` 的条目，替换属性相同的条目。
+    /// 创建默认的密钥环并返回它，由该服务请用户设置密码。用户取消时返回错误。
+    fn create_default(&self) -> zbus::Result<OwnedObjectPath> {
+        let label = "org.freedesktop.Secret.Collection.Label";
+        let properties = HashMap::from([(label, Value::from("Default keyring"))]);
+        let (collection, prompt): (OwnedObjectPath, OwnedObjectPath) =
+            (self.service()?).call("CreateCollection", &(properties, "default"))?;
+        if collection.as_str() != NONE {
+            return Ok(collection);
+        }
+        let created = self.prompt(&prompt)?;
+        created
+            .and_then(|path| OwnedObjectPath::try_from(path).ok())
+            .filter(|path| path.as_str() != NONE)
+            .ok_or_else(|| zbus::Error::Failure("no default collection".to_owned()))
+    }
+
+    /// 在默认的密钥环中创建服务 `service` 的条目，替换属性相同的条目。没有默认的密钥环时先创建。
     fn create(&self, service: &str, name: &str, secret: &str) -> zbus::Result<()> {
-        let collection: OwnedObjectPath = self.service()?.call("ReadAlias", &("default",))?;
+        let mut collection: OwnedObjectPath = self.service()?.call("ReadAlias", &("default",))?;
         if collection.as_str() == NONE {
-            return Err(zbus::Error::Failure("no default collection".to_owned()));
+            collection = self.create_default()?;
         }
         let label = format!("{service}: {name}");
         let mut properties: HashMap<&str, Value<'_>> = HashMap::new();
@@ -103,7 +119,10 @@ impl Session {
                 collection.call("CreateItem", &(&properties, &secret, true))?;
             Ok(prompt)
         };
-        // 密钥环被锁住时返回提示：用户解锁后条目即已创建，取消时提示没有结果。
+        // 密钥环被锁住时 `CreateItem` 返回错误，不显示提示，因此先解锁。用户取消解锁时创建失败。
+        if self.unlock(std::slice::from_ref(&collection))?.is_empty() {
+            return Err(zbus::Error::Failure("dismissed".to_owned()));
+        }
         let prompt = create(&collection)?;
         if prompt.as_str() != NONE && self.prompt(&prompt)?.is_none() {
             return Err(zbus::Error::Failure("dismissed".to_owned()));

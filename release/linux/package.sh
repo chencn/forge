@@ -7,7 +7,7 @@ cd "$root"
 source release/linux/target.sh
 source release/linux/baseline.env
 version="$(node release/common/version.mjs)"
-deb_version="${version//-/~}"
+deb_version="$(printf '%s' "$version" | tr '-' '~')"
 release="$root/target/$target/release"
 bundle="$release/bundle"
 tools="$root/target/release-tools"

@@ -94,3 +94,35 @@ fn a_named_pipe_is_not_opened() {
     }
     std::fs::remove_dir_all(&dir).unwrap();
 }
+
+/// 经管道读取 `-` 会转到后台，提前报告并移除不可读的目标；从终端读取 `-` 与 `--wait` 留在前台。
+#[test]
+fn piped_stdin_reports_unreadable_targets_while_foreground_modes_defer() {
+    let (dir, _) = sandbox();
+    let missing_dir = format!("{}/", dir.join("missing").display());
+    let good = dir.join("good.txt");
+    std::fs::write(&good, "").unwrap();
+    let parse_args = |extra: &[&str]| {
+        let mut raw: Vec<std::ffi::OsString> = extra.iter().map(Into::into).collect();
+        raw.push(missing_dir.as_str().into());
+        raw.push(good.as_os_str().to_owned());
+        crate::cli::parse(raw).unwrap()
+    };
+
+    // 管道输入：提前报告并移除不可读目标，保留可读目标。
+    let mut piped = parse_args(&["-"]);
+    assert!(report_unreadable_with(&mut piped, false));
+    assert_eq!(piped.targets.len(), 1);
+    assert_eq!(piped.targets[0].path, good);
+
+    // 终端交互读取 `-` 和 `--wait`：留在前台，交由后续流程报告。
+    let mut tty_stdin = parse_args(&["-"]);
+    assert!(!report_unreadable_with(&mut tty_stdin, true));
+    assert_eq!(tty_stdin.targets.len(), 2);
+
+    let mut waiting = parse_args(&["-w", "-"]);
+    assert!(!report_unreadable_with(&mut waiting, false));
+    assert_eq!(waiting.targets.len(), 2);
+
+    let _ = std::fs::remove_dir_all(&dir);
+}

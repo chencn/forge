@@ -118,7 +118,12 @@ impl App {
         self.spawn_blocking_then(UserEvent::GitMergeSides, move || {
             let read = |file: &PathBuf| winc_backend::fs::read(file).map_err(|e| e.to_string());
             let sides = read(&files[0]).and_then(|ours| Ok([Some(ours), Some(read(&files[1])?)]));
-            let _ = sender.send(SidesLoaded { doc, path, sides });
+            let _ = sender.send(SidesLoaded {
+                doc,
+                path,
+                sides,
+                blame: [None, None],
+            });
         });
     }
 

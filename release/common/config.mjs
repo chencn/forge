@@ -46,12 +46,17 @@ function releaseConfig({ version, thumbprint, key }) {
 function main() {
   const args = process.argv.slice(2);
   const value = (flag) => args.includes(flag) ? args[args.indexOf(flag) + 1] : undefined;
-  const config = releaseConfig({ version: version(), thumbprint: value("--thumbprint"), key: optionalSigningKey() });
+  const config = releaseConfig({
+    version: version(),
+    thumbprint: value("--thumbprint"),
+    key: optionalSigningKey(),
+  });
   if (value("--output")) writeFileSync(value("--output"), `${JSON.stringify(config)}\n`);
   else process.stdout.write(`${JSON.stringify(config)}\n`);
   if (process.env.GITHUB_ENV) {
-    appendFileSync(process.env.GITHUB_ENV,
-      `WINC_UPDATE_CHANNELS=${config.updateChannels}\nWINC_UPDATE_PUBLIC_KEY=${config.updatePublicKey}\n`);
+    let envLines =
+      `WINC_UPDATE_CHANNELS=${config.updateChannels}\nWINC_UPDATE_PUBLIC_KEY=${config.updatePublicKey}\n`;
+    appendFileSync(process.env.GITHUB_ENV, envLines);
   }
 }
 

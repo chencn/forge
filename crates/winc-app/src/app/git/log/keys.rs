@@ -211,6 +211,18 @@ impl App {
         self.request_redraw();
     }
 
+    /// 日志标签中是否有可后退（`forward` 为 `false`）或可前进的提交历史。
+    pub(in crate::app) fn can_log_navigate(&self, forward: bool) -> bool {
+        if !self.log_focused() {
+            return false;
+        }
+        if forward {
+            !self.git.log.forward.is_empty()
+        } else {
+            !self.git.log.back.is_empty()
+        }
+    }
+
     /// 在日志中后退（`forward` 为 `false`）或前进到跳转前、后选中的提交。
     ///
     /// 日志标签不是当前标签，或者没有可用的历史时返回 `false`，由编辑区处理后退、前进。

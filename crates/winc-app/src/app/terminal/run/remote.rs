@@ -5,7 +5,7 @@
 //! 远端的命令先经用户在那台主机上的登录 shell 解释，写法按登录 shell 的种类选择，与新建终端相同
 //! （见 `helper::remote_launch`、`helper::windows_launch`）。
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use winc_backend::Location;
 use winc_backend::remote::{Host, Shell};
@@ -27,11 +27,22 @@ pub(super) fn host_kind(root: &Path) -> Option<ShellKind> {
     })
 }
 
+/// 解析远端工作目录：相对路径以 `root` 为起点，以 `/` 开头的和 Windows 主机上带盘符的是那台
+/// 主机上的绝对路径。
+pub(super) fn working_directory(config: &RunConfig, root: &Path) -> Option<PathBuf> {
+    let cwd = config.cwd.as_deref().unwrap_or(".");
+    let target = winc_backend::locate(root)?.target;
+    if winc_backend::remote::host(&target).is_some_and(Host::is_windows)
+        && let Some(path) = winc_backend::host_path::from_windows_text(cwd)
+    {
+        return Some(winc_backend::virtual_path(&target, &path));
+    }
+    winc_backend::resolve(root, cwd)
+}
+
 /// 返回在远端主机上的目录 `root` 中运行 `config` 的启动方式，`root` 在本机时返回 `None`。
-///
-/// 工作目录按那台主机上的路径解析：相对路径相对于 `root`，以 `/` 开头的是那台主机上的绝对路径。
 pub(super) fn remote_run(config: &RunConfig, root: &Path) -> Option<Launch> {
-    let dir = winc_backend::resolve(root, config.cwd.as_deref().unwrap_or("."))?;
+    let dir = working_directory(config, root)?;
     let at = winc_backend::locate(&dir)?;
     let command = match host_kind(root)? {
         ShellKind::PowerShell => powershell(&at, config),
@@ -50,14 +61,14 @@ pub(super) fn remote_run(config: &RunConfig, root: &Path) -> Option<Launch> {
 fn posix(at: &Location, config: &RunConfig) -> String {
     let host = winc_backend::remote::host(&at.target);
     let own = crate::app::remote::hosts::shell(&at.target);
-    let fallback = if at.target.is_container() {
+    let fallback = if !at.target.is_ssh() {
         "${SHELL:-/bin/sh}"
     } else {
         "$SHELL"
     };
     let shell = (own.as_deref().and_then(program_path))
         .map_or_else(|| fallback.to_owned(), |shell| single_quoted(&shell));
-    let words = host_env::posix_env_words(&at.target, &config.env);
+    let words = host_env::posix_env_words(&at.target, &config.env, true);
     let env = match words.is_empty() {
         true => String::new(),
         false => format!("env{words} "),
@@ -73,14 +84,14 @@ fn windows_dir(at: &Location) -> Option<String> {
 }
 
 /// 登录 shell 为 PowerShell 时的远端命令：先设置变量（见 [`host_env::powershell_env`]），再用
-/// `Set-Location` 进入目录，最后是命令行，由登录的 PowerShell 直接执行。
+/// `Set-Location` 进入目录，最后是命令行，由登录的 PowerShell 直接执行。无法进入目录时不执行。
 fn powershell(at: &Location, config: &RunConfig) -> String {
-    let env = host_env::powershell_env(&at.target, &config.env);
+    let env = host_env::powershell_env(&at.target, &config.env, true);
     let line = command_line(config, ShellKind::PowerShell);
     match windows_dir(at) {
         Some(dir) => {
             let dir = quote(&dir, ShellKind::PowerShell);
-            format!("{env}Set-Location -LiteralPath {dir}; {line}")
+            format!("{env}Set-Location -ErrorAction Stop -LiteralPath {dir}; {line}")
         }
         None => format!("{env}{line}"),
     }

@@ -199,8 +199,9 @@ fn write_in_place(copy: &Path, target: &Path) -> io::Result<()> {
         let mut file = std::fs::OpenOptions::new()
             .write(true)
             .create(true)
-            .truncate(true)
+            .truncate(false)
             .open(target)?;
+        winc_backend::local::truncate_for_overwrite(&file)?;
         file.write_all(bytes)?;
         file.sync_all()
     };
@@ -300,7 +301,7 @@ fn helper_program() -> io::Result<PathBuf> {
     if let Some(appimage) = crate::shell_command::current_appimage() {
         return Ok(appimage);
     }
-    std::env::current_exe()
+    crate::shell_command::current_program()
 }
 
 /// 没有以管理员身份写成的原因。

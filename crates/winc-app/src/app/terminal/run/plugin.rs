@@ -3,7 +3,9 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use winc_config::plugin::{ContextVariable, Platform, Reference, relative_path, substitute};
+use winc_config::plugin::{
+    CommandStdin, ContextVariable, Platform, Reference, relative_path, substitute,
+};
 use winc_core::Lines;
 use winc_editor::shell::Feed;
 
@@ -57,6 +59,16 @@ impl App {
     ) -> bool {
         let Some(command) = self.plugin_command(index).cloned() else {
             return false;
+        };
+        // 等待运行时输入或确认期间即使切换了标签，也只读取触发命令的文档。
+        let target = match (target, command.command.stdin) {
+            (PluginTarget::Active, CommandStdin::CodeBlockJson | CommandStdin::SelectionJson) => {
+                let Some(doc) = self.editor.active() else {
+                    return false;
+                };
+                PluginTarget::Tab(doc.id)
+            }
+            _ => target,
         };
         if !self.plugin_command_context_at(target).available(&command) {
             return false;
@@ -286,7 +298,9 @@ impl App {
         }
         let background = (!terminal).then(|| -> Result<_, &'static str> {
             Ok(BackgroundCommand {
-                input: command_input(command.command.stdin, at.io_document)?,
+                input: command_input(command.command.stdin, at.io_document, || {
+                    at.value(ContextVariable::FilePath)
+                })?,
                 destination: Destination::from_command(
                     &command.command.output,
                     (at.io_document, at.app.editor.active().map(|doc| doc.id)),
@@ -321,6 +335,7 @@ impl App {
             install: None,
             plugin: Some(Box::new(command.clone())),
             debug: false,
+            code: false,
         };
         Ok((entry, background))
     }
@@ -537,13 +552,16 @@ impl<'a> PluginCommandContext<'a> {
 
     /// 返回命令 `command` 在此处不能运行的第一个原因，可以运行时为 `None`。
     pub(in crate::app) fn unavailable(&self, command: &PluginCommand) -> Option<Need> {
-        use winc_config::plugin::{CommandOutput, CommandStdin};
+        use winc_config::plugin::CommandOutput;
         let selected = || {
             self.io_document
                 .is_some_and(|doc| !doc.selection.is_empty())
         };
         let document = || self.io_document.is_some();
-        let checks: [(Need, &dyn Fn() -> bool); 14] = [
+        let checks: [(Need, &dyn Fn() -> bool); 16] = [
+            (Need::Git, &|| {
+                (command.git_variables.iter()).all(|&variable| self.value(variable).is_some())
+            }),
             (Need::File, &|| !command.needs_file || self.file.is_some()),
             (Need::Targets, &|| {
                 !command.needs_targets
@@ -554,7 +572,14 @@ impl<'a> PluginCommandContext<'a> {
                         }))
             }),
             (Need::Selection, &|| {
-                command.command.stdin != CommandStdin::Selection || selected()
+                !command.command.stdin.needs_selection() || selected()
+            }),
+            // 这里只检查文档类型，实际运行时才解析 Markdown。
+            (Need::Markdown, &|| {
+                command.command.stdin != CommandStdin::CodeBlockJson
+                    || self
+                        .io_document
+                        .is_some_and(|doc| doc.highlighter.language().id == "markdown")
             }),
             (Need::Document, &|| {
                 command.command.stdin != CommandStdin::Document || document()
@@ -686,6 +711,24 @@ impl<'a> PluginCommandContext<'a> {
             ContextVariable::HostOs => Some(self.platform?.key().to_owned()),
             ContextVariable::HostArch => program_arch(self.folder).map(str::to_owned),
             ContextVariable::PluginDir => None,
+            ContextVariable::GitRepository => match self.target {
+                PluginTarget::Git(git) => native_path(&git.repository),
+                _ => None,
+            },
+            ContextVariable::GitCommit
+            | ContextVariable::GitBranch
+            | ContextVariable::GitTag
+            | ContextVariable::GitStash => match self.target {
+                PluginTarget::Git(git) => git.text(variable).map(str::to_owned),
+                _ => None,
+            },
+            ContextVariable::PickerQuery
+            | ContextVariable::PickerValue
+            | ContextVariable::PickerLabel
+            | ContextVariable::PickerDetail => match self.target {
+                PluginTarget::Picked(item) => item.text(variable).map(str::to_owned),
+                _ => None,
+            },
         }
     }
 }
@@ -705,7 +748,8 @@ impl App {
             PluginTarget::File(path) => self.editor.documents.iter().find(|doc| {
                 doc.path.as_deref() == Some(path) || doc.opened_path.as_deref() == Some(path)
             }),
-            PluginTarget::Folder(_) | PluginTarget::Multiple(_) => None,
+            PluginTarget::Folder(_) | PluginTarget::Multiple(_) | PluginTarget::Git(_) => None,
+            PluginTarget::Picked(item) => return self.plugin_io_document(item.document()),
         }?;
         (!doc.is_pending()).then_some(doc)
     }
@@ -745,13 +789,27 @@ impl App {
                     .and_then(|_| self.document_file_target(id)),
                 false,
             ),
+            PluginTarget::Git(git) => (git.file(), false),
+            PluginTarget::Picked(item) => {
+                return PluginCommandContext {
+                    target,
+                    ..self.plugin_command_context_at(item.document())
+                };
+            }
         };
-        let place = if matches!(target, PluginTarget::Active) {
-            active.and_then(|doc| doc.path.as_deref())
-        } else {
-            path
+        // Git 菜单的命令以仓库所在的主机和目录为准。
+        let place = match target {
+            PluginTarget::Active => active.and_then(|doc| doc.path.as_deref()),
+            PluginTarget::Git(git) => Some(git.repository.as_path()),
+            _ => path,
         };
-        let parent = place.and_then(|path| if directory { Some(path) } else { path.parent() });
+        let parent = place.and_then(|path| {
+            if directory || matches!(target, PluginTarget::Git(_)) {
+                Some(path)
+            } else {
+                path.parent()
+            }
+        });
         let folder = if matches!(target, PluginTarget::Active) {
             root.or(parent)
         } else {
@@ -824,17 +882,13 @@ fn command_folder(folder: Option<&Path>) -> PathBuf {
         .unwrap_or_default()
 }
 
-/// 目录 `folder` 中的命令是否在本机运行，而不是在远程主机或 WSL 发行版中运行。
+/// 目录 `folder` 中的命令是否在本机运行，而不是在远端主机中运行。
 fn on_this_machine(folder: &Path) -> bool {
-    winc_backend::locate(folder).is_none() && winc_editor::wsl::locate_here(folder).is_none()
+    winc_backend::locate(folder).is_none()
 }
 
 fn same_host(path: &Path, folder: &Path) -> bool {
-    match (winc_backend::locate(path), winc_backend::locate(folder)) {
-        (Some(file), Some(folder)) => file.target == folder.target,
-        (None, None) => winc_editor::wsl::same_system(path, folder),
-        _ => false,
-    }
+    winc_editor::host::same_host(path, folder)
 }
 
 /// 把 `output.path` 展开后位于命令目录 `folder` 之内的绝对路径换成相对于该目录、以 `/` 分隔的
@@ -864,9 +918,6 @@ fn native_path(path: &Path) -> Option<String> {
             return winc_backend::host_path::windows_text(&at.path);
         }
         return String::from_utf8(at.path).ok();
-    }
-    if let Some(at) = winc_editor::wsl::locate_here(path) {
-        return Some(at.path);
     }
     path.to_str().map(str::to_owned)
 }
@@ -1125,14 +1176,15 @@ pub(super) fn remote_run_launch(
     let line = if settings_shell {
         let kind = ShellKind::PowerShell;
         let mut script = format!(
-            "{QUIET_PROGRESS}Set-Location -ErrorAction Stop -LiteralPath {}\n",
+            "{QUIET_PROGRESS}try {{ Set-Location -ErrorAction Stop -LiteralPath {} }} \
+             catch {{ [Console]::Error.WriteLine(\"$_\"); exit 1 }}\n",
             quoted(&dir, kind)
         );
         if !secrets.is_empty() {
             script.push_str(READ_SECRETS_POWERSHELL);
         }
         // 用户为这台主机设置的变量在前，命令自己的变量在后，同名时后者生效。
-        let host_env = host_env::powershell_env(&at.target, &[]);
+        let host_env = host_env::powershell_env(&at.target, &[], terminal);
         if !host_env.is_empty() {
             script.push_str(host_env.trim_end());
             script.push('\n');
@@ -1162,7 +1214,7 @@ pub(super) fn remote_run_launch(
         };
         let mut run = format!("{read}cd {} && exec env --", quoted(&dir, kind));
         // 用户为这台主机设置的变量在前，命令自己的变量在后，同名时后者生效。
-        run.push_str(&host_env::posix_env_words(&at.target, &[]));
+        run.push_str(&host_env::posix_env_words(&at.target, &[], terminal));
         for (key, value) in plain() {
             run.push(' ');
             run.push_str(&quoted(&format!("{key}={value}"), kind));

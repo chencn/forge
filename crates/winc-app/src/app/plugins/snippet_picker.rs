@@ -12,7 +12,9 @@ impl App {
         self.finish_name_input();
         let doc = self.editor.active().map(|doc| doc.id);
         let picker = &mut self.overlays.picker;
-        picker.snippets = true;
+        picker.log_choices = None;
+        picker.tab_windows = None;
+        picker.mode = crate::app::workspace::picker::PickerMode::Snippets;
         picker.open = true;
         picker.doc = doc;
         picker.input.set_text("");
@@ -82,7 +84,8 @@ impl App {
     fn open_snippet_picker_menu(&mut self) -> bool {
         let picker = &self.overlays.picker;
         let input = &picker.input;
-        if !picker.snippets || input.caret() != input.text().len() || input.selected_text() != "" {
+        if !picker.snippets() || input.caret() != input.text().len() || input.selected_text() != ""
+        {
             return false;
         }
         let selected = picker.selected;

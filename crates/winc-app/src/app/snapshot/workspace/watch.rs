@@ -179,6 +179,29 @@ fn background_rereads_keep_only_the_latest_and_skip_edited_documents() {
 }
 
 #[test]
+fn keeping_mine_drops_a_disk_version_still_being_read() {
+    let dir = sample_folder("watch-keep-mine");
+    let dir = winc_config::files::canonicalize(&dir).unwrap();
+    let mut app = app_with(&dir, false);
+    app.open_path(&dir.join("short.rs"));
+    let index = app.editor.active.unwrap();
+    let id = app.editor.documents[index].id;
+    app.run(Command::Insert("mine ".into()));
+
+    let ticket = app.disk.rereads.reencodes.issue(id);
+    let take = app.editor.documents[index].begin_take_disk_version();
+    let taken = DiskBack::Taken(take.unwrap().read());
+    app.resolve_conflict(crate::app::ConflictAction::KeepMine);
+    let sender = app.disk.rereads.results.0.clone();
+    sender.send((id, ticket, taken)).unwrap();
+    app.poll_rereads();
+    let text = app.editor.documents[index].text().rope().unwrap();
+    assert!(text.to_string().starts_with("mine "));
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
 fn large_files_save_in_the_background_and_skip_their_own_write() {
     let dir = sample_folder("watch-large-save");
     let dir = winc_config::files::canonicalize(&dir).unwrap();

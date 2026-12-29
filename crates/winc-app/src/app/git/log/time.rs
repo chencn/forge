@@ -30,18 +30,21 @@ pub(crate) fn display_time(commit: &Commit, now: i64) -> String {
 /// 日志列表里的时间：今天、昨天的写「今天 10:52」「昨天 10:52」，今年更早的「10-22 10:52」，
 /// 更早的「2024-03-01」，用等宽字体画、靠右对齐，一列竖下来时、分一位对一位。
 ///
+/// 取提交者时间，与列表的排列顺序一致：拣选或变基后的提交保留原来的作者时间，按它显示时各行看起来
+/// 没有按时间排列。作者时间写在详情里。
+///
 /// 月、日补零、不加汉字，列宽才能对齐。几分钟前这类更细的说法只在详情的 [`display_time`]
 /// 里写。
 pub(crate) fn list_time(commit: &Commit, now: i64) -> String {
-    let local = commit.local.as_str();
+    let local = (commit.committed_local.as_ref()).unwrap_or(&commit.local);
     let (Some(date), Some(clock)) = (local.get(..10), local.get(11..16)) else {
-        return local.to_owned();
+        return local.clone();
     };
     // 「今天」「今年」按这个提交自己的时区算（和 `display_local` 一样，不读时区数据库）。
     let Some(seconds) = naive_seconds(local) else {
-        return local.to_owned();
+        return local.clone();
     };
-    let offset = seconds - commit.time;
+    let offset = seconds - commit.committed;
     let (day, today) = (
         seconds.div_euclid(86_400),
         (now + offset).div_euclid(86_400),

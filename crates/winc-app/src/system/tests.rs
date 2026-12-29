@@ -34,3 +34,26 @@ fn a_folder_in_a_wsl_distro_opens_a_terminal_inside_the_distro() {
     let (args, cwd) = windows_terminal(local, None);
     assert_eq!((args, cwd), (vec!["cmd.exe".to_owned()], Some(local)));
 }
+
+#[test]
+fn open_url_distinguishes_unsupported_scheme_from_invalid_address() {
+    let scheme = open_url("file:///etc/passwd").unwrap_err();
+    assert_eq!(scheme.kind(), io::ErrorKind::PermissionDenied);
+    assert_eq!(
+        scheme.to_string(),
+        winc_i18n::t!("common-link-scheme-not-allowed")
+    );
+    for bad in [
+        "https://example.com/a b",
+        "https://example.com/\"bad",
+        "https://example.com/a\\b",
+    ] {
+        let err = open_url(bad).unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::InvalidInput, "{bad}");
+        assert_eq!(
+            err.to_string(),
+            winc_i18n::t!("common-link-invalid"),
+            "{bad}"
+        );
+    }
+}

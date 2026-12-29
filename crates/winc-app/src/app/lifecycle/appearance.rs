@@ -252,6 +252,10 @@ impl App {
         // 预览的排版和测量结果按旧字体算出，全部重排。
         self.preview.markdown.layout = None;
         self.preview.markdown.memo = Default::default();
+        self.preview.markdown.toc_titles = None;
+        for preview in self.parked_previews_mut() {
+            preview.forget_title_widths();
+        }
 
         self.apply_font_sizes();
         Ok(())

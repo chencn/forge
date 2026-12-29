@@ -1,6 +1,35 @@
-//! 内置服务器选择、工作区查找和本机文件 URI 的测试。
+//! 工作区查找和本机文件 URI 的测试。
 
 use super::*;
+
+/// 按 `language` 的项目标记查找 `file` 的根目录。
+fn root_for(
+    file: &Path,
+    language: &str,
+    folder: Option<&Path>,
+    homes: &[PathBuf],
+    fs: RootFs,
+) -> Option<PathBuf> {
+    let groups: &[(&[&str], RootPick)] = match language {
+        "rust" => &[(
+            &["Cargo.toml", "rust-project.json"],
+            RootPick::CargoWorkspace,
+        )],
+        "go" => &[
+            (&["go.work"], RootPick::Nearest),
+            (&["go.mod"], RootPick::Outermost),
+        ],
+        "python" => &[(&["pyproject.toml", "setup.py"], RootPick::Outermost)],
+        _ => &[(&["package.json", "tsconfig.json"], RootPick::Outermost)],
+    };
+    let groups: Vec<(Vec<String>, RootPick)> = (groups.iter())
+        .map(|(files, pick)| (files.iter().map(|&name| name.to_owned()).collect(), *pick))
+        .collect();
+    let markers: Vec<RootMarkers<'_>> = (groups.iter())
+        .map(|(files, pick)| RootMarkers { files, pick: *pick })
+        .collect();
+    root_info(file, &markers, folder, homes, fs).map(|(root, _)| root)
+}
 
 /// 在临时目录中创建样本目录树：以 `/` 结尾的项为目录，其余为空文件。
 ///
@@ -205,8 +234,8 @@ fn server_uris_are_rewritten_to_the_sent_form() {
         ("file:///x/bad%2", false, "file:///x/bad%2"),
         ("untitled:Untitled-1", false, "untitled:Untitled-1"),
     ] {
-        assert_eq!(canonical(uri, windows), expected, "{uri:?}");
+        assert_eq!(canonical_uri(uri, windows), expected, "{uri:?}");
     }
     let sent = file_uri(&std::env::current_dir().unwrap().join("a b@中.rs")).unwrap();
-    assert_eq!(canonical_uri(&sent), sent);
+    assert_eq!(canonical_uri(&sent, cfg!(windows)), sent);
 }

@@ -7,6 +7,24 @@ impl App {
     ///
     /// 测试中没有事件循环。
     pub(in crate::app) fn wait_formatting(&mut self) {
+        if let Some(token) =
+            (self.format.running.iter()).find_map(|r| r.lsp.as_ref().map(|c| c.token))
+        {
+            let start = Instant::now();
+            while start.elapsed() < Duration::from_secs(20) {
+                self.lsp_hub().borrow_mut().drain(None);
+                self.receive_lsp();
+                self.poll_formatting();
+                self.format_progress_tick(Instant::now());
+                if !(self.format.running.iter())
+                    .any(|r| r.lsp.as_ref().is_some_and(|c| c.token == token))
+                {
+                    return;
+                }
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            return;
+        }
         if self.format.running.is_empty() {
             return;
         }

@@ -135,18 +135,11 @@ impl App {
             if server.caps.is_none() || server.stopping || !hub.uses(key, owner) {
                 continue;
             }
-            let documents = self.lsp.sessions.get(key).map(|s| &s.documents);
             for diagnostics in server.diagnostics.values() {
                 if hub
                     .owner(key, &diagnostics.uri)
-                    .is_some_and(|(o, _)| o != owner)
+                    .is_some_and(|(o, id)| o != owner || open_docs.contains(&id))
                 {
-                    continue;
-                }
-                let is_open = (documents.into_iter().flatten())
-                    .find(|(_, sent)| sent.uri == diagnostics.uri)
-                    .is_some_and(|(&id, _)| open_docs.contains(&id));
-                if is_open {
                     continue;
                 }
                 let Some(path) = winc_editor::shell::lsp_path(&key.root, &diagnostics.uri) else {
@@ -160,7 +153,10 @@ impl App {
         drop(hub);
 
         // 3. 未打开文件的插件与终端运行命令诊断。
-        for (path, item) in self.plugin_problem_items().chain(self.run_problem_items()) {
+        let unopened = (self.plugin_problem_items())
+            .chain(self.code_problem_items())
+            .chain(self.run_problem_items());
+        for (path, item) in unopened {
             if !open_paths.contains(path) {
                 record_all(&mut files, path, std::iter::once(item));
             }

@@ -40,6 +40,30 @@ fn backspace_keeps_what_is_not_an_empty_pair() {
 }
 
 #[test]
+fn auto_pair_quotes_cover_code_markdown_and_plain_text_without_breaking_lifetimes() {
+    let type_char = |file: &str, content: &str, pos: usize, ch: &str| {
+        let mut d = doc(file, content, pos);
+        d.execute(Command::Insert(ch.into()), 10, 4);
+        text(&d)
+    };
+    // C / C# / Vue / 纯文本支持单引号配对，Rust 与 Markdown 保持不配对，单词后的撇号不配对。
+    assert_eq!(type_char("a.cs", "", 0, "'"), "''");
+    assert_eq!(type_char("a.c", "", 0, "'"), "''");
+    assert_eq!(type_char("a.vue", "", 0, "'"), "''");
+    assert_eq!(type_char("untitled", "", 0, "'"), "''");
+    assert_eq!(type_char("untitled", "don", 3, "'"), "don'");
+    assert_eq!(type_char("a.rs", "", 0, "'"), "'");
+    assert_eq!(type_char("a.md", "", 0, "'"), "'");
+
+    // Markdown / Vue / 纯文本支持反引号配对，退格成对删除。
+    assert_eq!(type_char("a.md", "", 0, "`"), "``");
+    assert_eq!(type_char("a.vue", "", 0, "`"), "``");
+    assert_eq!(type_char("untitled", "", 0, "`"), "``");
+    assert_eq!(backspace("a.cs", "''", 1), (String::new(), 0));
+    assert_eq!(backspace("a.md", "``", 1), (String::new(), 0));
+}
+
+#[test]
 fn paste_normalizes_line_endings() {
     let mut d = doc("a.py", "", 0);
     d.line_ending = winc_core::LineEnding::CrLf;
@@ -112,4 +136,59 @@ fn import_folds_stop_at_the_last_complete_declaration() {
             "{source}"
         );
     }
+}
+
+#[test]
+fn fold_ranges_include_block_and_consecutive_line_comments() {
+    let source = concat!(
+        "/*\n",
+        " * header\n",
+        " */\n",
+        "// single\n",
+        "fn main() {\n",
+        "    // a\n",
+        "    // b\n",
+        "    let x = 1;\n",
+        "}\n",
+    );
+    let mut doc = doc("x.rs", source, 0);
+    let ranges = doc.fold_ranges(4);
+    let pairs: Vec<(usize, usize)> = ranges.iter().map(|r| (r.start, r.end)).collect();
+    assert_eq!(pairs, vec![(0, 2), (4, 7), (5, 6)]);
+    assert_eq!(doc.block_starts(0..source.lines().count(), 4), [0, 4, 5]);
+}
+
+#[test]
+fn brackets_in_comments_and_strings_do_not_pair_with_code() {
+    let text = "fn f() {\n    if a {\n        // if b {\n        g(\"}\");\n    }\n}\n";
+    let open = text.find("a {").unwrap() + 2;
+    let close = text.find("    }\n").unwrap() + 4;
+    let mut doc = doc("a.rs", text, open + 1);
+    assert_eq!(doc.matching_bracket(1000), Some((open, close)));
+    doc.execute(Command::JumpToBracket, 10, 4);
+    assert_eq!(doc.selection.head, close);
+}
+
+/// 扩大选区时，注释中的括号只与注释中的括号配对。
+#[test]
+fn expand_selection_keeps_comment_brackets_apart_from_code() {
+    let steps = |text: &str, at| {
+        let mut doc = doc("a.rs", text, at);
+        let mut seen = Vec::new();
+        for _ in 0..3 {
+            doc.execute(Command::ExpandSelection, 10, 4);
+            seen.push(
+                doc.text()
+                    .rope()
+                    .unwrap()
+                    .slice(doc.selection.range())
+                    .to_string(),
+            );
+        }
+        seen
+    };
+    let call = ["/* ) */", "(/* ) */)", "foo(/* ) */)"];
+    assert_eq!(steps("foo(/* ) */)", 6), call);
+    assert_eq!(steps("f(// )\n)", 4)[..2], ["// )\n", "(// )\n)"]);
+    assert_eq!(steps("f(/* (a b) */)", 9), ["b", "a b", "(a b)"]);
 }

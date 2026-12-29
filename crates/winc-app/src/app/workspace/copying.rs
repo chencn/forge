@@ -28,6 +28,8 @@ pub struct Copies {
     running: Vec<(Arc<Copying>, bool)>,
     /// 下一次显示或更新进度的时刻；没有复制在进行时为 `None`。
     due: Option<Instant>,
+    /// 拖入文件树后尚未开始复制的各项，按目标目录分组。
+    dropped: Vec<(PathBuf, Vec<PathBuf>)>,
 }
 
 /// 复制 `copying` 的进度说明：正在复制的一项的名字和已复制的大小，单个文件时还有总大小；
@@ -98,6 +100,16 @@ impl App {
             winc_editor::background::spawn(task);
         }
         None
+    }
+
+    /// 记下拖进目录 `dir` 的 `path`，同一次放下的各项在 [`Self::copy_tick`] 时依次复制：各自
+    /// 同时复制时，重名的项会选中同一个空闲的名字，后写的覆盖先写的。
+    pub(in crate::app) fn queue_dropped_copy(&mut self, path: PathBuf, dir: PathBuf) {
+        let dropped = &mut self.panels.tree.copies.dropped;
+        match dropped.iter_mut().find(|(to, _)| *to == dir) {
+            Some((_, paths)) => paths.push(path),
+            None => dropped.push((dir, vec![path])),
+        }
     }
 
     /// 复制 `copying` 结束：不再显示它的进度，返回它是否是被取消的。
@@ -195,8 +207,11 @@ impl App {
 
     /// 到时刻时显示或更新复制的进度，返回下一次的时刻；没有复制在进行时返回 `None`。
     ///
-    /// 显示最早开始的一次。
+    /// 显示最早开始的一次。拖入文件树的各项在此开始复制。
     pub(in crate::app) fn copy_tick(&mut self, now: Instant) -> Option<Instant> {
+        for (dir, paths) in std::mem::take(&mut self.panels.tree.copies.dropped) {
+            self.copy_entries_into(paths, dir);
+        }
         let due = self.panels.tree.copies.due?;
         if now < due {
             return Some(due);

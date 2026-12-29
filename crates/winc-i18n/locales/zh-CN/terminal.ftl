@@ -2,12 +2,16 @@
 
 terminal-dock-bottom = 停靠到底部
 terminal-dock-right = 停靠到右侧
+terminal-tabs-top = 标签在顶部
+terminal-tabs-right = 标签在右侧
 terminal-maximize-panel = 最大化面板
 terminal-restore-panel = 还原面板
 terminal-move-to-editor = 将终端移到编辑区
 terminal-move-to-panel = 将终端移到面板
 terminal-tab-default-name = 终端
 terminal-new = 新建终端
+terminal-more = 更多操作
+terminal-switch = 切换终端
 terminal-module-disabled = 终端模块未启用
 
 ## 终端组件

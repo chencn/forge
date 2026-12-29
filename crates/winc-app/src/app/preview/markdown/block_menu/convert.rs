@@ -75,13 +75,13 @@ pub(super) struct Marker {
     pub(super) task: Option<bool>,
     /// 记号与任务框之后的文字。
     pub(super) content: String,
-    /// 缩进、记号、空白与任务框的字节数：内容从这一处之后开始。
+    /// 缩进、记号与其后空白的字节数：续行按此缩进，任务框属于内容，不计入。
     pub(super) prefix: usize,
 }
 
 /// 解析一行开头的列表记号，不是列表项时返回 `None`。
 ///
-/// 记号之后是空白或行尾才是列表项，记号后的空白与任务框都算进记号的长度。
+/// 记号之后是空白或行尾才是列表项，记号后的空白算进记号的长度，任务框不算。
 pub(super) fn item_info(line: &str) -> Option<Marker> {
     let indent = line.len() - line.trim_start_matches([' ', '\t']).len();
     let rest = &line[indent..];
@@ -112,7 +112,7 @@ pub(super) fn item_info(line: &str) -> Option<Marker> {
     } else {
         None
     };
-    let mut prefix = indent + marker_len + gap;
+    let prefix = indent + marker_len + gap;
     let mut body = &after[gap..];
     let mut task = None;
     // 任务框：`[ ] ` 或 `[x] `，框后至少一个空白。
@@ -124,9 +124,7 @@ pub(super) fn item_info(line: &str) -> Option<Marker> {
         {
             task = Some(boxed[1] != b' ');
             let spaces = body[3..].len() - body[3..].trim_start_matches([' ', '\t']).len();
-            let cut = 3 + spaces;
-            body = &body[cut..];
-            prefix += cut;
+            body = &body[3 + spaces..];
         }
     }
     Some(Marker {
@@ -585,7 +583,7 @@ pub(super) fn build_callout(lines: &[String], alert: Alert) -> Vec<String> {
     out
 }
 
-/// 内容行 → 列表：首行加记号，续行按记号宽度缩进。
+/// 内容行 → 列表：首行加记号，续行缩进 `indent` 格（记号的宽度，不含任务框）。
 ///
 /// 内容为空时也产出首行（记号后面没有文字）。
 pub(super) fn build_list(lines: &[String], marker: &str, indent: usize) -> Vec<String> {
@@ -657,7 +655,7 @@ pub(super) fn build_target(content: &[String], target: BlockTarget) -> Vec<Strin
         BlockTarget::Heading(level) => build_heading(content, level),
         BlockTarget::Bullet => build_list(content, "- ", 2),
         BlockTarget::Ordered => build_list(content, "1. ", 3),
-        BlockTarget::Task => build_list(content, "- [ ] ", 6),
+        BlockTarget::Task => build_list(content, "- [ ] ", 2),
         BlockTarget::Quote => build_quote(content),
         BlockTarget::Callout(alert) => build_callout(content, alert),
         BlockTarget::Code => build_code(content, ""),
@@ -674,11 +672,16 @@ fn convert_list(items: &[ListItem], target: BlockTarget) -> Vec<String> {
             BlockTarget::Ordered => format!("{}. ", index + 1),
             _ => return Vec::new(),
         };
+        let indent = if target == BlockTarget::Task {
+            2
+        } else {
+            marker.len()
+        };
         let Some(info) = item.lines.first().and_then(|line| item_info(line)) else {
             continue;
         };
         let content = item_content_lines(item, &info);
-        out.extend(build_list(&content, &marker, marker.len()));
+        out.extend(build_list(&content, &marker, indent));
     }
     out
 }

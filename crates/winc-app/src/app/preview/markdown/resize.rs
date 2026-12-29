@@ -174,13 +174,12 @@ impl App {
         };
         let old = doc.selection;
         let editing = self.preview.markdown.editing == Some(doc.id);
-        doc.collapse_selections();
-        doc.selection = winc_core::Selection::new(a, b);
         self.preview.markdown.slide = true;
-        self.run(winc_editor::Command::Insert(new));
-        if let Some(doc) = self.editor.active_mut() {
-            doc.selection = winc_core::Selection::new(keep(old.anchor), keep(old.head));
-        }
+        self.run_in_range(
+            winc_core::Selection::new(a, b),
+            winc_editor::Command::Insert(new),
+            |doc| doc.selection = winc_core::Selection::new(keep(old.anchor), keep(old.head)),
+        );
         // 改写不算作在预览中编辑：未在编辑时，光标所在的块不显示原文。
         if !editing
             && let (Some(source), Some(doc)) = (self.live_caret_source(), self.editor.active())

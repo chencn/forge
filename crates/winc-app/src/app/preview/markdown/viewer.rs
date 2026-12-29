@@ -10,7 +10,7 @@ use winc_editor::DocumentId;
 use winc_typeset::Item;
 use winit::keyboard::{Key, NamedKey};
 
-use crate::app::App;
+use crate::app::{App, Drag};
 
 /// 缩放倍数的下限（相对预览正文中图的默认字号）。
 ///
@@ -144,17 +144,33 @@ impl App {
         }
     }
 
+    /// `(x, y)`（窗口坐标）是否在全屏查看的图上，且没有被上面的面板、对话框或菜单遮住。
+    pub(crate) fn on_diagram_view(&self, x: f32, y: f32) -> bool {
+        (self.preview.markdown.diagram.as_ref()).is_some_and(|v| v.area.contains(x, y))
+            && !self.overlay_covers(x, y)
+            && !self.panel_covers(x, y)
+    }
+
+    /// `(x, y)` 处的按下和悬停是否归全屏查看的图：画在图上面的提示条和冲突卡片除外，滚动仍归图。
+    pub(crate) fn diagram_takes_pointer(&self, x: f32, y: f32) -> bool {
+        let hits = &self.hits;
+        self.on_diagram_view(x, y)
+            && !hits.notices.iter().any(|hit| hit.card.contains(x, y))
+            && !(hits.conflict_card.as_ref()).is_some_and(|(card, _)| card.contains(x, y))
+            && !hits.merge_card.is_some_and(|card| card.contains(x, y))
+    }
+
     /// 处理全屏查看时在 `(x, y)`（窗口坐标）按下左键：按在工具栏按钮上时执行该按钮，其余位置
     /// 开始拖动平移。
     ///
     /// 返回是否已处理；按在查看区域以外（标签栏、侧栏）时返回 `false`，由调用方按常规处理。
     pub(crate) fn diagram_view_mouse_down(&mut self, x: f32, y: f32) -> bool {
+        if !self.diagram_takes_pointer(x, y) {
+            return false;
+        }
         let Some(view) = self.preview.markdown.diagram.as_mut() else {
             return false;
         };
-        if !view.area.contains(x, y) {
-            return false;
-        }
         match view.tool_at(x, y) {
             Some(DiagramTool::ZoomOut) => self.zoom_diagram(1.0 / ZOOM_STEP, None),
             Some(DiagramTool::ZoomIn) => self.zoom_diagram(ZOOM_STEP, None),
@@ -172,6 +188,8 @@ impl App {
     ///
     /// 鼠标位于查看区域内或正在拖动时返回 `true`。
     pub(crate) fn diagram_view_mouse_move(&mut self, x: f32, y: f32) -> bool {
+        // 正在拖动的查找对话框、分隔条等经过图上时继续由它们处理。
+        let inside = self.pointer.drag == Drag::None && self.diagram_takes_pointer(x, y);
         let Some(view) = self.preview.markdown.diagram.as_mut() else {
             return false;
         };
@@ -180,8 +198,7 @@ impl App {
             self.request_redraw();
             return true;
         }
-        let hover = view.tool_at(x, y);
-        let inside = view.area.contains(x, y);
+        let hover = view.tool_at(x, y).filter(|_| inside);
         if hover != view.hover {
             view.hover = hover;
             self.request_redraw();
@@ -212,12 +229,12 @@ impl App {
     /// 鼠标位于查看区域内时返回 `true`。
     pub(crate) fn diagram_view_wheel(&mut self, dx: f32, dy: f32) -> bool {
         let (x, y) = self.pointer.mouse;
+        if !self.on_diagram_view(x, y) {
+            return false;
+        }
         let Some(view) = self.preview.markdown.diagram.as_mut() else {
             return false;
         };
-        if !view.area.contains(x, y) {
-            return false;
-        }
         let zooming = if cfg!(target_os = "macos") {
             self.pointer.modifiers.super_key()
         } else {
@@ -235,13 +252,7 @@ impl App {
     /// 处理触控板捏合 `delta`（放大为正）：鼠标位于查看区域内时以鼠标处为中心缩放。
     pub(crate) fn diagram_view_pinch(&mut self, delta: f32) -> bool {
         let (x, y) = self.pointer.mouse;
-        if self
-            .preview
-            .markdown
-            .diagram
-            .as_ref()
-            .is_some_and(|v| v.area.contains(x, y))
-        {
+        if self.on_diagram_view(x, y) {
             self.zoom_diagram(1.0 + delta, Some((x, y)));
             return true;
         }

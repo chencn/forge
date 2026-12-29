@@ -40,6 +40,98 @@ fn stale_backups_are_removed_only_when_safe() {
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
+#[test]
+fn renaming_over_a_deleted_file_keeps_both_drafts() {
+    use winc_backend::fs;
+
+    let root = std::env::temp_dir().join(backup::untitled_name());
+    fs::create_dir(&root).unwrap();
+    let (a, b) = (root.join("a.txt"), root.join("b.txt"));
+    let mut editor = Editor::default();
+    for (path, draft) in [(&a, "first"), (&b, "second")] {
+        fs::write(path, "disk").unwrap();
+        let index = editor.open(path);
+        let doc = &mut editor.documents[index];
+        doc.restore_draft(draft, doc.selection, false).unwrap();
+    }
+    let mut app = App::for_test(editor, winc_config::Config::default());
+    app.backup.root = Some(root.clone());
+    app.back_up_for_quit();
+    fs::remove_file(&a).unwrap();
+    fs::rename(&b, &a).unwrap();
+    app.editor.moved(&b, &a);
+    assert_eq!(app.editor.documents[0].path, None);
+    assert_eq!(
+        app.editor.documents[1].path,
+        Some(app.editor.document_path(&a))
+    );
+    app.back_up_for_quit();
+    drop(app);
+
+    let mut next = Editor::default();
+    let restored = restore_at_launch(&mut next, None, Some(&root));
+    assert_eq!(next.tabs().len(), 2);
+    assert_eq!(next.tabs()[0].text().rope().unwrap(), "first");
+    assert_eq!(next.tabs()[1].text().rope().unwrap(), "second");
+    drop(restored);
+    fs::remove_all(root).unwrap();
+}
+
+#[test]
+fn restoring_a_dirty_file_keeps_both_drafts_on_the_next_quit() {
+    use winc_backend::fs;
+
+    let root = std::env::temp_dir().join(backup::untitled_name());
+    fs::create_dir(&root).unwrap();
+    let path = root.join("a.txt");
+    fs::write(&path, "disk").unwrap();
+    let backups = Backups::new(&root, None);
+    let mut editor = Editor::default();
+    let index = editor.open(&path);
+    let doc = &mut editor.documents[index];
+    doc.restore_draft("older", doc.selection, false).unwrap();
+    backups.snapshot(doc, "", index).unwrap().write().unwrap();
+    doc.restore_draft("live", doc.selection, false).unwrap();
+
+    let restored = restore_at_launch(&mut editor, None, Some(&root));
+    let mut app = App::for_test(editor, winc_config::Config::default());
+    app.backup.root = Some(root.clone());
+    app.adopt_restored(restored);
+    app.back_up_for_quit();
+    let drafts = backups.read_all();
+    assert_eq!(drafts.len(), 2);
+    let named = drafts.iter().find(|d| d.path.is_some()).unwrap();
+    let untitled = drafts.iter().find(|d| d.path.is_none()).unwrap();
+    assert_eq!(named.text().unwrap(), "live");
+    assert_eq!(untitled.text().unwrap(), "older");
+    drop(app);
+    fs::remove_all(root).unwrap();
+}
+
+#[test]
+fn session_and_backup_keep_the_exact_non_unicode_save_target() {
+    #[cfg(unix)]
+    let name: std::ffi::OsString = std::os::unix::ffi::OsStringExt::from_vec(vec![0xff]);
+    #[cfg(windows)]
+    let name: std::ffi::OsString = std::os::windows::ffi::OsStringExt::from_wide(&[0xd800]);
+    let root = tempfile::tempdir().unwrap();
+    let path = root.path().join(name);
+    let mut doc = Document::missing(DocumentId(1), path.clone(), None);
+    doc.restore_draft("draft", doc.selection, false).unwrap();
+    let backups = Backups::new(root.path(), None);
+    backups.snapshot(&doc, "", 0).unwrap().write().unwrap();
+    assert_eq!(backups.read_all()[0].path.as_deref(), Some(path.as_path()));
+
+    let mut state = winc_config::State::default();
+    state.set_session(Session {
+        folder: root.path().to_owned(),
+        tabs: vec![Tab::File(path.clone())],
+        ..Session::default()
+    });
+    let loaded = winc_config::State::parse(&state.to_json());
+    assert_eq!(loaded.sessions[0].tabs, [Tab::File(path)]);
+}
+
 fn editor_group(pane: usize, tab: usize, active: bool) -> winc_config::TerminalGroup {
     winc_config::TerminalGroup {
         other_dock: false,
@@ -77,6 +169,7 @@ fn restored_session(session: &Session, present: &[usize]) -> (Editor, Restored) 
             files,
             ..Prepared::default()
         },
+        true,
     );
     (editor, restored)
 }
@@ -204,4 +297,52 @@ fn an_inactive_marker_does_not_override_the_active_file_fallback() {
     let (editor, _) = restored_session(&session, &[0]);
     assert_eq!(editor.active().unwrap().name(), "a.rs");
     assert_eq!(editor.tabs()[0].name(), "terminal");
+}
+
+#[test]
+fn first_edit_goes_to_the_requested_file_in_its_saved_encoding() {
+    use winc_backend::fs;
+    use winc_config::{PaneNode, SessionPane, SessionPanes};
+
+    let dir = std::env::temp_dir().join(backup::untitled_name());
+    fs::create_dir(&dir).unwrap();
+    let dir = winc_config::files::canonicalize(&dir).unwrap();
+    let (a, b) = (dir.join("a.txt"), dir.join("b.txt"));
+    fs::write(&a, "a").unwrap();
+    fs::write(&b, "b").unwrap();
+    let pane = |i| SessionPane {
+        tabs: vec![i],
+        active: Some(i),
+    };
+    let session = Session {
+        folder: dir.clone(),
+        tabs: vec![Tab::File(a.clone()), Tab::File(b.clone())],
+        active: Some(1),
+        encodings: vec![(a.clone(), "GBK".to_owned())],
+        panes: Some(SessionPanes {
+            tree: PaneNode::Split {
+                column: false,
+                share: 0.5,
+                first: Box::new(PaneNode::Pane(0)),
+                second: Box::new(PaneNode::Pane(1)),
+            },
+            panes: vec![pane(0), pane(1)],
+            focused: 1,
+            expanded: false,
+        }),
+        ..Session::default()
+    };
+    let mut editor = Editor::default();
+    let args = crate::cli::parse([a.clone(), b.clone()].map(PathBuf::into_os_string)).unwrap();
+    crate::open_targets(&mut editor, &args);
+    assert!(crate::open_session_folder(&mut editor, &session));
+    restore_at_launch(&mut editor, Some(&session), None);
+    assert!(editor.documents[1].is_pending());
+    let doc = editor.active_mut().unwrap();
+    doc.execute(winc_editor::Command::Insert("中".into()), 20, 4);
+    doc.save().unwrap();
+    let gbk = winc_editor::Encoding::from_key("GBK").unwrap();
+    assert_eq!(fs::read(&a).unwrap(), gbk.encode("中a").unwrap());
+    assert_eq!(fs::read(&b).unwrap(), b"b");
+    fs::remove_all(dir).unwrap();
 }

@@ -25,13 +25,10 @@ pub(crate) fn resolve_input_path(typed: &str, base: Option<&Path>) -> Option<(Pa
     if trimmed.is_empty() {
         return None;
     }
-    if let Some(base) = base {
-        if let Some(at) = winc_backend::locate(base) {
-            return resolve_remote_path(trimmed, &at);
-        }
-        if let Some(at) = winc_editor::wsl::locate_here(base) {
-            return resolve_wsl_path(trimmed, base, &at);
-        }
+    if let Some(base) = base
+        && let Some(at) = winc_backend::locate(base)
+    {
+        return resolve_remote_path(trimmed, &at);
     }
     let home = std::env::home_dir();
     let expanded = match home.as_deref().and_then(Path::to_str) {
@@ -58,7 +55,9 @@ pub(crate) fn display_picked_path(picked: &Path, project: Option<&Path>) -> Stri
                 std::str::from_utf8(&r_at.path),
             )
         {
-            return strip_posix_prefix(p_str, r_str).unwrap_or_else(|| p_str.to_owned());
+            return strip_posix_prefix(p_str, r_str)
+                .or_else(|| native_path(picked))
+                .unwrap_or_else(|| p_str.to_owned());
         }
         if let Ok(rel) = picked.strip_prefix(root) {
             return relative_slash(rel);
@@ -119,23 +118,22 @@ fn resolve_remote_path(typed: &str, at: &winc_backend::Location) -> Option<(Path
     if windows {
         let base_text = winc_backend::host_path::windows_text(&at.path)?;
         let is_abs = typed.starts_with(r"\\")
+            || typed.starts_with("//")
             || (typed.len() >= 3
                 && typed.as_bytes()[0].is_ascii_alphabetic()
                 && typed.as_bytes()[1] == b':'
                 && matches!(typed.as_bytes()[2], b'\\' | b'/'));
-        let joined = if is_abs {
-            typed.replace('/', "\\")
+        let raw = if is_abs {
+            typed.to_owned()
         } else {
-            format!(
-                "{}\\{}",
-                base_text.trim_end_matches(['\\', '/']),
-                typed.replace('/', "\\")
-            )
+            format!("{}/{typed}", base_text.trim_end_matches(['\\', '/']))
         };
-        let remote_bytes = format!("/{}", joined.replace('\\', "/"));
+        let normalized = normalize_windows_path(&raw)?;
+        let remote_bytes = winc_backend::host_path::from_windows_text(&normalized)?;
+        let displayed = winc_backend::host_path::windows_text(&remote_bytes)?.replace('/', "\\");
         return Some((
-            winc_backend::virtual_path(&at.target, remote_bytes.as_bytes()),
-            joined,
+            winc_backend::virtual_path(&at.target, &remote_bytes),
+            displayed,
         ));
     }
     let base_text = std::str::from_utf8(&at.path).ok()?;
@@ -150,44 +148,65 @@ fn resolve_remote_path(typed: &str, at: &winc_backend::Location) -> Option<(Path
     ))
 }
 
-fn resolve_wsl_path(
-    typed: &str,
-    base: &Path,
-    at: &winc_editor::wsl::Location,
-) -> Option<(PathBuf, String)> {
-    let native = if typed.starts_with('/') {
-        normalize_posix(typed)
-    } else {
-        normalize_posix(&format!("{}/{typed}", at.path.trim_end_matches('/')))
-    };
-    let mut unc = winc_editor::wsl::distro_root(&at.distro);
-    for segment in native
-        .trim_start_matches('/')
-        .split('/')
-        .filter(|s| !s.is_empty())
-    {
-        unc.push(segment);
-    }
-    if unc.as_os_str().is_empty() {
-        return Some((base.to_path_buf(), native));
-    }
-    Some((unc, native))
-}
-
 fn normalize_local(path: &Path) -> PathBuf {
     let mut out = PathBuf::new();
     for component in path.components() {
         match component {
             Component::CurDir => {}
-            Component::ParentDir => {
-                if !out.pop() {
-                    out.push(component);
+            Component::ParentDir => match out.components().next_back() {
+                Some(Component::Normal(_)) => {
+                    out.pop();
                 }
-            }
+                Some(Component::RootDir | Component::Prefix(_)) => {}
+                None | Some(Component::ParentDir | Component::CurDir) => out.push(component),
+            },
             other => out.push(other),
         }
     }
     out
+}
+
+fn normalize_windows_path(text: &str) -> Option<String> {
+    let text = text.replace('\\', "/");
+    let (prefix, rest) = if let Some(after) = text.strip_prefix("//") {
+        let mut parts = after.splitn(3, '/');
+        let (server, share) = (parts.next()?, parts.next()?);
+        if server.is_empty()
+            || share.is_empty()
+            || matches!(server, "." | ".." | "?")
+            || matches!(share, "." | "..")
+        {
+            return None;
+        }
+        (format!("//{server}/{share}"), parts.next().unwrap_or(""))
+    } else {
+        let drive = text.get(..2)?;
+        let bytes = drive.as_bytes();
+        if !bytes[0].is_ascii_alphabetic() || bytes[1] != b':' {
+            return None;
+        }
+        let rest = text[2..].strip_prefix('/').unwrap_or(&text[2..]);
+        (drive.to_ascii_uppercase(), rest)
+    };
+    let mut parts = Vec::new();
+    for part in rest.split('/') {
+        match part {
+            "" | "." => {}
+            ".." => {
+                parts.pop();
+            }
+            other => parts.push(other),
+        }
+    }
+    if parts.is_empty() {
+        Some(if prefix.starts_with("//") {
+            prefix
+        } else {
+            format!("{prefix}/")
+        })
+    } else {
+        Some(format!("{prefix}/{}", parts.join("/")))
+    }
 }
 
 fn normalize_posix(path: &str) -> String {
@@ -222,7 +241,7 @@ fn strip_posix_prefix(path: &str, root: &str) -> Option<String> {
 }
 
 fn relative_slash(rel: &Path) -> String {
-    let text = rel.to_string_lossy().replace('\\', "/");
+    let text = (rel.to_string_lossy()).replace(std::path::MAIN_SEPARATOR, "/");
     if text.is_empty() {
         ".".to_owned()
     } else {
@@ -237,8 +256,21 @@ fn native_path(path: &Path) -> Option<String> {
         }
         return String::from_utf8(at.path).ok();
     }
-    if let Some(at) = winc_editor::wsl::locate_here(path) {
-        return Some(at.path);
-    }
     path.to_str().map(str::to_owned)
+}
+
+#[cfg(test)]
+#[test]
+fn normalizes_local_root_and_remote_windows_paths() {
+    assert_eq!(normalize_local(Path::new("/a/../../b")), Path::new("/b"));
+    assert_eq!(normalize_local(Path::new("a/../../b")), Path::new("../b"));
+    assert_eq!(
+        normalize_windows_path(r"c:\ws\..\sub\file.txt").as_deref(),
+        Some("C:/sub/file.txt")
+    );
+    assert_eq!(
+        normalize_windows_path(r"\\server\share\a\..\..\b").as_deref(),
+        Some("//server/share/b")
+    );
+    assert_eq!(normalize_windows_path(r"\\.\PIPE\foo"), None);
 }

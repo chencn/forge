@@ -71,6 +71,7 @@ pub const BUILTIN_ICONS: &[&str] = &[
     "share",
     "generate",
     "print",
+    "add",
 ];
 
 /// 读取 `winc:<name>` 形式的内置图标。值不以 `winc:` 开头时返回 `None`。

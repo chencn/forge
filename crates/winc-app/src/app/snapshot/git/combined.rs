@@ -134,12 +134,7 @@ fn sections_stage_and_edit_like_the_diff_tab() {
     // 点在第一行的文字上放下只读光标，键入一个字时才打开 `src/main.rs`，字写进它的文档。
     paint(&mut app);
     let (area, _) = app.combined_section_area(main).unwrap();
-    let parts = crate::app::diff_parts(
-        area,
-        view(&app, main),
-        app.metrics.cell,
-        app.diff.split_share,
-    );
+    let parts = app.diff_parts_in(area, view(&app, main));
     let text = parts.panes[RIGHT].text;
     let at = (text.x + 8.0, text.y + app.fonts.line_height / 2.0);
     click(&mut app, at);
@@ -169,7 +164,7 @@ fn the_current_section_follows_its_file_across_refreshes() {
     app.set_active_scroll(app.combined_heads()[i]);
     paint(&mut app);
     let (area, _) = app.combined_section_area(i).unwrap();
-    let parts = crate::app::diff_parts(area, view(&app, i), app.metrics.cell, app.diff.split_share);
+    let parts = app.diff_parts_in(area, view(&app, i));
     let text = parts.panes[RIGHT].text;
     let at = (text.x + 8.0, text.y + app.fonts.line_height / 2.0);
     click(&mut app, at);
@@ -181,6 +176,102 @@ fn the_current_section_follows_its_file_across_refreshes() {
     let current = app.combined_tab().unwrap().current.unwrap();
     assert_ne!(current, i, "新文件应排在前面");
     assert_eq!(current, section_of(&app, "src/big_1.rs"));
+}
+
+#[test]
+fn buffered_input_returns_only_to_its_combined_section() {
+    use crate::app::diff::DeferredTyping;
+
+    let Some((mut app, root)) = git_app("combined-deferred-current", true) else {
+        return;
+    };
+    let path = winc_editor::canonical_path(&root.join("src/main.rs"));
+    app.open_path(&path);
+    let source = app.editor.active().unwrap().id;
+    assert!(app.run_action(Action::GitShowAllChanges));
+    let section = section_of(&app, "src/main.rs");
+    paint(&mut app);
+    let (area, _) = app.combined_section_area(section).unwrap();
+    let parts = app.diff_parts_in(area, view(&app, section));
+    let text = parts.panes[RIGHT].text;
+    let at = (text.x + 8.0, text.y + app.fonts.line_height / 2.0);
+    click(&mut app, at);
+    assert_eq!(app.combined_tab().unwrap().current, Some(section));
+    let selection = winc_editor::diff_view::ReadSelection {
+        side: RIGHT,
+        range: (0, 0),
+    };
+    app.with_combined_section(section, |app| {
+        let view = app
+            .editor
+            .active_mut()
+            .unwrap()
+            .diff
+            .as_deref_mut()
+            .unwrap();
+        view.editing = None;
+        view.read_selection = Some(selection);
+    })
+    .unwrap();
+    let section = app.combined_tab().unwrap().sections[section].id;
+    let tab = app.editor.active().unwrap().id;
+    let index = app.editor.index_of(source).unwrap();
+    for (id, expected) in [(section ^ 1, "l"), (section, "x")] {
+        app.diff.type_after_load = Some(DeferredTyping {
+            tab,
+            section: Some(id),
+            source,
+            path: path.clone(),
+            selection,
+            shown: app.editor.documents[index].text().rope().unwrap().clone(),
+            text: "x".into(),
+        });
+        app.diff_source_loaded(index);
+        let text = app.editor.document(source).unwrap().text_range(0, 1);
+        assert_eq!(text.as_deref(), Some(expected));
+    }
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn ime_commit_stays_with_its_combined_diff_section() {
+    use winit::event::Ime;
+
+    let Some((mut app, root)) = git_app("combined-ime-owner", true) else {
+        return;
+    };
+    add_big_files(&root);
+    app.git_refresh();
+    assert!(app.run_action(Action::GitShowAllChanges));
+    let select = |app: &mut App, name: &str| {
+        let section = section_of(app, name);
+        app.set_active_scroll(app.combined_heads()[section]);
+        paint(app);
+        let (area, _) = app.combined_section_area(section).unwrap();
+        let parts = app.diff_parts_in(area, view(app, section));
+        let text = parts.panes[RIGHT].text;
+        let at = (text.x + 8.0, text.y + app.fonts.line_height / 2.0);
+        click(app, at);
+        assert_eq!(app.combined_tab().unwrap().current, Some(section));
+    };
+    select(&mut app, "src/big_0.rs");
+    app.on_ime(Ime::Preedit("X".into(), None));
+    app.on_ime(Ime::Preedit(String::new(), None));
+    select(&mut app, "src/big_1.rs");
+    app.on_ime(Ime::Commit("X".into()));
+    let second = winc_editor::canonical_path(&root.join("src/big_1.rs"));
+    let edited = |app: &App| {
+        app.editor
+            .documents
+            .iter()
+            .find(|doc| doc.path.as_ref() == Some(&second))
+            .and_then(|doc| doc.text_range(0, 1))
+    };
+    assert_ne!(edited(&app).as_deref(), Some("X"));
+    app.on_ime(Ime::Preedit("Y".into(), None));
+    app.on_ime(Ime::Commit("Y".into()));
+    assert_eq!(edited(&app).as_deref(), Some("Y"));
+    fs::remove_dir_all(root).unwrap();
 }
 
 #[test]

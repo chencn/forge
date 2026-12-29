@@ -1,6 +1,8 @@
 //! 在文件中查找的对话框和底部面板「搜索」标签的测试：搜索、选择、打开、移动和改变大小、
 //! 按设置打开、放进底部面板、文件掩码和范围、预览的缓存、结果列表的滚动条。
 
+use winc_keymap::Action;
+
 use super::*;
 
 /// 换了查询而新的结果还没到时，列表留着上一次的结果（淡色），新的结果到了再换上并回到第一条。
@@ -34,6 +36,18 @@ fn old_results_stay_until_new_ones_arrive() {
     assert!(app.search_dialog.hits.len() < before);
     assert_eq!(app.search_dialog.selected, 0);
     std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// 焦点在对话框中时，「在文件中全部替换」不作用于侧栏中另一次搜索的结果。
+#[test]
+fn replace_all_in_files_ignores_the_search_dialog() {
+    let mut app = blank_app(false);
+    app.set_focus(Focus::GlobalReplace);
+    assert!(app.action_available(Action::ReplaceAllInFiles));
+    for focus in [Focus::SearchDialog, Focus::SearchMask, Focus::SearchExclude] {
+        app.set_focus(focus);
+        assert!(!app.run_action(Action::ReplaceAllInFiles));
+    }
 }
 
 /// 当前文件查找（含无工作区的未命名文档）可直接停靠到底部「搜索」面板，并支持复制全部匹配行
@@ -164,11 +178,12 @@ fn search_dialog_preview_horizontal_scrollbar_drags_to_scroll() {
 
     let scrolled = app
         .search_dialog
-        .preview_x
-        .expect("dragging preview scrollbar should update preview_x");
+        .preview
+        .x
+        .expect("dragging preview scrollbar should update the preview scroll");
     assert!(
         scrolled > preview.max * 0.5,
-        "expected preview_x near right end, got {scrolled} (max={})",
+        "expected the preview scroll near right end, got {scrolled} (max={})",
         preview.max
     );
 
@@ -247,5 +262,161 @@ fn search_scope_segments_fit_measured_labels_without_overlap() {
     assert!(narrow.track.x >= narrow.card.x + crate::app::workspace::search_dialog::SIDE);
     assert!(narrow.scopes[0].right() <= narrow.scopes[1].x);
     assert!(narrow.scopes[1].right() <= narrow.scopes[2].x);
-    assert!(narrow.scopes[2].right() <= narrow.track.right());
+    assert!(narrow.scopes[2].right() <= narrow.scopes[3].x);
+    assert!(narrow.scopes[3].right() <= narrow.track.right());
+}
+
+/// 「打开的文件」范围下重开对话框：打开的文档未变动时保留原选中项，文档增删或修改后自动重搜。
+#[test]
+fn open_files_scope_refreshes_on_reopen_only_when_documents_change() {
+    use crate::app::workspace::search_dialog::SearchScope;
+
+    let dir = search_folder("search-dialog-open-refresh");
+    let a = dir.join("a.txt");
+    let b = dir.join("b.txt");
+    std::fs::write(&a, "needle one\nneedle two\n\n").unwrap();
+    std::fs::write(&b, "needle three\n").unwrap();
+
+    let mut app = app_with(&dir, false);
+    app.open_path(&a);
+    paint(&mut app);
+
+    app.open_search_dialog();
+    app.search_dialog.scope = SearchScope::Open;
+    app.search_dialog.query.set_text("needle");
+    app.search_dialog_changed(true);
+    app.search_dialog.engine.wait();
+    app.poll_search_dialog(Instant::now());
+    assert_eq!(app.search_dialog.hits.len(), 2);
+    app.search_dialog_select(1);
+    app.close_search_dialog();
+
+    // 光标停在空白处（不产生新查询词）、打开的文档未变动时重开，保留先前选中的第 2 条。
+    let end = app.editor.active().unwrap().text().end_pos();
+    app.editor.active_mut().unwrap().selection = winc_core::Selection::point(end);
+    app.open_search_dialog();
+    assert_eq!(app.search_dialog.selected, 1);
+    assert_eq!(app.search_dialog.hits.len(), 2);
+    app.close_search_dialog();
+
+    // 新打开另一个文件并添加未命名草稿后重开，结果随之更新。
+    app.open_path(&b);
+    app.new_file();
+    app.run(Command::Insert("needle four\n".into()));
+    let end = app.editor.active().unwrap().text().end_pos();
+    app.editor.active_mut().unwrap().selection = winc_core::Selection::point(end);
+    app.open_search_dialog();
+    app.search_dialog.engine.wait();
+    app.poll_search_dialog(Instant::now());
+    assert_eq!(app.search_dialog.hits.len(), 4);
+
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// 侧栏的目录和「仅搜索打开的文件」开关决定对话框的搜索范围，即使查询文字未变。
+#[test]
+fn search_dialog_tracks_the_sidebar_directory_and_open_files_scope() {
+    let dir = search_folder("panel-open-files");
+    std::fs::create_dir(dir.join("other")).unwrap();
+    for name in ["src/open.txt", "src/closed.txt", "other/open.txt"] {
+        std::fs::write(dir.join(name), format!("needle {name}")).unwrap();
+    }
+    let mut app = app_with(&dir, false);
+    app.open_path(&dir.join("src/open.txt"));
+    app.open_path(&dir.join("other/open.txt"));
+    app.panels.global.query.set_text("needle");
+
+    let mut search = |folder: &str, open_only| {
+        app.panels.global.include.set_text(folder);
+        app.panels.global.open_only = open_only;
+        app.open_search_dialog_from_panel();
+        app.search_dialog.engine.wait();
+        app.poll_search_dialog(Instant::now());
+        let lines = app.collect_engine_lines(&app.search_dialog.engine);
+        app.close_search_dialog();
+        lines
+    };
+    assert_eq!(search("./src", false).lines().count(), 2);
+    assert_eq!(search("./other", false), "needle other/open.txt");
+    assert_eq!(search("./src", true), "needle src/open.txt");
+    assert_eq!(search("./src", false).lines().count(), 2);
+
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// 拆分编辑器后打开全局搜索对话框且鼠标位于后台窗格上时，绘制帧不应重入借用字体系统导致崩溃。
+#[test]
+fn split_pane_search_dialog_draw_does_not_reborrow_font_system() {
+    let dir = search_folder("split-search-draw");
+    let a = dir.join("a.txt");
+    std::fs::write(&a, "needle alpha\n").unwrap();
+
+    let mut app = app_with(&dir, false);
+    app.open_path(&a);
+    app.run_action(winc_keymap::Action::SplitRight);
+    paint(&mut app);
+
+    let bg_id = app
+        .background_panes()
+        .into_iter()
+        .next()
+        .expect("split should produce a background pane");
+    let bg = app
+        .panes
+        .rects
+        .iter()
+        .find(|pane| pane.id == bg_id)
+        .expect("background pane should be laid out")
+        .editor;
+    app.pointer.mouse = (bg.x + bg.w / 2.0, bg.y + bg.h / 2.0);
+    app.open_search_dialog();
+    app.search_dialog.query.set_text("needle");
+    app.search_dialog_changed(true);
+    app.search_dialog.engine.wait();
+    app.poll_search_dialog(Instant::now());
+    paint(&mut app);
+
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn clicking_outside_floating_search_dialog_closes_it_but_keeps_docked_panel() {
+    let dir = search_folder("search-dialog-outside-click");
+    let a = dir.join("a.txt");
+    std::fs::write(&a, "needle alpha\n").unwrap();
+
+    let mut app = app_with(&dir, false);
+    app.open_path(&a);
+    paint(&mut app);
+
+    app.open_search_dialog();
+    paint(&mut app);
+    assert!(app.search_dialog.open);
+
+    // 点击浮窗内部保持打开。
+    let card = app.search_dialog_parts().card;
+    app.pointer.mouse = (card.x + 24.0, card.y + 44.0);
+    app.on_mouse_down(MouseButton::Left);
+    assert!(app.search_dialog.open);
+
+    // 点击浮窗外部区域关闭浮窗并将焦点交还编辑区。取编辑区内、卡片右侧的点：
+    // Forge 侧栏较宽，卡片左侧的点落在文件树上，点击后焦点本就应归文件树。
+    let outside = (card.right() + 20.0, app.layout.editor.y + 20.0);
+    assert!(!card.contains(outside.0, outside.1));
+    assert!(app.layout.editor.contains(outside.0, outside.1));
+    app.pointer.mouse = outside;
+    app.on_mouse_down(MouseButton::Left);
+    assert!(!app.search_dialog.open);
+    assert_eq!(app.focus, Focus::Editor);
+
+    // 停靠在底部面板后点击外部不会关闭停靠的搜索面板。
+    app.open_search_dialog();
+    app.dock_search_results();
+    paint(&mut app);
+    assert!(app.docked_search_shown());
+    app.pointer.mouse = (app.layout.editor.x + 20.0, app.layout.editor.y + 20.0);
+    app.on_mouse_down(MouseButton::Left);
+    assert!(app.docked_search_shown());
+
+    std::fs::remove_dir_all(dir).unwrap();
 }

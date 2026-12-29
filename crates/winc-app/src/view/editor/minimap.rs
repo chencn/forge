@@ -71,7 +71,7 @@ impl MinimapCache {
     }
 }
 
-/// 一个窗格的缩略图行：按文档行号缓存的绘制内容，以及拼成整个缩略图的像素缓冲区。
+/// 一个窗格的缩略图行：按文档行号缓存的绘制内容。
 #[derive(Default)]
 struct MinimapRows {
     key: Option<RowsKey>,
@@ -80,7 +80,6 @@ struct MinimapRows {
     rows: HashMap<usize, CachedRow>,
     /// 按整行断开的超长行按（行号，段号）缓存的可见段位图，避免滚动和重绘时退化为逐字绘制。
     window_parts: HashMap<(usize, usize), RowInk>,
-    pixels: Vec<u8>,
     last_bitmap: Option<(Vec<MinimapGlyph>, Rc<[u8]>)>,
     #[cfg(test)]
     prepared: usize,
@@ -91,7 +90,7 @@ struct MinimapRows {
 struct RowsKey {
     document: winc_editor::DocumentId,
     columns: usize,
-    tab_width: usize,
+    rule: text::CellRule,
     language: &'static str,
     delimiter: Option<char>,
     /// 自动换行的（断行宽度，Tab 宽度）：改变时各行的分段随之改变。
@@ -134,8 +133,12 @@ impl MinimapRows {
 /// 一行的着色范围及各显示段的绘制内容。
 struct CachedRow {
     revision: u64,
+    /// 折行时的字符数上限和内联提示版本，未折行时为 `None`。
+    wrap: Option<(usize, u64)>,
     context: Option<TokenContext>,
     tokens: Box<[Token]>,
+    /// 表格的行首所在的引号内字段，见 `Document::open_field`。
+    open: Option<usize>,
     parts: Vec<RowInk>,
 }
 
@@ -161,7 +164,7 @@ struct MinimapGlyph {
 const ROWS_MAX: usize = 4096;
 /// 每个窗格的位图和着色范围共用 4 MiB，超出时只保留当前显示的行。
 ///
-/// 一行位图是缩略图宽度乘行高的 RGBA 像素，2 倍缩放下约 2 KiB；4 MiB 约容纳两千行，远多于
+/// 一行位图至多是缩略图宽度乘行高的 RGBA 像素，2 倍缩放下约 2 KiB。4 MiB 至少容纳约两千行，远多于
 /// 缩略图一次显示的行数，又不随缩放比例或缩略图宽度增大而无限增长。
 const BITMAP_BYTES: usize = 4 << 20;
 
@@ -180,7 +183,7 @@ pub(super) fn draw_minimap(app: &mut App, frame: &mut Frame<'_>, index: usize) {
     let row_height = app.layout.minimap_row_height;
     let shown = app.layout.minimap_visible_rows();
     let doc = &mut app.editor.documents[index];
-    let tab_width = doc.tab_width(app.editor.tab_width).max(1);
+    let rule = doc.cell_rule(app.editor.tab_width.max(1));
     let segments = doc.folds().segments(first, shown, doc.text().line_count());
     let delimiter = doc.delimiter();
     if delimiter.is_none()
@@ -255,7 +258,7 @@ pub(super) fn draw_minimap(app: &mut App, frame: &mut Frame<'_>, index: usize) {
         RowsKey {
             document: doc.id,
             columns,
-            tab_width,
+            rule,
             language: language.id,
             delimiter,
             wrap: doc.wrap_width(),
@@ -282,12 +285,8 @@ pub(super) fn draw_minimap(app: &mut App, frame: &mut Frame<'_>, index: usize) {
                 && (first..first + shown).contains(&(doc.row_of(line) + part))
         });
     }
-    if raster.is_some() {
-        rows.pixels.resize(row_bytes * shown, 0);
-        rows.pixels.fill(0);
-    }
-    // 从显示行 `top` 起绘制一行的各段：行位图拷进整个缩略图的像素，其余逐字绘制。
-    let paint = |frame: &mut Frame<'_>, pixels: &mut [u8], parts: &[RowInk], top: usize| {
+    // 从显示行 `top` 起绘制一行的各段：行位图按整物理像素的位置绘制，其余逐字绘制。
+    let paint = |frame: &mut Frame<'_>, parts: &[RowInk], top: usize| {
         for (part, ink) in parts.iter().enumerate() {
             let row = top + part;
             let y = row_y(row);
@@ -301,8 +300,10 @@ pub(super) fn draw_minimap(app: &mut App, frame: &mut Frame<'_>, index: usize) {
                 RowInk::Blank => {}
                 RowInk::Glyphs(glyphs) => draw(frame, y, glyphs),
                 RowInk::Bitmap(bitmap) => {
-                    let start = (row - first) * row_bytes;
-                    pixels[start..start + bitmap.len()].copy_from_slice(bitmap);
+                    let y = (area.y * scale).round() + ((row - first) * geometry.height) as f32;
+                    let width = bitmap.len() / 4 / geometry.height;
+                    let (at, height) = ((image_x / scale, y / scale), geometry.height as u32);
+                    frame.pixels(at, width as u32, height, bitmap, area);
                 }
             }
         }
@@ -315,17 +316,26 @@ pub(super) fn draw_minimap(app: &mut App, frame: &mut Frame<'_>, index: usize) {
                 break;
             }
             let mut context = doc.highlighter.token_context(line);
-            let row = rows.rows.get_mut(&line);
+            let open = doc.open_field(line);
+            let row_count = doc.rows_of(line);
+            let wrapped = row_count > 1;
+            let wrap = wrapped.then(|| {
+                let epoch = if doc.inlay_gaps(line).is_empty() {
+                    0
+                } else {
+                    doc.inlay_epoch()
+                };
+                (doc.wrap_limit_of(line), epoch)
+            });
+            let row = rows.rows.get_mut(&line).filter(|row| row.wrap == wrap);
             if let Some(row) = row.as_ref()
                 && row.revision == doc.revision
                 && (delimiter.is_some()
                     || row.context.is_some() && context.is_none_or(|now| row.context == Some(now)))
             {
-                paint(frame, &mut rows.pixels, &row.parts, top);
+                paint(frame, &row.parts, top);
                 continue;
             }
-            let row_count = doc.rows_of(line);
-            let wrapped = row_count > 1;
             let visible_range = wrapped.then(|| {
                 (
                     first.saturating_sub(top).min(row_count - 1),
@@ -335,16 +345,12 @@ pub(super) fn draw_minimap(app: &mut App, frame: &mut Frame<'_>, index: usize) {
             let mut window_range = visible_range;
             if let Some((from, to)) = visible_range
                 && !rows.window_parts.is_empty()
+                && doc.wrap_limit_of(line) == usize::MAX
             {
                 let mut miss: Option<(usize, usize)> = None;
                 for part in from..to {
                     if let Some(ink) = rows.window_parts.get(&(line, part)) {
-                        paint(
-                            frame,
-                            &mut rows.pixels,
-                            std::slice::from_ref(ink),
-                            top + part,
-                        );
+                        paint(frame, std::slice::from_ref(ink), top + part);
                     } else {
                         miss = Some(match miss {
                             Some((lo, _)) => (lo, part + 1),
@@ -408,11 +414,12 @@ pub(super) fn draw_minimap(app: &mut App, frame: &mut Frame<'_>, index: usize) {
                 }
                 // 编辑可能改变未改动行的词法范围，即使分析窗口的起点相同。
                 if let Some(row) = row
+                    && row.open == open
                     && (delimiter.is_some() || row.tokens.as_ref() == tokens)
                 {
                     row.revision = doc.revision;
                     row.context = context;
-                    paint(frame, &mut rows.pixels, &row.parts, top);
+                    paint(frame, &row.parts, top);
                     continue;
                 }
                 if !capped {
@@ -426,7 +433,7 @@ pub(super) fn draw_minimap(app: &mut App, frame: &mut Frame<'_>, index: usize) {
                     MAX_LINE_CHARS
                 });
                 if let Some(separator) = delimiter {
-                    winc_syntax::columns::column_tokens(&chars, separator, &mut tokens);
+                    winc_syntax::columns::column_tokens(&chars, separator, open, &mut tokens);
                 }
                 // 按整行断开的长行只取缩略图范围内的行内窗口；着色只覆盖前
                 // `MAX_LINE_CHARS` 个字符，其后按普通文本绘制。
@@ -480,7 +487,7 @@ pub(super) fn draw_minimap(app: &mut App, frame: &mut Frame<'_>, index: usize) {
                 glyphs(
                     (line_chars, &tokens),
                     segment,
-                    doc.cell_rule(tab_width).with_advance(text::Advance::GRID),
+                    rule.with_advance(text::Advance::GRID),
                     columns,
                     |glyph| {
                         row_glyphs.push(glyph);
@@ -507,24 +514,21 @@ pub(super) fn draw_minimap(app: &mut App, frame: &mut Frame<'_>, index: usize) {
                 if cached {
                     parts.push(ink);
                 } else {
-                    paint(
-                        frame,
-                        &mut rows.pixels,
-                        std::slice::from_ref(&ink),
-                        top + abs_part,
-                    );
+                    paint(frame, std::slice::from_ref(&ink), top + abs_part);
                     if window.is_some() && can_cache {
                         rows.window_parts.insert((line, abs_part), ink);
                     }
                 }
             }
             if cached {
-                paint(frame, &mut rows.pixels, &parts, top + first_part);
+                paint(frame, &parts, top + first_part);
                 rows.rows.insert(
                     line,
                     CachedRow {
                         revision: doc.revision,
+                        wrap,
                         context,
+                        open,
                         tokens: if delimiter.is_none() {
                             tokens.as_slice().into()
                         } else {
@@ -535,15 +539,6 @@ pub(super) fn draw_minimap(app: &mut App, frame: &mut Frame<'_>, index: usize) {
                 );
             }
         }
-    }
-    if raster.is_some() {
-        frame.pixels(
-            (image_x / scale, area.y),
-            geometry.width as u32,
-            (geometry.height * shown) as u32,
-            &rows.pixels,
-            area,
-        );
     }
 }
 

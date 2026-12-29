@@ -1,10 +1,72 @@
-//! 可编辑的预览中，围栏代码块上的语言按钮：定位按钮所在的代码块，以及改写开围栏上的语言
+//! 可编辑的预览中的围栏代码块：补全闭围栏，定位语言按钮所在的代码块，以及改写开围栏上的语言
 //! 标识。
 
 use super::*;
 use winc_core::text::fence;
 
 impl App {
+    /// 补全闭围栏，光标留在两行围栏之间，返回是否已处理。规则见
+    /// `winc_preview::markdown::enter::fence`。
+    ///
+    /// - `mark` 为 `None`：在围栏行（```` ```rust ````、`$$`）末尾按回车，光标移到两行围栏之间的
+    ///   空行。刚输入的围栏可能已解析为未闭合的代码块，也可能仍是正文段落，两种情况都按原文判断。
+    /// - `mark` 为正文中输入的 `` ` ``、`~`：恰好输入第三个字符、该行成为开围栏时立即补全，光标
+    ///   留在开围栏之后，可以继续输入语言名。未闭合的围栏会使其后的全部内容成为代码。更长的
+    ///   围栏由回车补全。
+    ///
+    /// 不构成开围栏、下方已有闭围栏、有选区、或光标位于代码块中间的行时返回 `false`，由调用方按
+    /// 普通方式处理。
+    pub(super) fn live_fence(&mut self, mark: Option<&str>) -> bool {
+        use winc_preview::markdown::enter::fence;
+        if mark.is_some() && !self.preedit_at(Focus::Editor).is_empty() {
+            return false;
+        }
+        let leaf = self.live_leaf();
+        let Some(doc) = self.editor.active() else {
+            return false;
+        };
+        let Some(rope) = doc.text().rope() else {
+            return false;
+        };
+        if !doc.selection.is_empty() || !doc.extra_selections().is_empty() {
+            return false;
+        }
+        let caret = rope.char_to_byte(doc.selection.head.min(rope.len_chars()));
+        let line = rope.byte_to_line(caret);
+        if leaf.is_some_and(|l| {
+            !l.prose && (mark.is_some() || rope.byte_to_line(l.leaf.start) != line)
+        }) {
+            return false;
+        }
+        let current = crate::app::preview::line_text(rope, line);
+        let (before, after) =
+            current.split_at((caret - rope.line_to_byte(line)).min(current.len()));
+        let before = format!("{before}{}", mark.unwrap_or_default());
+        if let Some(mark) = mark
+            && before.len() - before.trim_end_matches(mark).len() != 3 * mark.len()
+        {
+            return false;
+        }
+        let below = rope.lines_at(line + 1).map(std::borrow::Cow::<str>::from);
+        let Some((head, tail)) = fence(&before, after, below) else {
+            return false;
+        };
+        // 分两次插入：换行符按文档的行尾风格生成，光标停在两段文字之间。
+        self.run(winc_editor::Command::Insert(
+            mark.map_or(head, str::to_owned),
+        ));
+        let at = self.editor.active().map(|d| d.selection.head);
+        self.run(winc_editor::Command::Insert(tail));
+        if let Some(doc) = self.editor.active_mut()
+            && let Some(at) = at
+        {
+            doc.selection = winc_core::Selection::point(at);
+        }
+        self.preview.markdown.goal = None;
+        self.start_live_editing();
+        true
+    }
+
     /// 原文位置 `at` 所在的围栏代码块的开围栏：这一行在文档中的起点（字节偏移）和这一行的原文。
     ///
     /// `at` 不在代码块的叶子块中、文档不是文本、或位置不在字符边界上时为 `None`；这一行不一定是

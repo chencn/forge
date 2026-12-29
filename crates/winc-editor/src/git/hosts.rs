@@ -111,7 +111,18 @@ fn config_value(raw: &str) -> String {
     out.trim().to_owned()
 }
 
-/// 返回远程地址中的主机，小写，不含用户名、端口与路径。
+/// 代码托管平台另设的主机 `host`（经 443 端口提供 SSH，不区分大小写）换成平台的主机，其余不变。
+pub(super) fn forge_host(host: &str) -> &str {
+    let hosts = [
+        ("ssh.github.com", "github.com"),
+        ("altssh.gitlab.com", "gitlab.com"),
+        ("altssh.bitbucket.org", "bitbucket.org"),
+    ];
+    let found = hosts.iter().find(|(ssh, _)| host.eq_ignore_ascii_case(ssh));
+    found.map_or(host, |(_, forge)| forge)
+}
+
+/// 返回远程地址中的主机，小写，不含用户名、端口与路径，平台另设的 SSH 主机换成平台的主机。
 ///
 /// 支持 `scheme://[user[:password]@]host[:port]/path` 与 `[user@]host:path`。`file://` 地址与
 /// 本地路径没有主机，返回 `None`。
@@ -137,7 +148,7 @@ pub fn remote_host(url: &str) -> Option<String> {
         Some(inner) => inner.split(']').next()?,
         None => host.split(':').next()?,
     };
-    (!host.is_empty()).then(|| host.to_ascii_lowercase())
+    (!host.is_empty()).then(|| forge_host(host).to_ascii_lowercase())
 }
 
 /// 返回地址或单独写出的主机中的主机，规则同 [`remote_host`]。
@@ -150,5 +161,5 @@ pub fn address_host(text: &str) -> Option<String> {
     }
     let authority = text.split('/').next()?;
     let host = authority.rsplit('@').next()?;
-    (!host.is_empty()).then(|| host.to_ascii_lowercase())
+    (!host.is_empty()).then(|| forge_host(host).to_ascii_lowercase())
 }

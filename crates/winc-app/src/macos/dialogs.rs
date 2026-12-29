@@ -19,6 +19,15 @@ pub enum Panel<'a> {
         /// 只能选这些扩展名（不含点）的文件，不能选目录；为空时不限。
         types: &'a [&'a str],
     },
+    /// 打开：只能选文件，不能选目录。
+    Files {
+        /// 面板上方的说明，为空时没有。
+        message: &'a str,
+        /// 只能选这些扩展名（不含点）的文件，为空时不限。
+        types: &'a [&'a str],
+        /// 是否可以多选。
+        multiple: bool,
+    },
     /// 保存：默认文件名、起始目录和允许的扩展名。
     Save {
         /// 默认文件名。
@@ -47,6 +56,16 @@ pub fn show_panel(
     panel: Panel<'_>,
     done: impl Fn(Option<PathBuf>) + 'static,
 ) -> bool {
+    show_panel_many(window, panel, move |paths| done(paths.into_iter().next()))
+}
+
+/// 同 [`show_panel`]，选中多个文件时 `done` 收到全部的路径，取消时为空。
+pub fn show_panel_many(
+    window: &Window,
+    panel: Panel<'_>,
+    done: impl Fn(Vec<PathBuf>) + 'static,
+) -> bool {
+    let open = !matches!(panel, Panel::Save { .. });
     let Some(ns_window) = ns_window(window) else {
         return false;
     };
@@ -62,7 +81,7 @@ pub fn show_panel(
         }
 
         let raw: *mut AnyObject = match panel {
-            Panel::Open { .. } => msg_send![class!(NSOpenPanel), openPanel],
+            Panel::Open { .. } | Panel::Files { .. } => msg_send![class!(NSOpenPanel), openPanel],
             Panel::Save { .. } => msg_send![class!(NSSavePanel), savePanel],
         };
         let Some(object) = Retained::retain(raw) else {
@@ -92,6 +111,35 @@ pub fn show_panel(
                 let () = msg_send![&*object, setAllowsMultipleSelection: false];
                 if let Some(prompt) = ns_string(winc_i18n::t!("common-open")) {
                     let () = msg_send![&*object, setPrompt: &*prompt];
+                }
+            }
+            Panel::Files {
+                message,
+                types,
+                multiple,
+            } => {
+                let () = msg_send![&*object, setCanChooseFiles: true];
+                let () = msg_send![&*object, setCanChooseDirectories: false];
+                let names: Vec<Retained<AnyObject>> =
+                    types.iter().filter_map(|name| ns_string(name)).collect();
+                if !names.is_empty() {
+                    let objects: Vec<*const AnyObject> =
+                        names.iter().map(Retained::as_ptr).collect();
+                    let array: *mut AnyObject = msg_send![
+                        class!(NSArray),
+                        arrayWithObjects: objects.as_ptr(),
+                        count: objects.len()
+                    ];
+                    let () = msg_send![&*object, setAllowedFileTypes: array];
+                }
+                let () = msg_send![&*object, setAllowsMultipleSelection: multiple];
+                if let Some(prompt) = ns_string(winc_i18n::t!("common-open")) {
+                    let () = msg_send![&*object, setPrompt: &*prompt];
+                }
+                if !message.is_empty()
+                    && let Some(message) = ns_string(message)
+                {
+                    let () = msg_send![&*object, setMessage: &*message];
                 }
             }
             Panel::Save { name, dir, types } => {
@@ -125,8 +173,12 @@ pub fn show_panel(
         let panel = object.clone();
         let handler = RcBlock::new(move |response: isize| {
             // NSModalResponseOK = 1，NSModalResponseCancel = 0。
-            let path = (response == 1).then(|| panel_path(&panel)).flatten();
-            done(path);
+            let paths = match (response == 1, open) {
+                (false, _) => Vec::new(),
+                (true, true) => panel_paths(&panel),
+                (true, false) => panel_path(&panel).into_iter().collect(),
+            };
+            done(paths);
         });
         let () = msg_send![
             &*object,
@@ -136,6 +188,29 @@ pub fn show_panel(
     }
 
     true
+}
+
+/// 返回打开面板上全部选中项（`URLs` 属性）的路径。
+///
+/// # Safety
+///
+/// `panel` 必须是有效的 NSOpenPanel，并在主线程上调用。
+unsafe fn panel_paths(panel: &AnyObject) -> Vec<PathBuf> {
+    // SAFETY: 由调用方保证 `panel` 有效。`URLs` 是 NSURL 的数组，逐项取出后立即转成路径，
+    // 下标不超过 `count`，数组在 `panel` 存活期间有效。
+    unsafe {
+        let urls: *mut AnyObject = msg_send![panel, URLs];
+        let Some(urls) = urls.as_ref() else {
+            return Vec::new();
+        };
+        let count: usize = msg_send![urls, count];
+        (0..count)
+            .filter_map(|index| {
+                let url: *mut AnyObject = msg_send![urls, objectAtIndex: index];
+                url_path(url.as_ref()?)
+            })
+            .collect()
+    }
 }
 
 /// 返回面板上选中项（`URL` 属性）的路径；没有选中项时返回 `None`。
@@ -169,6 +244,8 @@ pub struct MenuItem<'a> {
     pub enabled: bool,
     /// 是否在左边打勾（多选的菜单，例如保存时跳过哪些语言）。
     pub checked: bool,
+    /// 是否为不可选中的分组标题（macOS 14+ 使用 `sectionHeaderWithTitle:`）。
+    pub header: bool,
     /// 是否是前一项的备选项：按住 ⌥ 时代替前一项显示（`setAlternate:`）。
     ///
     /// 前一项不能有快捷键，
@@ -207,6 +284,9 @@ pub struct MenuPlace {
     pub right_aligned: bool,
     /// 菜单的最小宽度（`AppKit` 的点）；没有要求时为 0。
     pub min_width: f64,
+    /// 菜单放在上方时，第一项左上角的纵坐标是它减去菜单高度（`AppKit` 的点）：设置且这样放置
+    /// 不超出窗口顶端时按它弹出，否则仍按 `at`。
+    pub above: Option<f64>,
 }
 
 /// 在窗口上按 `place` 弹出系统菜单，`items` 中的 `None` 表示分隔线。
@@ -229,13 +309,22 @@ pub fn popup_menu(
     // SAFETY: `menu` 是刚创建的有效 NSMenu，`fill_menu` 返回的打勾项由它持有；调用方在主线程
     // 上调用（winit 只在主线程派发事件）。
     unsafe {
+        let () = msg_send![&*menu, setMinimumWidth: place.min_width];
         let checked = fill_menu(&menu, items, &target);
         let positioning = checked.filter(|_| place.at_checked);
         let mut at = place.at;
-        let () = msg_send![&*menu, setMinimumWidth: place.min_width];
-        if place.right_aligned {
+        if place.right_aligned || place.above.is_some() {
             let size: CGSize = msg_send![&*menu, size];
-            at.0 -= size.width;
+            if place.right_aligned {
+                at.0 -= size.width;
+            }
+            if let Some(y) = place
+                .above
+                .map(|edge| edge - size.height)
+                .filter(|&y| y >= 0.0)
+            {
+                at.1 = y;
+            }
         }
         pop_up(window, menu, positioning, at, on_close)
     }
@@ -253,9 +342,13 @@ unsafe fn fill_menu(
 ) -> Option<Retained<AnyObject>> {
     let action = Sel::register(MENU_ACTION);
     // `setSubtitle:` 从 macOS 14.4 起才有；更早的系统把小字接在标题后面。
-    // SAFETY: `instancesRespondToSelector:` 是公开的类方法，只读查询，参数是有效的 selector。
+    // `sectionHeaderWithTitle:` 从 macOS 14 起才有；更早的系统回退为禁用的标题项。
+    // SAFETY: `instancesRespondToSelector:` / `respondsToSelector:` 是公开的类方法，只读查询。
     let subtitles: bool =
         unsafe { msg_send![class!(NSMenuItem), instancesRespondToSelector: sel!(setSubtitle:)] };
+    // SAFETY: `respondsToSelector:` 是公开的类方法，只读查询，参数是有效的 selector。
+    let section_headers: bool =
+        unsafe { msg_send![class!(NSMenuItem), respondsToSelector: sel!(sectionHeaderWithTitle:)] };
     let mut checked = None;
 
     // SAFETY: NSMenuItem、NSMenu 的公开 API，由调用方保证 `menu`、`target` 有效且在主线程调用；
@@ -266,6 +359,21 @@ unsafe fn fill_menu(
                 add_separator(menu);
                 continue;
             };
+            if item.header {
+                if section_headers && let Some(title) = ns_string(item.title) {
+                    let header: *mut AnyObject =
+                        msg_send![class!(NSMenuItem), sectionHeaderWithTitle: &*title];
+                    if let Some(header) = Retained::retain(header) {
+                        let () = msg_send![menu, addItem: &*header];
+                        continue;
+                    }
+                }
+                if let Some(entry) = menu_item(item.title, None, "") {
+                    let () = msg_send![&*entry, setEnabled: false];
+                    let () = msg_send![menu, addItem: &*entry];
+                }
+                continue;
+            }
             let title = match item.subtitle {
                 Some(subtitle) if !subtitles => format!("{} — {subtitle}", item.title),
                 _ => item.title.to_owned(),
@@ -309,8 +417,72 @@ unsafe fn fill_menu(
                 checked = Some(entry);
             }
         }
+        // macOS 14.4+ 的 CocoaMenu 计算带 `setSubtitle:` 菜单项（尤其是全员带副标题的子菜单，
+        // 如「将分支重置到此提交」）的固有宽度存在缺陷，未设 `minimumWidth` 时面板会塌陷到约 30pt。
+        // 按系统菜单字体实测标题与副标题宽度设置最小宽度，避免被截断，同时不影响更宽时的自然展开。
+        if subtitles && items.iter().flatten().any(|item| item.subtitle.is_some()) {
+            let current: f64 = msg_send![menu, minimumWidth];
+            let needed = subtitle_menu_min_width(items);
+            if needed > current {
+                let () = msg_send![menu, setMinimumWidth: needed];
+            }
+        }
     }
     checked
+}
+
+/// 按系统菜单字体估算含副标题菜单所需的最小宽度（AppKit 点），上限 480pt。
+fn subtitle_menu_min_width(items: &[Option<MenuItem<'_>>]) -> f64 {
+    let any_checked = items.iter().flatten().any(|item| item.checked);
+    // 左留白（含勾选列时更宽）+ 右留白，贴合 macOS 14+ 菜单项内边距。
+    let base_pad = if any_checked { 48.0 } else { 36.0 };
+    // SAFETY: `NSFont`、`NSDictionary`、`NSString::sizeWithAttributes:` 为公开且线程安全的 AppKit API。
+    unsafe {
+        let title_font: *mut AnyObject = msg_send![class!(NSFont), menuFontOfSize: 0.0f64];
+        let subtitle_font: *mut AnyObject = msg_send![class!(NSFont), menuFontOfSize: 12.0f64];
+        let Some(font_key) = ns_string("NSFont") else {
+            return 0.0;
+        };
+        let attrs = |font: *mut AnyObject| -> Option<Retained<AnyObject>> {
+            let font = font.as_ref()?;
+            let dict: *mut AnyObject = msg_send![
+                class!(NSDictionary),
+                dictionaryWithObject: font,
+                forKey: &*font_key
+            ];
+            Retained::retain(dict)
+        };
+        let title_attrs = attrs(title_font);
+        let subtitle_attrs = attrs(subtitle_font);
+        let measure = |text: &str, attrs: Option<&AnyObject>| -> f64 {
+            let (Some(text), Some(attrs)) = (ns_string(text), attrs) else {
+                return 0.0;
+            };
+            let size: CGSize = msg_send![&*text, sizeWithAttributes: attrs];
+            size.width
+        };
+
+        let mut max_w: f64 = 0.0;
+        for item in items.iter().flatten() {
+            let icon_w = item
+                .icon
+                .as_ref()
+                .map_or(0.0, |icon| f64::from(icon.size.0) + 6.0);
+            let title_w = measure(item.title, title_attrs.as_deref());
+            let sub_w = item
+                .subtitle
+                .map_or(0.0, |sub| measure(sub, subtitle_attrs.as_deref()));
+            let tail_w = if !item.submenu.is_empty() {
+                22.0
+            } else if !item.key.is_empty() {
+                28.0 + measure(item.key, title_attrs.as_deref())
+            } else {
+                0.0
+            };
+            max_w = max_w.max(base_pad + icon_w + title_w.max(sub_w) + tail_w);
+        }
+        max_w.ceil().min(480.0)
+    }
 }
 
 /// 为菜单项 `entry` 设置图标 `icon`；图标转换失败时菜单项只有文字。
@@ -335,7 +507,7 @@ pub(super) fn set_menu_icon(entry: &AnyObject, icon: &MenuIcon<'_>) {
 /// 像素绘制。
 ///
 /// 像素数与宽高不符，或创建失败时返回 `None`。
-pub(super) fn icon_image(icon: &MenuIcon<'_>) -> Option<Retained<AnyObject>> {
+fn icon_image(icon: &MenuIcon<'_>) -> Option<Retained<AnyObject>> {
     let (w, h) = (icon.image.width as usize, icon.image.height as usize);
     if icon.image.pixels.len() != w * h {
         return None;
@@ -452,8 +624,22 @@ pub(super) unsafe fn add_separator(menu: &AnyObject) {
     }
 }
 
+/// 返回高 `height` 的菜单左上角的纵坐标，参数均为屏幕坐标，纵轴向上。
+///
+/// 菜单从 `y` 向下展开，在 `visible` 内放不下时改为向上展开，上方也放不下时从 `visible` 的顶端
+/// 展开。系统只在下方几乎没有空间时才向上展开，其余情况会把菜单压缩成几行。
+fn menu_top(y: f64, height: f64, visible: CGRect) -> f64 {
+    /// 菜单与 `visible` 边缘之间留出的距离，小于系统自己留出的距离时菜单仍会被压缩。
+    const MARGIN: f64 = 8.0;
+    if y - height >= visible.origin.y + MARGIN {
+        return y;
+    }
+    (y + height).min(visible.origin.y + visible.size.height - MARGIN)
+}
+
 /// 在下一轮主运行循环中于窗口的 `at`（逻辑坐标，左上角为原点）处弹出菜单：`positioning` 项的
-/// 左上角对准 `at`，为 `None` 时对准菜单的左上角；菜单关闭后在主线程调用 `on_close`。
+/// 左上角对准 `at`，为 `None` 时对准菜单的左上角，下方放不下时向上展开（见 [`menu_top`]）。
+/// 菜单关闭后在主线程调用 `on_close`。
 ///
 /// 不在 `winit` 事件回调内同步进入 `NSMenu` 的嵌套运行循环：菜单跟踪期间 `AppKit` 派发延迟
 /// 手势或运行循环块时，如果外层 `winit` 事件回调尚未返回，会重入 `winit` 的事件处理器并崩溃。
@@ -493,10 +679,26 @@ pub(super) unsafe fn pop_up(
                     convertPoint: CGPoint::new(x, y),
                     toView: std::ptr::null::<AnyObject>()
                 ];
-                let screen_point: CGPoint = msg_send![
+                let mut screen_point: CGPoint = msg_send![
                     ns_window,
                     convertPointToScreen: window_point
                 ];
+                let screen: *mut AnyObject = msg_send![ns_window, screen];
+                if positioning.is_none()
+                    && let Some(screen) = screen.as_ref()
+                {
+                    let frame: CGRect = msg_send![screen, frame];
+                    let visible: CGRect = msg_send![screen, visibleFrame];
+                    // 窗口跨屏时该点可能不在 `screen` 上，此时位置由系统决定。
+                    if (frame.origin.x..=frame.origin.x + frame.size.width)
+                        .contains(&screen_point.x)
+                        && (frame.origin.y..=frame.origin.y + frame.size.height)
+                            .contains(&screen_point.y)
+                    {
+                        let size: CGSize = msg_send![&*menu, size];
+                        screen_point.y = menu_top(screen_point.y, size.height, visible);
+                    }
+                }
                 // `inView: nil` 不继承窗口外观：弹出期间临时同步 `NSApp` 外观为窗口外观，
                 // 避免系统浅色而 Winc 强制深色（或反之）时右键菜单与窗口配色割裂，关闭后还原。
                 let ns_app: *mut AnyObject = msg_send![class!(NSApplication), sharedApplication];

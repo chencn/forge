@@ -60,7 +60,7 @@ impl Kind {
 }
 
 /// 读取主程序旁的标记；没有标记或类型不认识时视为便携版。
-fn kind_at(exe: &Path) -> Option<Kind> {
+pub(super) fn kind_at(exe: &Path) -> Option<Kind> {
     let marker = std::fs::read_to_string(exe.parent()?.join("winc-installation")).ok()?;
     match marker.trim() {
         "nsis" => Some(Kind::Nsis),
@@ -169,6 +169,9 @@ pub(crate) fn system_powershell() -> PathBuf {
 /// 脚本以 `-Command` 传入，参数经环境变量传递：执行策略只限制脚本文件，不限制命令行输入，
 /// 因此不需要 `-ExecutionPolicy Bypass`。安全软件的行为规则会拦截由图形界面程序发起、带
 /// `-ExecutionPolicy Bypass` 的 PowerShell 进程。
+///
+/// 从 PowerShell 7 启动时继承来的 `PSModulePath` 指向 Windows PowerShell 无法加载的模块，移除后
+/// 使用默认值。
 pub fn after_exit(setup: &Path, relaunch: bool) {
     let result = (|| -> Result<(), String> {
         let exe = std::env::current_exe().map_err(|e| e.to_string())?;
@@ -189,6 +192,7 @@ pub fn after_exit(setup: &Path, relaunch: bool) {
             .env("WINC_UPDATE_EXE", exe)
             .env("WINC_UPDATE_KIND", kind.name())
             .env("WINC_UPDATE_RELAUNCH", if relaunch { "1" } else { "0" })
+            .env_remove("PSModulePath")
             .creation_flags(0x0800_0000)
             .stdin(Stdio::null())
             .stdout(Stdio::null())

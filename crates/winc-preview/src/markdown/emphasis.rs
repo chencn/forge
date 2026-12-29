@@ -25,12 +25,16 @@ pub(super) struct Input<'a> {
 impl<'a> Input<'a> {
     /// 按顺序应用公式、表格里的公式和强调的等长替换。
     pub(super) fn new(text: &'a str) -> Self {
-        let (latex, protected) = match delims::mask(text) {
+        let (latex, mut protected) = match delims::mask(text) {
             Cow::Borrowed(text) => delims::protect(text),
             Cow::Owned(masked) => {
                 let (latex, protected) = delims::protect(&masked);
                 (Cow::Owned(latex.into_owned()), protected)
             }
+        };
+        let latex = match delims::protect_currency(&latex, &mut protected) {
+            Cow::Borrowed(_) => latex,
+            Cow::Owned(masked) => Cow::Owned(masked),
         };
         let (pipes, formulas) = super::table_math::mask(&latex);
         let emphasis = mask(pipes.as_deref().unwrap_or(&latex)).or(pipes);

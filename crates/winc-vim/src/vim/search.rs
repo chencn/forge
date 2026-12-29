@@ -9,6 +9,7 @@ use winc_core::Lines;
 use super::{Shared, Vim, Visual, VisualKind};
 use crate::command::{Mode, Motion};
 use crate::host::{Host, Message, Query};
+use crate::key::{Key, Named};
 use crate::motion::{Moved, Span, WantUpdate};
 use crate::parser::{Body, Command, Movement, Target};
 use crate::pattern;
@@ -362,6 +363,10 @@ impl Vim {
             }
         );
         if is_command_line {
+            if self.sandboxed {
+                self.failed = true;
+                return true;
+            }
             self.line = match (self.visual, command.count) {
                 (Some(_), _) => "'<,'>".to_owned(),
                 (None, Some(1)) => ".".to_owned(),
@@ -453,7 +458,17 @@ impl Vim {
     /// 模式。
     pub fn prompt_submit(&mut self, shared: &mut Shared, host: &mut impl Host, text: &str) {
         self.begin_key(shared);
-        self.record_line(Some(text));
+        // 回放时同样会预填文本，只记录其后键入的部分。预填的文本被改动时，先记录删去它的退格。
+        let prefill = self.prompt_prefill();
+        match text.strip_prefix(prefill) {
+            Some(typed) => self.record_line(Some(typed)),
+            None => {
+                for _ in 0..prefill.chars().count() {
+                    self.record(Key::named(Named::Backspace), true);
+                }
+                self.record_line(Some(text));
+            }
+        }
         self.submit(shared, host, text);
         self.finish_key(shared, host);
     }
@@ -461,6 +476,10 @@ impl Vim {
     /// 执行命令行 `text`，并记为上一次执行的命令行；以 `|` 分隔的命令没有执行到最后一条时
     /// 不记。
     pub(super) fn command_line(&mut self, shared: &mut Shared, host: &mut impl Host, text: &str) {
+        if self.sandboxed {
+            self.failed = true;
+            return;
+        }
         self.ex_last = true;
         self.ex_line(shared, host, text);
         if !text.trim().is_empty() && self.ex_last {
@@ -473,6 +492,10 @@ impl Vim {
     pub(super) fn submit(&mut self, shared: &mut Shared, host: &mut impl Host, text: &str) {
         self.line.clear();
         if std::mem::take(&mut self.cmdline) {
+            if self.sandboxed {
+                self.failed = true;
+                return;
+            }
             shared.remember_command(text);
             self.command_line(shared, host, text);
             self.resume_if_done(host);

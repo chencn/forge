@@ -22,7 +22,9 @@ pub(super) mod files;
 pub(super) mod folders;
 pub(super) mod global;
 pub(super) mod loading;
+pub(super) mod open_editors;
 pub(super) mod outline;
+mod panel_sizes;
 pub(crate) mod panes;
 pub(crate) mod picker;
 pub(super) mod places;
@@ -75,11 +77,14 @@ pub(crate) struct DiskState {
     pub(in crate::app) watcher: Option<winc_editor::Watcher>,
     /// 各个附加目录的文件监视器。
     pub(in crate::app) extra_watchers: Vec<winc_editor::Watcher>,
+    /// 工作区外已打开文件所在父目录的非递归监视器（仅用于同步对应文档的外部修改）。
+    pub(in crate::app) doc_watchers: Vec<winc_editor::Watcher>,
     /// 正在后台读取备份、等着恢复标签的目录；读好的内容由 `App::poll_prepared_tabs` 取走。
     pub(in crate::app) restoring: Option<PathBuf>,
     pub(in crate::app) prepared: session::PreparedTabs,
-    /// 正在后台启动监视的目录，和启动的结果（失败时为 `None`），见 `App::poll_watchers`。
-    pub(in crate::app) starting: Vec<PathBuf>,
+    /// 正在后台启动监视的目录（路径、是否仅非递归监视），和启动的结果（失败时为 `None`），
+    /// 见 `App::poll_watchers`。
+    pub(in crate::app) starting: Vec<(PathBuf, bool)>,
     pub(in crate::app) started: watch::Started,
     /// 打开的目录属于一组目录，但这个窗口单独打开了它，没有恢复附加的目录。
     pub(in crate::app) solo: bool,
@@ -108,7 +113,7 @@ pub(crate) struct DiskState {
     pub(in crate::app) ordered: Option<mpsc::Sender<OrderedTask>>,
 }
 
-/// 本窗口最近关闭的标签、最近切换到的文件和最近使用的命令。
+/// 本窗口最近关闭的标签和最近切换到的文件。
 pub(crate) struct History {
     /// 最近切换到的文件，最近的在前。
     ///
@@ -116,10 +121,14 @@ pub(crate) struct History {
     pub(in crate::app) files: Vec<PathBuf>,
     /// 尚未写入状态的文件及打开时间。
     pub(in crate::app) pending_recent: Vec<(PathBuf, u64)>,
-    /// 命令面板中最近使用的命令，最近的在前；未输入查询时先列出这些命令。
-    pub(in crate::app) commands: Vec<winc_keymap::Action>,
-    /// 最近关闭的标签（路径和光标位置），⇧⌘T 按关闭的相反顺序重新打开。
-    pub(in crate::app) closed: Vec<(PathBuf, usize)>,
+    /// 最近关闭的文件标签，⇧⌘T 按关闭的相反顺序重新打开。
+    pub(in crate::app) closed: Vec<(PathBuf, ClosedView)>,
+}
+
+/// 恢复文本光标（字符偏移）或文件原先使用的插件页面。
+pub(in crate::app) enum ClosedView {
+    Text(usize),
+    Page(crate::app::plugins::file_pages::FilePage),
 }
 
 /// 侧栏及其中的面板：文件树、搜索、大纲，以及文件树中的重命名和拖入。
@@ -140,4 +149,10 @@ pub(crate) struct Panels {
     pub global: GlobalSearch,
     /// 文件视图底部大纲的状态。
     pub outline: OutlineState,
+    /// 文件视图顶部「已打开的编辑器」面板的状态。
+    pub open_editors: open_editors::OpenEditorsState,
+    /// 大纲下面的插件收缩栏。
+    pub(crate) sections: crate::app::plugins::section_pages::Sections,
+    /// 状态文件中的大小已经改变，等拖动结束后采用。
+    pub(in crate::app) sizes_due: bool,
 }

@@ -4,14 +4,15 @@
 //! 输入结束（连接断开）时结束仍在运行的命令并返回，进程随之退出。请求中的路径是该主机上的
 //! 绝对路径，按 [`host_path`](crate::host_path) 换算。
 //!
-//! 修改文件的操作在读取请求的线程上逐个执行；列目录、成批取文件信息等只读的请求交给几个读取
-//! 线程，运行命令各用一个线程，其间取消、心跳和其他请求仍然应答。
+//! 修改文件的操作在读取请求的线程上逐个执行，其中用时没有上限的保存、复制和整个删除各用一个线程。
+//! 列目录、取文件信息、读取内容等只读的请求交给几个读取线程，运行命令各用一个线程，其间取消、
+//! 心跳和其他请求仍然应答。
 
 use std::collections::HashMap;
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError, mpsc};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -20,11 +21,16 @@ use super::wire::{self, Frame, Reader, Writer, kind};
 use crate::host_path::{self, Wire};
 
 mod relay;
+mod transfer;
 pub(super) mod tree;
+mod tunnel;
+mod upload;
 
 use relay::Relay;
 pub use relay::answer_from_server;
 use tree::Tree;
+use tunnel::start_tunnel;
+use upload::{Upload, finish_upload};
 
 /// 连接断开后查询运行中的命令是否都已结束的间隔（毫秒）：只在 [`DRAIN`] 之内使用。
 const DRAIN_POLL: Duration = Duration::from_millis(5);
@@ -44,8 +50,9 @@ pub(super) type Output = Arc<Replies>;
 
 /// 执行只读请求的线程数（个）。
 ///
-/// 列目录、成批取文件信息和文件开头的内容都要读磁盘，在慢的磁盘上会占住读取请求的线程，取消和
-/// 心跳也得等着。几个线程足以让展开目录、打开文件同时进行，又不会让一个连接占用过多线程。
+/// 列目录、取文件信息和文件内容都要读磁盘，在慢的磁盘或没有应答的网络目录上会占住读取请求的
+/// 线程，取消和心跳也得等着。几个线程足以让展开目录、打开文件同时进行，又不会让一个连接占用
+/// 过多线程。
 const READERS: usize = 4;
 
 /// 执行只读请求的几个线程：从队列取请求，各自写出应答。
@@ -81,11 +88,16 @@ impl Readers {
     }
 }
 
-/// 是否是只读的请求：列目录，或只含读取的 [`kind::BATCH`]。载荷不合格式时为假，由读取请求的
-/// 线程应答错误。
+/// 是否是只读的请求：列目录、取文件信息、读取内容，或只含读取的 [`kind::BATCH`]。成批请求的载荷
+/// 不合格式时为假，由读取请求的线程应答错误。
 fn reads_only(frame: &Frame) -> bool {
     match frame.kind {
-        kind::READ_DIR => true,
+        kind::READ_DIR
+        | kind::OPEN
+        | kind::METADATA
+        | kind::SYMLINK_METADATA
+        | kind::READ
+        | kind::READ_LINK => true,
         kind::BATCH => (|| {
             let mut input = Reader::new(&frame.payload);
             for _ in 0..input.u32()? {
@@ -118,7 +130,8 @@ fn answer_read(frame: &Frame, output: &Output) -> io::Result<()> {
             Err(Failure::Request(error)) => reply(output, frame.id, Err(error)),
             Err(Failure::Output(error)) => Err(error),
         },
-        _ => reply(output, frame.id, batch(&frame.payload)),
+        kind::BATCH => reply(output, frame.id, batch(&frame.payload)),
+        _ => reply(output, frame.id, handle(frame)),
     }
 }
 
@@ -156,26 +169,39 @@ impl Replies {
 /// 运行中的命令：请求号对应其状态。
 type Running = Arc<Mutex<HashMap<u32, Arc<Job>>>>;
 
+/// 写入标准输入或端口转发隧道的发送端。隧道使用有界通道避免慢连接耗尽服务端内存。
+pub(super) enum InputSender {
+    Unbounded(mpsc::Sender<Vec<u8>>),
+    Bounded(mpsc::SyncSender<Vec<u8>>),
+}
+
+/// 命令尚未答复的提问；任务结束后置 `closed` 以防并发连接永久阻塞。
+#[derive(Default)]
+struct Asks {
+    closed: bool,
+    waiting: HashMap<u32, mpsc::Sender<Option<Vec<u8>>>>,
+}
+
 /// 一条运行中的命令。
 #[derive(Default)]
 pub(super) struct Job {
+    /// 服务端单调时钟上的截止时刻。
+    deadline: Option<Instant>,
     /// 是否已要求强制结束。
     cancelled: AtomicBool,
     /// 命令连同它启动的进程；命令还没有启动时为 `None`。
     tree: Mutex<Option<Tree>>,
-    /// 命令本身是否已经退出并被回收：此后它的进程号可能给了别的程序，见 [`Tree::kill`]。
-    reaped: AtomicBool,
-    /// 输出按需发送时还可以发送的标准输出字节数，对端读走后追加（[`kind::CREDIT`]）。
+    /// 输出按需发送时还可以发送的输出字节数，对端读走后追加（[`kind::CREDIT`]）。
     credit: Mutex<usize>,
     /// 可以发送的字节数增加，或命令被要求结束时通知。
     granted: Condvar,
-    /// 读取标准输出的线程是否正等着对端读走已发送的输出。
-    starved: AtomicBool,
+    /// 等待对端读走输出的线程数。
+    starved: AtomicUsize,
     /// 命令提出、尚未得到答复的输入请求：编号对应等待答复的一方。
-    asks: Mutex<HashMap<u32, mpsc::Sender<Option<Vec<u8>>>>>,
-    /// 写入标准输入的通道：随命令登记时建立，命令启动之前到达的输入在其中排队；关闭输入、
-    /// 命令不保持输入打开或命令结束时取走。
-    input: Mutex<Option<mpsc::Sender<Vec<u8>>>>,
+    asks: Mutex<Asks>,
+    /// 写入标准输入或隧道的通道：随任务登记时建立，启动之前到达的输入在其中排队；关闭输入、
+    /// 命令不保持输入打开或任务结束时取走。
+    input: Mutex<Option<InputSender>>,
     /// 端口转发的远端 TCP 连接；非隧道任务或尚未连上时为 `None`。
     socket: Mutex<Option<std::net::TcpStream>>,
     /// `input` 的接收端，由保持输入打开的命令在启动时取走。
@@ -183,13 +209,27 @@ pub(super) struct Job {
 }
 
 impl Job {
+    fn expired(&self) -> bool {
+        self.deadline.is_some_and(|until| Instant::now() >= until)
+    }
+
+    fn check(&self) -> io::Result<()> {
+        if self.expired() {
+            return Err(io::ErrorKind::TimedOut.into());
+        }
+        if self.cancelled.load(Ordering::Relaxed) {
+            return Err(io::ErrorKind::Interrupted.into());
+        }
+        Ok(())
+    }
+
     /// 要求强制结束命令：连同它启动的进程一起结束，唤醒等着对端读走输出的线程。命令还没有
     /// 启动时只记下，启动后随即结束（见 [`exec`]）。
     fn cancel(&self) {
         self.cancelled.store(true, Ordering::Relaxed);
         let tree = self.tree.lock().unwrap_or_else(PoisonError::into_inner);
         if let Some(tree) = tree.as_ref() {
-            tree.kill(self.reaped.load(Ordering::Relaxed));
+            tree.kill();
         }
         if let Some(socket) = self
             .socket
@@ -214,7 +254,7 @@ impl Job {
 /// 逐个处理 `input` 中的请求并把应答写到 `output`，直到输入结束。
 ///
 /// 单个请求失败时应答错误并继续；请求不合协议（帧长度越界、帧不完整）时返回错误，调用方应
-/// 结束进程。返回之前强制结束仍在运行的命令。
+/// 结束进程。返回之前强制结束仍在运行的命令，并等进行中的保存、复制和删除做完。
 ///
 /// # Errors
 ///
@@ -226,8 +266,10 @@ pub fn serve(mut input: impl Read, output: impl Write + Send + 'static) -> io::R
         idle: Condvar::new(),
     });
     let running = Running::default();
+    let started = Instant::now();
     let readers = Readers::start(&output);
-    let mut uploads: HashMap<u32, Upload> = HashMap::new();
+    let mut uploads = transfer::Uploads::default();
+    let mut changes: Vec<thread::JoinHandle<()>> = Vec::new();
     // 载荷超过一帧的请求：先到的各段按请求号存放；超过上限的内容丢弃，请求到达时应答错误。
     let mut parts: HashMap<u32, Option<Vec<u8>>> = HashMap::new();
     let result = loop {
@@ -246,13 +288,35 @@ pub fn serve(mut input: impl Read, output: impl Write + Send + 'static) -> io::R
             }
             continue;
         }
+        let mut deadline = None;
+        if frame.kind == kind::CLOCK {
+            let nanos = started.elapsed().as_nanos() as u64;
+            if let Err(error) = reply(&output, frame.id, Ok(nanos.to_le_bytes().to_vec())) {
+                break Err(error);
+            }
+            continue;
+        }
+        if frame.kind == kind::TIMED {
+            let Some(end) = frame.payload.len().checked_sub(9) else {
+                break Err(wire::invalid("missing time limit"));
+            };
+            frame.kind = frame.payload[end];
+            if frame.kind != kind::FILE {
+                break Err(wire::invalid("invalid timed request"));
+            }
+            let mut bytes = [0; 8];
+            bytes.copy_from_slice(&frame.payload[end + 1..]);
+            let left = Duration::from_nanos(u64::from_le_bytes(bytes));
+            deadline = Some(Instant::now() + left.min(Duration::from_secs(600)));
+            frame.payload.truncate(end);
+        }
         match parts.remove(&frame.id) {
             None => {}
-            Some(Some(mut body)) => {
+            Some(Some(mut body)) if body.len() + frame.payload.len() <= UPLOAD_MAX => {
                 body.extend_from_slice(&frame.payload);
                 frame.payload = body;
             }
-            Some(None) => {
+            Some(_) => {
                 let too_large = Err(io::Error::other("request too large"));
                 if let Err(error) = reply(&output, frame.id, too_large) {
                     break Err(error);
@@ -260,8 +324,27 @@ pub fn serve(mut input: impl Read, output: impl Write + Send + 'static) -> io::R
                 continue;
             }
         }
+        let checked = frame.kind == kind::SAVE_END && uploads.checked(frame.id);
+        if checked || matches!(frame.kind, kind::EXEC_UNTIL | kind::FILE_UNTIL) {
+            let Some(end) = frame.payload.len().checked_sub(8) else {
+                break Err(wire::invalid("missing request deadline"));
+            };
+            let mut bytes = [0; 8];
+            bytes.copy_from_slice(&frame.payload[end..]);
+            let until = Duration::from_nanos(u64::from_le_bytes(bytes));
+            deadline = Some(started + until.min(started.elapsed() + Duration::from_secs(600)));
+            frame.kind = if checked {
+                kind::SAVE_END
+            } else if frame.kind == kind::FILE_UNTIL {
+                kind::FILE
+            } else {
+                kind::EXEC
+            };
+            frame.payload.truncate(end);
+        }
         let sent = match frame.kind {
             kind::CANCEL => {
+                uploads.cancel(frame.id);
                 let running = running.lock().unwrap_or_else(PoisonError::into_inner);
                 if let Some(job) = running.get(&frame.id) {
                     job.cancel();
@@ -287,6 +370,7 @@ pub fn serve(mut input: impl Read, output: impl Write + Send + 'static) -> io::R
                 if let (Some(job), Ok((ticket, reply))) = (job, read_answer(&frame.payload)) {
                     let waiting = (job.asks.lock())
                         .unwrap_or_else(PoisonError::into_inner)
+                        .waiting
                         .remove(&ticket);
                     if let Some(waiting) = waiting {
                         let _ = waiting.send(reply);
@@ -294,8 +378,8 @@ pub fn serve(mut input: impl Read, output: impl Write + Send + 'static) -> io::R
                 }
                 Ok(())
             }
-            kind::EXEC => {
-                start(frame, &output, &running);
+            kind::EXEC | kind::FILE => {
+                start(frame, &output, &running, deadline, None);
                 Ok(())
             }
             kind::CONNECT => {
@@ -311,8 +395,20 @@ pub fn serve(mut input: impl Read, output: impl Write + Send + 'static) -> io::R
                     let mut input = job.input.lock().unwrap_or_else(PoisonError::into_inner);
                     match frame.kind {
                         kind::INPUT => {
-                            if let Some(input) = input.as_ref() {
-                                let _ = input.send(frame.payload);
+                            let overflow = match input.as_ref() {
+                                Some(InputSender::Unbounded(tx)) => {
+                                    let _ = tx.send(frame.payload);
+                                    false
+                                }
+                                Some(InputSender::Bounded(tx)) => {
+                                    tx.try_send(frame.payload).is_err()
+                                }
+                                None => false,
+                            };
+                            if overflow {
+                                drop(input.take());
+                                drop(input);
+                                job.cancel();
                             }
                         }
                         _ => drop(input.take()),
@@ -329,24 +425,46 @@ pub fn serve(mut input: impl Read, output: impl Write + Send + 'static) -> io::R
                 Ok(())
             }
             // 保存的内容分多帧到达，先按请求号存起来，收到结束的一帧才写入并应答。
-            kind::SAVE_BEGIN => {
-                if let Ok(upload) = Upload::begin(&frame.payload) {
-                    uploads.insert(frame.id, upload);
+            kind::SAVE_BEGIN => uploads.begin(frame.id, &frame.payload, &output),
+            kind::SAVE_DATA => uploads.data(frame.id, frame.payload, &output),
+            kind::SAVE_END => match uploads.end(frame.id) {
+                Some(transfer::EndUpload::AlreadyReplied) => Ok(()),
+                Some(transfer::EndUpload::Failed(error)) => reply(&output, frame.id, Err(error)),
+                Some(transfer::EndUpload::Ready(upload)) if checked => {
+                    start(frame, &output, &running, deadline, Some(upload));
+                    Ok(())
                 }
-                Ok(())
-            }
-            kind::SAVE_DATA => {
-                if let Some(upload) = uploads.get_mut(&frame.id) {
-                    upload.push(&frame.payload, frame.id);
+                None if checked => {
+                    reply(&output, frame.id, Err(io::ErrorKind::UnexpectedEof.into()))
                 }
-                Ok(())
-            }
-            kind::SAVE_END => {
-                let upload = uploads.remove(&frame.id);
-                reply(&output, frame.id, finish_upload(upload, &frame.payload))
-            }
+                other => {
+                    let upload = match other {
+                        Some(transfer::EndUpload::Ready(upload)) => Some(upload),
+                        _ => None,
+                    };
+                    // 写到磁盘上可能要等很久，不占住读取请求的线程。
+                    changes.retain(|change| !change.is_finished());
+                    let output = Arc::clone(&output);
+                    changes.push(thread::spawn(move || {
+                        // 写不出去说明连接已断开，读取请求的线程会随之结束。
+                        let saved = finish_upload(upload, &frame.payload);
+                        let _ = reply(&output, frame.id, saved);
+                    }));
+                    Ok(())
+                }
+            },
             // 含修改的成批请求按顺序在这里执行。
             kind::BATCH => reply(&output, frame.id, batch(&frame.payload)),
+            // 大的文件和目录要用很久，不占住读取请求的线程。
+            kind::COPY | kind::REMOVE_ALL => {
+                changes.retain(|change| !change.is_finished());
+                let output = Arc::clone(&output);
+                changes.push(thread::spawn(move || {
+                    // 写不出去说明连接已断开，读取请求的线程会随之结束。
+                    let _ = reply(&output, frame.id, handle(&frame));
+                }));
+                Ok(())
+            }
             _ => reply(&output, frame.id, handle(&frame)),
         };
         if let Err(error) = sent {
@@ -354,6 +472,10 @@ pub fn serve(mut input: impl Read, output: impl Write + Send + 'static) -> io::R
         }
     };
     drain(&running);
+    // 进程在本函数返回后退出：中途退出会留下残缺的副本。
+    for change in changes {
+        let _ = change.join();
+    }
     result
 }
 
@@ -374,10 +496,17 @@ fn reply(output: &Output, id: u32, result: io::Result<Vec<u8>>) -> io::Result<()
 }
 
 /// 在新线程上运行 `frame` 请求的命令，结束时写出应答。
-fn start(frame: Frame, output: &Output, running: &Running) {
+fn start(
+    frame: Frame,
+    output: &Output,
+    running: &Running,
+    deadline: Option<Instant>,
+    upload: Option<Upload>,
+) {
     let (sender, receiver) = mpsc::channel();
     let job = Arc::new(Job {
-        input: Mutex::new(Some(sender)),
+        deadline,
+        input: Mutex::new(Some(InputSender::Unbounded(sender))),
         queued: Mutex::new(Some(receiver)),
         ..Job::default()
     });
@@ -387,11 +516,19 @@ fn start(frame: Frame, output: &Output, running: &Running) {
         .insert(frame.id, Arc::clone(&job));
     let (output, running) = (Arc::clone(output), Arc::clone(running));
     thread::spawn(move || {
-        let result = exec(&frame, &job, &output);
-        // 还在等答复的输入请求不会再有答复：丢弃发送端，等待的一方按没有答复处理。
-        (job.asks.lock())
-            .unwrap_or_else(PoisonError::into_inner)
-            .clear();
+        let result = if let Err(error) = job.check() {
+            Err(error)
+        } else if frame.kind == kind::FILE || upload.is_some() {
+            transfer::run(&frame, &job, &output, upload)
+        } else {
+            exec(&frame, &job, &output)
+        };
+        // 还在等答复的输入请求不会再有答复：置关闭并丢弃发送端，阻止后续并发插入永久阻塞。
+        {
+            let mut asks = job.asks.lock().unwrap_or_else(PoisonError::into_inner);
+            asks.closed = true;
+            asks.waiting.clear();
+        }
         running
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
@@ -445,6 +582,23 @@ fn handle(frame: &Frame) -> io::Result<Vec<u8>> {
                 Wire::Path(path) => crate::fs::symlink_metadata(path)?,
             };
             Ok(wire::write_metadata(Writer::default(), &metadata).finish())
+        }
+        kind::OPEN => {
+            let name = path(&mut input)?;
+            let len = input.u32()?.min(wire::MAX_READ) as usize;
+            input.finish()?;
+            let real = real_path(&name)?;
+            let mut metadata = crate::fs::metadata(&real)?;
+            let mut data = Vec::new();
+            if metadata.is_file() {
+                let opened = crate::fs::open(&real, len)?;
+                metadata = opened.metadata;
+                data = opened.head;
+            }
+            Ok(wire::write_metadata(Writer::default(), &metadata)
+                .bytes(&host_path::wire(&real))
+                .bytes(&data)
+                .finish())
         }
         kind::READ => {
             let (data, end) = read(&frame.payload)?;
@@ -532,18 +686,13 @@ fn read(payload: &[u8]) -> io::Result<(Vec<u8>, bool)> {
             "read too large",
         ));
     }
-    // 只读取普通文件：打开命名管道会一直等到另一端出现，占住读取请求的线程。
-    if !std::fs::metadata(&path)?.is_file() {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidInput,
-            "not a regular file",
-        ));
-    }
-    let mut data = vec![0; len as usize];
+    // `fs::open` 先拒绝命名管道、设备和目录，不占住执行请求的线程。
     let handle = crate::fs::open(path, 0)?.into_handle();
+    let len = len as usize;
+    let mut data = vec![0; len + 1];
     let read = handle.read_full(offset, &mut data)?;
-    data.truncate(read);
-    Ok((data, read < len as usize))
+    data.truncate(read.min(len));
+    Ok((data, read <= len))
 }
 
 /// 读取请求的长度超过多少字节时分段应答（字节，256 KiB，与保存时一段的大小相同）。
@@ -596,123 +745,7 @@ fn read_apart(frame: Frame, output: &Output) {
 /// 全部在内存中的文档不超过 `LARGE_FILE`（16 MiB），按其他编码写出时可能更大（UTF-16 至多为
 /// UTF-8 的两倍）；取其四倍，文档的保存都在内存中收齐。更大的内容（传到这台主机上的文件）
 /// 写进目标目录里的临时文件，对方无法让本进程无限占用内存。
-const UPLOAD_MAX: usize = 64 << 20;
-
-/// 正在接收的一次保存。
-struct Upload {
-    path: Vec<u8>,
-    bom: bool,
-    in_memory: bool,
-    content: Vec<u8>,
-    /// 超过 [`UPLOAD_MAX`] 之后存放内容的临时文件：已从目录中删除，只由这个句柄引用，关闭后
-    /// 占用的空间随即释放。
-    spilled: Option<std::fs::File>,
-    /// 转存或写入临时文件时的错误：之后的内容不再保留，结束时报告它。
-    failed: Option<io::Error>,
-}
-
-impl Upload {
-    /// 解析 [`kind::SAVE_BEGIN`] 的载荷。
-    fn begin(payload: &[u8]) -> io::Result<Self> {
-        let mut input = Reader::new(payload);
-        let path = input.bytes()?.to_vec();
-        let (bom, in_memory) = (input.u8()? != 0, input.u8()? != 0);
-        input.finish()?;
-        Ok(Self {
-            path,
-            bom,
-            in_memory,
-            content: Vec::new(),
-            spilled: None,
-            failed: None,
-        })
-    }
-
-    fn push(&mut self, data: &[u8], id: u32) {
-        if self.failed.is_some() {
-            return;
-        }
-        if self.spilled.is_none() && self.content.len() + data.len() <= UPLOAD_MAX {
-            self.content.extend_from_slice(data);
-            return;
-        }
-        let written = match &mut self.spilled {
-            Some(file) => file.write_all(data),
-            None => self.spill(id).and_then(|mut file| {
-                file.write_all(&std::mem::take(&mut self.content))?;
-                file.write_all(data)?;
-                self.spilled = Some(file);
-                Ok(())
-            }),
-        };
-        if let Err(error) = written {
-            (self.content, self.spilled, self.failed) = (Vec::new(), None, Some(error));
-        }
-    }
-
-    /// 在目标所在的目录里建一个只有本进程能访问的临时文件并立即从目录中删除；`id` 是这次
-    /// 保存的请求号，用来区分同时进行的几次保存。与目标在同一个文件系统上：那里原本就要有
-    /// 放下这些内容的空间。
-    fn spill(&self, id: u32) -> io::Result<std::fs::File> {
-        let target = host_path::native(&self.path)?;
-        let dir = target.parent().unwrap_or(&target);
-        let name = format!(".winc-upload-{}-{id}", std::process::id());
-        let path = dir.join(name);
-        let mut options = std::fs::OpenOptions::new();
-        options.read(true).write(true).create_new(true);
-        #[cfg(unix)]
-        std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
-        let file = options.open(&path)?;
-        // Windows 上打开着的文件不能从目录中删除，改为关闭后由系统删除。
-        #[cfg(unix)]
-        std::fs::remove_file(&path)?;
-        #[cfg(windows)]
-        crate::local::delete_on_close(&path);
-        Ok(file)
-    }
-}
-
-/// 结束一次保存：`payload` 是 [`kind::SAVE_END`] 的载荷；`upload` 为 `None` 说明没有收到合法的
-/// 开始一帧。
-fn finish_upload(upload: Option<Upload>, payload: &[u8]) -> io::Result<Vec<u8>> {
-    let mut input = Reader::new(payload);
-    let commit = input.u8()? != 0;
-    input.finish()?;
-    let upload = upload.ok_or_else(|| wire::invalid("save was not started"))?;
-    if !commit {
-        return Err(io::Error::new(io::ErrorKind::Interrupted, "save abandoned"));
-    }
-    let mut upload = upload;
-    if let Some(error) = upload.failed.take() {
-        return Err(error);
-    }
-    let options = crate::fs::SaveOptions {
-        bom: upload.bom,
-        in_memory: upload.in_memory,
-        ..Default::default()
-    };
-    // 符号链接写入其指向的文件，不替换链接本身；文件尚不存在时按原路径新建。
-    let path = host_path::native(&upload.path)?;
-    let target = real_path(&path).unwrap_or(path);
-    let saved = crate::fs::save(&target, &options, |out| match &mut upload.spilled {
-        Some(file) => {
-            use std::io::Seek;
-            file.rewind()?;
-            io::copy(file, out).map(drop)
-        }
-        None => out.write_all(&upload.content),
-    });
-    let result = match saved {
-        Ok(metadata) => {
-            return Ok(wire::write_metadata(Writer::default().u8(kind::SAVED), &metadata).finish());
-        }
-        Err(crate::fs::SaveError::ReadOnly) => kind::SAVE_READ_ONLY,
-        Err(crate::fs::SaveError::IdentityWouldChange) => kind::SAVE_IDENTITY,
-        Err(crate::fs::SaveError::TemporaryFile) => kind::SAVE_TEMPORARY,
-        Err(crate::fs::SaveError::Io(error)) => return Err(error),
-    };
-    Ok(Writer::default().u8(result).finish())
-}
+use wire::UPLOAD_MAX;
 
 /// 读出请求中的路径，换算为主机上的路径（见 [`host_path::native`]）。
 fn path(input: &mut Reader<'_>) -> io::Result<PathBuf> {
@@ -785,7 +818,7 @@ fn batch(payload: &[u8]) -> io::Result<Vec<u8>> {
     for _ in 0..input.u32()? {
         let (kind, payload) = (input.u8()?, input.bytes()?.to_vec());
         let result = match kind {
-            // 这些类型不在读取请求的线程上直接应答，或有多帧的应答。
+            // 这些类型不由 `handle` 执行，或有多帧的应答。
             kind::EXEC
             | kind::CONNECT
             | kind::CANCEL
@@ -870,6 +903,31 @@ fn read_answer(payload: &[u8]) -> io::Result<(u32, Option<Vec<u8>>)> {
     Ok((ticket, answered.then_some(reply)))
 }
 
+/// 返回服务进程自身的程序，用来再次启动它。
+///
+/// 另一个版本连接到这台主机时会删除本进程的程序文件。Linux 上此时返回 `/proc` 中的链接，文件
+/// 删除之后经它仍然可以启动程序。
+fn this_program() -> io::Result<PathBuf> {
+    let program = std::env::current_exe()?;
+    if cfg!(target_os = "linux") && !program.exists() {
+        let link = PathBuf::from(format!("/proc/{}/exe", std::process::id()));
+        if link.exists() {
+            return Ok(link);
+        }
+    }
+    Ok(program)
+}
+
+/// 使 `command` 启动的旧版 `ssh` 也运行 `SSH_ASKPASS` 指定的程序，只在 Windows 上生效。
+///
+/// OpenSSH 8.4 之前的版本不识别 `SSH_ASKPASS_REQUIRE`，没有 `DISPLAY` 时改从控制台读取，而命令的
+/// 控制台没有窗口，用户无从输入。这里在没有 `DISPLAY` 时补上一个占位的值。
+pub fn set_askpass_display(command: &mut Command) {
+    if cfg!(windows) && std::env::var_os("DISPLAY").is_none() {
+        command.env("DISPLAY", "winc");
+    }
+}
+
 /// 运行 `frame` 请求的命令：输出分段写到 `output`，结束时返回退出码；`job` 被要求结束时
 /// 强制结束命令并返回 [`io::ErrorKind::Interrupted`]。
 fn exec(frame: &Frame, job: &Arc<Job>, output: &Output) -> io::Result<Vec<u8>> {
@@ -886,26 +944,22 @@ fn exec(frame: &Frame, job: &Arc<Job>, output: &Output) -> io::Result<Vec<u8>> {
     };
     let program = input.bytes()?;
     text(program)?;
-    let mut command = if program == wire::SELF {
-        Command::new(std::env::current_exe()?)
-    } else if program.first() == Some(&b'/') {
-        Command::new(host_path::native(program)?)
-    } else {
-        Command::new(program_path(host_path::os_string(program)?))
-    };
-    // Windows 主机的根不是目录：在那里运行的命令留在服务进程的当前目录（用户的主目录）。
     let cwd = input.bytes()?;
-    if let Some(Wire::Path(cwd)) = (!cwd.is_empty())
-        .then(|| host_path::parse(cwd))
-        .transpose()?
-    {
-        command.current_dir(cwd);
-    }
+    let cwd = if cwd.is_empty() {
+        None
+    } else {
+        match host_path::parse(cwd)? {
+            host_path::Wire::Path(path) => Some(path),
+            host_path::Wire::Root => None,
+        }
+    };
+    let mut args = Vec::new();
     for _ in 0..input.u32()? {
         let arg = input.bytes()?;
         text(arg)?;
-        command.arg(host_path::os_string(arg)?);
+        args.push(host_path::os_string(arg)?);
     }
+    let mut env = Vec::new();
     for _ in 0..input.u32()? {
         let (name, value) = (input.bytes()?, input.bytes()?);
         text(name)?;
@@ -916,8 +970,22 @@ fn exec(frame: &Frame, job: &Arc<Job>, output: &Output) -> io::Result<Vec<u8>> {
                 "invalid variable name",
             ));
         }
-        command.env(host_path::os_string(name)?, host_path::os_string(value)?);
+        env.push((host_path::os_string(name)?, host_path::os_string(value)?));
     }
+    let mut command = if program == wire::SELF {
+        Command::new(this_program()?)
+    } else if program.first() == Some(&b'/') {
+        Command::new(host_path::native(program)?)
+    } else {
+        let name = host_path::os_string(program)?;
+        #[cfg(windows)]
+        let name = program_path(name, &env)?;
+        Command::new(name)
+    };
+    if let Some(cwd) = cwd {
+        command.current_dir(cwd);
+    }
+    command.args(args).envs(env);
     let stdin = input.bytes()?.to_vec();
     let ask = input.u8()? != 0;
     let paced = input.u8()? != 0;
@@ -931,22 +999,24 @@ fn exec(frame: &Frame, job: &Arc<Job>, output: &Output) -> io::Result<Vec<u8>> {
         return run_builtin(run, stdin, (frame.id, output), job, paced);
     }
     // 命令需要用户输入时运行服务进程自身来提问（`git` 和它启动的 `ssh` 各认一个变量）；
-    // `SSH_ASKPASS_REQUIRE` 使 `ssh` 不依赖 `DISPLAY` 和控制终端。通道随命令结束而关闭。
+    // `SSH_ASKPASS_REQUIRE` 使 `ssh` 不依赖控制终端。通道随命令结束而关闭。
     // 通道建不起来（临时目录不可写）时命令仍然运行，只是需要输入时会失败。
     let relay = ask
         .then(|| Relay::open(frame.id, job, output).ok())
         .flatten();
     if let Some(relay) = &relay {
-        let this = std::env::current_exe()?;
+        let this = this_program()?;
         command
             .env("GIT_ASKPASS", &this)
             .env("SSH_ASKPASS", &this)
             .env("SSH_ASKPASS_REQUIRE", "force")
             .env(super::ASKPASS_SOCKET, relay.address());
+        set_askpass_display(&mut command);
     }
 
     // 取消时连同命令启动的子进程一起结束，否则子进程继续占着输出的管道。
     Tree::prepare(&mut command);
+    job.check()?;
     let mut child = command
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -993,13 +1063,32 @@ fn exec(frame: &Frame, job: &Arc<Job>, output: &Output) -> io::Result<Vec<u8>> {
         }),
         (child.stderr.take()).map(|pipe| {
             let to = (frame.id, output);
-            pump(pipe, kind::STDERR, to, None, progress.clone())
+            pump(pipe, kind::STDERR, to, pace, progress.clone())
         }),
     ];
     drop(progress);
     // 被要求结束时进程组由 `Job::cancel` 结束，这里随之返回。
-    let status = child.wait();
-    job.reaped.store(true, Ordering::Relaxed);
+    let observed = if let Some(until) = job.deadline {
+        loop {
+            match Tree::observe(&mut child, false) {
+                Ok(true) => break Ok(()),
+                Err(error) => break Err(error),
+                Ok(false) => {}
+            }
+            let left = until.saturating_duration_since(Instant::now());
+            if left.is_zero() || cancelled.load(Ordering::Relaxed) {
+                job.cancel();
+                let _ = child.kill();
+                break Tree::observe(&mut child, true).map(drop);
+            }
+            thread::sleep(left.min(Duration::from_millis(10)));
+        }
+    } else {
+        Tree::observe(&mut child, true).map(drop)
+    };
+    if observed.is_err() {
+        *job.tree.lock().unwrap_or_else(PoisonError::into_inner) = None;
+    }
     drop(
         job.input
             .lock()
@@ -1013,7 +1102,18 @@ fn exec(frame: &Frame, job: &Arc<Job>, output: &Output) -> io::Result<Vec<u8>> {
     let mut killed = false;
     let mut deadline = Instant::now() + GRACE;
     while reading > 0 {
-        let got = if job.starved.load(Ordering::Relaxed) {
+        if job.expired() {
+            job.cancel();
+            break;
+        }
+        let got = if let Some(until) = job.deadline {
+            let wait = if job.starved.load(Ordering::Relaxed) > 0 {
+                until
+            } else {
+                deadline.min(until)
+            };
+            pumped.recv_timeout(wait.saturating_duration_since(Instant::now()))
+        } else if job.starved.load(Ordering::Relaxed) > 0 {
             pumped
                 .recv()
                 .map_err(|_| mpsc::RecvTimeoutError::Disconnected)
@@ -1024,13 +1124,13 @@ fn exec(frame: &Frame, job: &Arc<Job>, output: &Output) -> io::Result<Vec<u8>> {
             Ok(Pumped::Done) => reading -= 1,
             Ok(Pumped::Resumed) => deadline = Instant::now() + GRACE,
             Err(mpsc::RecvTimeoutError::Disconnected) => break,
-            Err(mpsc::RecvTimeoutError::Timeout) if job.starved.load(Ordering::Relaxed) => {}
+            Err(mpsc::RecvTimeoutError::Timeout) if job.starved.load(Ordering::Relaxed) > 0 => {}
             Err(mpsc::RecvTimeoutError::Timeout) if killed => break,
             Err(mpsc::RecvTimeoutError::Timeout) => {
                 killed = true;
                 let tree = job.tree.lock().unwrap_or_else(PoisonError::into_inner);
                 if let Some(tree) = tree.as_ref() {
-                    tree.kill(true);
+                    tree.kill();
                 }
                 deadline = Instant::now() + GRACE;
             }
@@ -1042,42 +1142,68 @@ fn exec(frame: &Frame, job: &Arc<Job>, output: &Output) -> io::Result<Vec<u8>> {
             let _ = thread.join();
         }
     }
-    // 命令和它启动的进程到此都已结束：此后的取消不再结束这一组进程。
+    // 先撤掉供取消使用的进程组，再回收组长。此后的信号不能落到已被复用的进程号。
     *job.tree.lock().unwrap_or_else(PoisonError::into_inner) = None;
+    let status = child.wait();
+    observed?;
     let status = status?;
-    match cancelled.load(Ordering::Relaxed) {
-        true => Err(io::Error::new(io::ErrorKind::Interrupted, "cancelled")),
-        false => Ok(Writer::default()
-            .u8(u8::from(status.code().is_some()))
-            .u32(status.code().unwrap_or(0).cast_unsigned())
-            .finish()),
-    }
+    job.check()?;
+    Ok(Writer::default()
+        .u8(u8::from(status.code().is_some()))
+        .u32(status.code().unwrap_or(0).cast_unsigned())
+        .finish())
 }
 
-/// 返回运行 `program` 时实际启动的程序。
-///
-/// Windows 上只给出名字时按 `PATH` 中的目录和 `PATHEXT` 中的扩展名查找：系统只会补上 `.exe`，
-/// 用 npm 等安装的工具是 `.cmd`。找不到时原样返回，由启动时报告。其他系统上原样返回。
-fn program_path(program: std::ffi::OsString) -> std::ffi::OsString {
-    #[cfg(windows)]
-    {
-        let named = Path::new(&program);
-        if named.components().count() == 1 && named.extension().is_none() {
-            let extensions =
-                std::env::var("PATHEXT").unwrap_or_else(|_| ".COM;.EXE;.BAT;.CMD".into());
-            let dirs = std::env::var_os("PATH").unwrap_or_default();
-            for dir in std::env::split_paths(&dirs) {
-                for extension in extensions.split(';').filter(|e| !e.is_empty()) {
-                    let mut candidate = dir.join(&program).into_os_string();
-                    candidate.push(extension);
-                    if Path::new(&candidate).is_file() {
-                        return candidate;
-                    }
+/// 按命令实际使用的环境查找程序；跳过相对 PATH 项，带非数字扩展名时不再回退 PATHEXT（避免 .bat/.cmd）。
+#[cfg(windows)]
+fn program_path(
+    program: std::ffi::OsString,
+    env: &[(std::ffi::OsString, std::ffi::OsString)],
+) -> io::Result<std::ffi::OsString> {
+    let named = Path::new(&program);
+    if named.components().count() != 1 || named.has_root() {
+        return Ok(program);
+    }
+    let get = |key: &str| {
+        env.iter()
+            .rev()
+            .find(|(name, _)| name.eq_ignore_ascii_case(std::ffi::OsStr::new(key)))
+            .map(|(_, value)| value.clone())
+            .or_else(|| std::env::var_os(key))
+    };
+    let extensions = get("PATHEXT").unwrap_or_else(|| ".COM;.EXE;.BAT;.CMD".into());
+    let dirs = get("PATH").unwrap_or_default();
+    for dir in std::env::split_paths(&dirs) {
+        if !dir.is_absolute() {
+            continue;
+        }
+        let candidate = dir.join(named);
+        if let Some(ext) = named.extension() {
+            if candidate.is_file() {
+                return Ok(candidate.into_os_string());
+            }
+            if ext.to_string_lossy().bytes().all(|b| b.is_ascii_digit()) {
+                let mut exe = candidate.into_os_string();
+                exe.push(".exe");
+                if Path::new(&exe).is_file() {
+                    return Ok(exe);
                 }
+            }
+            continue;
+        }
+        for extension in extensions
+            .to_string_lossy()
+            .split(';')
+            .filter(|e| !e.is_empty())
+        {
+            let mut path = candidate.clone().into_os_string();
+            path.push(extension);
+            if Path::new(&path).is_file() {
+                return Ok(path);
             }
         }
     }
-    program
+    Err(io::ErrorKind::NotFound.into())
 }
 
 /// 向对端写出一帧并刷新。
@@ -1147,17 +1273,21 @@ fn pump(
     })
 }
 
-/// 等到对端允许再发送 `bytes` 字节的标准输出并记入，返回 `true`；命令被要求结束时返回 `false`。
+/// 等待并扣除发送 `bytes` 字节所需的额度，命令被取消时返回假。
 fn allowed(job: &Job, bytes: usize, progress: &mpsc::Sender<Pumped>) -> bool {
     let cancelled = || job.cancelled.load(Ordering::Relaxed);
     let mut credit = job.credit.lock().unwrap_or_else(PoisonError::into_inner);
     let mut waited = false;
     while *credit < bytes && !cancelled() {
-        waited = true;
-        job.starved.store(true, Ordering::Relaxed);
+        if !waited {
+            waited = true;
+            job.starved.fetch_add(1, Ordering::Relaxed);
+        }
         credit = (job.granted.wait(credit)).unwrap_or_else(PoisonError::into_inner);
     }
-    job.starved.store(false, Ordering::Relaxed);
+    if waited {
+        job.starved.fetch_sub(1, Ordering::Relaxed);
+    }
     if cancelled() {
         return false;
     }
@@ -1228,159 +1358,6 @@ fn run_builtin(
     }
     let succeeded = worker.join().unwrap_or(false);
     Ok(Writer::default().u8(1).u32(u32::from(!succeeded)).finish())
-}
-
-/// 连接远端目标主机和端口的超时时间（秒）。
-const TUNNEL_CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
-
-/// 端口转发隧道单次读取缓冲区大小（64 KiB）。
-const TUNNEL_CHUNK: usize = 64 << 10;
-
-/// 登记并启动一条 TCP 端口转发隧道（[`kind::CONNECT`]）。
-///
-/// 在收到帧的线程上先行登记任务与输入通道，避免紧随其后的 [`kind::INPUT`] / [`kind::CANCEL`]
-/// 在远端连接尚未建立时丢失。
-fn start_tunnel(frame: Frame, output: &Output, running: &Running) {
-    let id = frame.id;
-    let job = Arc::new(Job::default());
-    let (tx, rx) = mpsc::channel();
-    *job.input.lock().unwrap_or_else(PoisonError::into_inner) = Some(tx);
-    *job.queued.lock().unwrap_or_else(PoisonError::into_inner) = Some(rx);
-    *job.credit.lock().unwrap_or_else(PoisonError::into_inner) = wire::WINDOW;
-    running
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner)
-        .insert(id, Arc::clone(&job));
-    let output = Arc::clone(output);
-    let running = Arc::clone(running);
-    thread::spawn(move || {
-        match run_tunnel(&frame.payload, id, &output, &job) {
-            Ok(true) => {}
-            Ok(false) => {
-                let err = io::Error::new(io::ErrorKind::Interrupted, "cancelled");
-                let _ = reply(&output, id, Err(err));
-            }
-            Err(err) => {
-                let _ = reply(&output, id, Err(err));
-            }
-        }
-        job.cancel();
-        running
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .remove(&id);
-    });
-}
-
-/// 连接到目标地址并双向转发数据，收到远端 EOF 后应答 [`kind::OK`] 并等待写半部结束。
-/// 返回是否已回送过终结帧（[`kind::OK`]）；返回 `Ok(false)` 表示被取消、尚未回送终结帧。
-fn run_tunnel(payload: &[u8], id: u32, output: &Output, job: &Arc<Job>) -> io::Result<bool> {
-    let mut input = Reader::new(payload);
-    let host = std::str::from_utf8(input.bytes()?)
-        .map_err(|_| wire::invalid("host not utf-8"))?
-        .to_owned();
-    let port = u16::try_from(input.u32()?).map_err(|_| wire::invalid("port out of range"))?;
-    input.finish()?;
-
-    if job.cancelled.load(Ordering::Relaxed) {
-        return Ok(false);
-    }
-    let mut stream = connect_remote(&host, port)?;
-    let _ = stream.set_nodelay(true);
-    // Windows 上 `shutdown(Both)` 不一定唤醒阻塞中的 `recv`，设短超时以便及时感知取消。
-    let _ = stream.set_read_timeout(Some(Duration::from_millis(200)));
-    let mut write_half = stream.try_clone()?;
-    {
-        let mut slot = job.socket.lock().unwrap_or_else(PoisonError::into_inner);
-        *slot = Some(stream.try_clone()?);
-    }
-    if job.cancelled.load(Ordering::Relaxed) {
-        let _ = stream.shutdown(std::net::Shutdown::Both);
-        return Ok(false);
-    }
-
-    let rx = job
-        .queued
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner)
-        .take();
-    let writer = thread::spawn(move || {
-        if let Some(rx) = rx {
-            while let Ok(data) = rx.recv() {
-                if write_half.write_all(&data).is_err() {
-                    break;
-                }
-            }
-        }
-        let _ = write_half.shutdown(std::net::Shutdown::Write);
-    });
-
-    let mut buf = vec![0u8; TUNNEL_CHUNK];
-    let read_result = loop {
-        match stream.read(&mut buf) {
-            Ok(0) => {
-                let _ = reply(output, id, Ok(Vec::new()));
-                break Ok(true);
-            }
-            Ok(n) => {
-                if !tunnel_credit(job, n) {
-                    break Ok(false);
-                }
-                if let Err(err) = write_frame(output, kind::CHUNK, id, &buf[..n]) {
-                    break Err(err);
-                }
-            }
-            Err(err) if err.kind() == io::ErrorKind::Interrupted => continue,
-            Err(err)
-                if matches!(
-                    err.kind(),
-                    io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut
-                ) =>
-            {
-                if job.cancelled.load(Ordering::Relaxed) {
-                    break Ok(false);
-                }
-            }
-            Err(_) if job.cancelled.load(Ordering::Relaxed) => break Ok(false),
-            Err(err) => break Err(err),
-        }
-    };
-    if !matches!(read_result, Ok(true)) {
-        // 先关连接与输入通道让写线程立即退出，由调用方统一回送终结错误帧。
-        job.cancel();
-    }
-    // 远端关闭写半部（`OK`）后保留任务登记，等待客户端写完并发送 `INPUT_END` 或 `CANCEL`。
-    let _ = writer.join();
-    read_result
-}
-
-/// 解析并连接到远端 `host:port`（每个候选地址最多等待 [`TUNNEL_CONNECT_TIMEOUT`]）。
-fn connect_remote(host: &str, port: u16) -> io::Result<std::net::TcpStream> {
-    use std::net::{TcpStream, ToSocketAddrs};
-    let mut last_err = None;
-    for addr in (host, port).to_socket_addrs()? {
-        match TcpStream::connect_timeout(&addr, TUNNEL_CONNECT_TIMEOUT) {
-            Ok(stream) => return Ok(stream),
-            Err(err) => last_err = Some(err),
-        }
-    }
-    Err(last_err.unwrap_or_else(|| io::Error::new(io::ErrorKind::AddrNotAvailable, "no address")))
-}
-
-/// 隧道发送前等待对端流控额度，返回是否允许继续发送。
-fn tunnel_credit(job: &Job, bytes: usize) -> bool {
-    let mut credit = job.credit.lock().unwrap_or_else(PoisonError::into_inner);
-    while *credit < bytes && !job.cancelled.load(Ordering::Relaxed) {
-        credit = job
-            .granted
-            .wait(credit)
-            .unwrap_or_else(PoisonError::into_inner);
-    }
-    if job.cancelled.load(Ordering::Relaxed) {
-        return false;
-    }
-    *credit -= bytes;
-    true
 }
 
 #[cfg(test)]

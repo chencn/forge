@@ -2,11 +2,12 @@
 //! 列表，以及配置中的映射。
 
 use std::path::{Path, PathBuf};
+use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
 use winc_config::{RenderWhitespace, VimMapMode};
 use winc_core::{Lines, Selection};
-use winc_editor::DocumentId;
+use winc_editor::{DocumentId, editorconfig};
 use winc_i18n::t;
 use winc_vim::ex::{Completing, complete};
 use winc_vim::{AppCommand, HostOption, Listing, Mapped, Mapping, Mode, Prompt, Vim, notation};
@@ -14,7 +15,7 @@ use winit::keyboard::{Key, NamedKey};
 
 use super::shared;
 use crate::app::NoticeKind;
-use crate::app::{App, CloseRequest, Focus, PromptKind, SavePrompt};
+use crate::app::{App, CloseRequest, Focus, PromptKind, SavePrompt, UserEvent};
 use crate::field::TextField;
 use winc_keymap::Action;
 
@@ -39,8 +40,20 @@ pub(super) struct Line {
     recall: Option<(String, usize)>,
     /// 进行中的补全。
     completion: Option<Completion>,
+    /// 在后台列出的远端路径，读好后开始补全。
+    listing: Option<PathListing>,
     /// 是否已按下 `Ctrl-R`，等待寄存器名。
     register: bool,
+}
+
+/// 在后台为补全列出的远端路径，由 [`App::poll_vim_paths`] 取走。
+#[derive(Debug)]
+struct PathListing {
+    /// 按下补全键时输入条的文字，读好时已改变则丢弃结果。
+    text: String,
+    /// 被补全部分在 `text` 中的起点（字节偏移）。
+    start: usize,
+    candidates: mpsc::Receiver<Vec<String>>,
 }
 
 /// 输入条中进行中的补全。
@@ -57,8 +70,8 @@ struct Completion {
 }
 
 /// `:set` 改动过的选项在配置文件中的值：保存配置时写入这些值，改动只在本次运行中生效。
-#[derive(Debug, Default)]
-pub(super) struct Kept {
+#[derive(Debug, Clone, Default)]
+pub(crate) struct Kept {
     /// 是否显示行号。
     line_numbers: Option<Option<bool>>,
     /// 是否自动换行。
@@ -160,6 +173,50 @@ fn preview(text: &str) -> String {
     shown
 }
 
+/// 返回目录 `folder` 中名字以 `prefix` 开头的路径，写成以 `typed` 开头，按名字排序，取前
+/// [`MAX_PATHS`] 个。目录以 `/` 结尾。
+fn list_paths(folder: &Path, typed: &str, prefix: &str) -> Vec<String> {
+    let Ok(entries) = winc_backend::fs::read_dir(folder) else {
+        return Vec::new();
+    };
+    let matched: Vec<_> = entries
+        .filter_map(Result::ok)
+        .filter_map(|entry| {
+            let name = entry.name.clone().into_string().ok()?;
+            let hidden = name.starts_with('.') && !prefix.starts_with('.');
+            if !name.starts_with(prefix) || hidden {
+                return None;
+            }
+            Some((entry, name))
+        })
+        .collect();
+    // 各个符号链接指向的内容一次查完：远端的目录只需一次往返。
+    let links: Vec<PathBuf> = matched
+        .iter()
+        .filter(|(entry, _)| entry.kind.is_symlink())
+        .map(|(entry, _)| entry.path())
+        .collect();
+    let mut targets = winc_backend::fs::metadata_many(&links).into_iter();
+    let mut found: Vec<String> = matched
+        .into_iter()
+        .map(|(entry, name)| {
+            let is_dir = if entry.kind.is_symlink() {
+                targets
+                    .next()
+                    .and_then(Result::ok)
+                    .is_some_and(|meta| meta.is_dir())
+            } else {
+                entry.kind.is_dir()
+            };
+            let slash = if is_dir { "/" } else { "" };
+            format!("{typed}{name}{slash}")
+        })
+        .collect();
+    found.sort();
+    found.truncate(MAX_PATHS);
+    found
+}
+
 impl App {
     /// 输入条是否为 Vim 模式的命令行或查找。
     pub(crate) fn vim_prompt_open(&self) -> bool {
@@ -253,6 +310,7 @@ impl App {
             return false;
         };
         let ctrl = self.pointer.modifiers.control_key();
+        let mut remote = None;
         let handled = if std::mem::take(&mut line.register) {
             let name = base.chars().next().filter(|_| base.chars().count() == 1);
             if let Some(text) = name.and_then(|name| self.vim_insertion(name, ctrl)) {
@@ -270,7 +328,7 @@ impl App {
                     true
                 }
                 Key::Named(NamedKey::Tab) if self.bars.prompt_kind == PromptKind::VimCommand => {
-                    self.vim_complete(&mut line, self.pointer.modifiers.shift_key());
+                    remote = self.vim_complete(&mut line, self.pointer.modifiers.shift_key());
                     true
                 }
                 // 单独的修饰键不打断翻阅与补全。
@@ -278,12 +336,16 @@ impl App {
                 _ => {
                     line.recall = None;
                     line.completion = None;
+                    line.listing = None;
                     false
                 }
             }
         };
         if let Some(state) = &mut self.vim {
             state.line = line;
+        }
+        if let Some((text, start)) = remote {
+            self.vim_list_remote_paths(text, start);
         }
         handled
     }
@@ -330,8 +392,10 @@ impl App {
 
     /// 补全命令名、选项名或路径；连续按下时轮换候选，`back` 为真时取上一个。
     ///
-    /// 输入条的文字不是上一次补全的结果时重新开始补全。
-    fn vim_complete(&mut self, line: &mut Line, back: bool) {
+    /// 输入条的文字不是上一次补全的结果时重新开始补全。远端的路径不能在界面线程上列出，此时返回
+    /// 输入条的文字和被补全部分的起点，交给 [`App::vim_list_remote_paths`]。正在为同样的文字列出时
+    /// 返回 `None`，不重复列出。
+    fn vim_complete(&mut self, line: &mut Line, back: bool) -> Option<(String, usize)> {
         let text = (self.bars.goto_input.as_ref()).map_or(String::new(), |f| f.text().to_owned());
         let resumed = line.completion.take().filter(|last| last.shown == text);
         let (start, candidates, index) = match resumed {
@@ -341,12 +405,18 @@ impl App {
                 (last.start, last.candidates, (last.index + step) % count)
             }
             None => {
-                let Some(found) = complete(&text) else {
-                    return;
-                };
+                let found = complete(&text)?;
                 let partial = text.get(found.start..).unwrap_or("");
                 let candidates = match found.kind {
-                    Completing::Path => self.vim_paths(partial),
+                    Completing::Path => {
+                        let (folder, typed, prefix) = self.vim_paths_in(partial);
+                        if winc_backend::is_remote(&folder) {
+                            let listing = line.listing.as_ref();
+                            let started = listing.is_some_and(|listing| listing.text == text);
+                            return (!started).then_some((text, found.start));
+                        }
+                        list_paths(&folder, typed, prefix)
+                    }
                     Completing::Buffer => {
                         let names = self.editor.tabs().iter().map(|doc| doc.name());
                         let mut names: Vec<String> = names
@@ -359,16 +429,67 @@ impl App {
                     }
                     _ => found.candidates,
                 };
-                if candidates.is_empty() {
-                    return;
-                }
                 (found.start, candidates, 0)
             }
         };
-        let Some(kept) = text.get(..start) else {
+        self.vim_show_candidate(line, &text, start, candidates, index);
+        None
+    }
+
+    /// 在后台列出输入条文字 `text` 从 `start` 起的远端路径，结果由 [`App::poll_vim_paths`] 处理。
+    fn vim_list_remote_paths(&mut self, text: String, start: usize) {
+        let (folder, typed, prefix) = self.vim_paths_in(text.get(start..).unwrap_or(""));
+        let (typed, prefix) = (typed.to_owned(), prefix.to_owned());
+        let (sender, candidates) = mpsc::channel();
+        if let Some(state) = &mut self.vim {
+            state.line.listing = Some(PathListing {
+                text,
+                start,
+                candidates,
+            });
+        }
+        self.spawn_blocking_then(UserEvent::VimPathsListed, move || {
+            let _ = sender.send(list_paths(&folder, &typed, &prefix));
+        });
+    }
+
+    /// 收下后台列出的远端路径：输入条仍是命令行且文字没有变化时填入第一个候选。
+    pub(in crate::app) fn poll_vim_paths(&mut self) {
+        let Some(state) = &mut self.vim else {
             return;
         };
-        let shown = format!("{kept}{}", candidates[index]);
+        let Some(listing) = &state.line.listing else {
+            return;
+        };
+        let Ok(candidates) = listing.candidates.try_recv() else {
+            return;
+        };
+        let mut line = std::mem::take(&mut state.line);
+        if let Some(PathListing { text, start, .. }) = line.listing.take()
+            && self.bars.prompt_kind == PromptKind::VimCommand
+            && (self.bars.goto_input.as_ref()).is_some_and(|field| field.text() == text)
+        {
+            self.vim_show_candidate(&mut line, &text, start, candidates, 0);
+        }
+        if let Some(state) = &mut self.vim {
+            state.line = line;
+        }
+    }
+
+    /// 把输入条文字 `text` 从 `start` 起的部分换成第 `index` 个候选，并记入 `line`，没有候选时
+    /// 不做处理。
+    fn vim_show_candidate(
+        &mut self,
+        line: &mut Line,
+        text: &str,
+        start: usize,
+        candidates: Vec<String>,
+        index: usize,
+    ) {
+        let (Some(kept), Some(candidate)) = (text.get(..start), candidates.get(index)) else {
+            return;
+        };
+        let shown = format!("{kept}{candidate}");
         self.vim_line_set(&shown);
         line.completion = Some(Completion {
             start,
@@ -397,39 +518,19 @@ impl App {
         folder.map_or_else(|| path.to_path_buf(), |folder| folder.join(path))
     }
 
-    /// 返回以 `partial` 开头的路径，按名字排序，取前 [`MAX_PATHS`] 个；目录以 `/` 结尾。
-    pub(in crate::app) fn vim_paths(&self, partial: &str) -> Vec<String> {
-        let (folder, prefix) = match partial.rfind('/') {
-            Some(at) => (&partial[..=at], &partial[at + 1..]),
-            None => ("", partial),
-        };
-        let Ok(entries) =
-            winc_backend::fs::read_dir(self.vim_path(if folder.is_empty() { "." } else { folder }))
-        else {
-            return Vec::new();
-        };
-        let mut found: Vec<String> = entries
-            .filter_map(Result::ok)
-            .filter_map(|entry| {
-                let name = entry.name.clone().into_string().ok()?;
-                let hidden = name.starts_with('.') && !prefix.starts_with('.');
-                if !name.starts_with(prefix) || hidden {
-                    return None;
-                }
-                // 类别取自目录项，指向目录的符号链接再查一次。
-                let is_dir = entry.kind.is_dir()
-                    || entry.kind.is_symlink() && winc_backend::fs::is_dir(entry.path());
-                let slash = if is_dir { "/" } else { "" };
-                Some(format!("{folder}{name}{slash}"))
-            })
-            .collect();
-        found.sort();
-        found.truncate(MAX_PATHS);
-        found
+    /// 拆开要补全的路径 `partial`：所在的目录，其中到最后一个 `/` 为止的部分，以及之后的前缀。
+    fn vim_paths_in<'a>(&self, partial: &'a str) -> (PathBuf, &'a str, &'a str) {
+        let (typed, prefix) = partial.split_at(partial.rfind('/').map_or(0, |at| at + 1));
+        let folder = self.vim_path(if typed.is_empty() { "." } else { typed });
+        (folder, typed, prefix)
     }
 
-    /// 执行 Vim 层交给应用的命令。
+    /// 执行 Vim 层交给应用的命令，插件输入的按键不能执行的命令（见 [`App::code_refuses_vim`]）
+    /// 除外。
     pub(super) fn vim_run_app(&mut self, command: AppCommand) {
+        if self.code_refuses_vim(&command) {
+            return;
+        }
         let active = self.editor.active().map(|doc| doc.id);
         match command {
             AppCommand::Write { path: None, .. } => self.vim_save(),
@@ -447,11 +548,15 @@ impl App {
                 let dirty = self.editor.active().is_some_and(|doc| doc.is_dirty());
                 match (force, active, self.editor.active) {
                     (_, Some(id), _) if write && dirty => self.vim_save_then_close(id),
-                    (true, Some(id), _) => {
-                        self.discard_tab(id);
-                        self.relayout();
+                    // 只供该差异使用的文件文档一并关闭，其中未保存的修改同样丢弃，正在保存的除外。
+                    (true, Some(id), _) if !write => {
+                        let mut ids = vec![id];
+                        let mut sources = self.unused_diff_documents(&ids);
+                        sources.retain(|&id| !self.is_formatting(id) && !self.saving(id));
+                        ids.extend(sources);
+                        self.remove_tabs(&ids);
                     }
-                    (false, _, Some(index)) => self.close_tab(index),
+                    (_, _, Some(index)) => self.close_tab(index),
                     _ => {}
                 }
             }
@@ -473,8 +578,10 @@ impl App {
             AppCommand::New { path: None } => self.new_file(),
             AppCommand::BufferStep(step) => {
                 let count = self.editor.tab_count();
-                for _ in 0..step.unsigned_abs().min(count) {
-                    self.cycle_tab(step > 0);
+                if count > 0 {
+                    let current = self.editor.active.unwrap_or(0);
+                    let offset = step.rem_euclid(count as isize) as usize;
+                    self.activate_tab((current + offset) % count);
                 }
             }
             AppCommand::BufferNumber(number) => self.vim_activate(number.checked_sub(1)),
@@ -491,6 +598,8 @@ impl App {
             }
             AppCommand::List(listing) => self.vim_show_list(listing),
             AppCommand::Definition => self.go_to_definition(),
+            AppCommand::Rename => self.show_lsp_rename(),
+            AppCommand::Hover => self.show_lsp_hover(),
             AppCommand::SearchFiles => _ = self.run_action(Action::FindInFiles),
             AppCommand::OpenFile => self.vim_open_file(),
             AppCommand::NoHighlight => {
@@ -546,8 +655,38 @@ impl App {
         if !unknown && self.may_exist(&to) && !force {
             return self.flash(t!("editor-vim-file-exists"));
         }
+        // 界面线程不发出远端的请求：写到远端的在后台进行。
+        let remote = winc_backend::is_remote(&to);
         if doc.path.is_none() {
-            self.save_document(id, Some(to));
+            if remote {
+                let at = to.clone();
+                let find = move || {
+                    (
+                        winc_backend::fs::metadata(&at).ok(),
+                        editorconfig::lookup(&at),
+                    )
+                };
+                self.file_work(&to.clone(), find, move |app, (found, config)| {
+                    app.save_to_remote(id, to, found.as_ref(), config);
+                });
+            } else {
+                self.save_document(id, Some(to));
+            }
+            return;
+        }
+        if remote {
+            let write = match doc.copy_job() {
+                Ok(write) => write,
+                Err(error) => return self.vim_copy_written(to, Err(error)),
+            };
+            let at = to.clone();
+            self.file_work(
+                &to.clone(),
+                move || write(&at),
+                move |app, written| {
+                    app.vim_copy_written(to, written);
+                },
+            );
             return;
         }
         let private = self.is_user_config(&to);
@@ -557,8 +696,14 @@ impl App {
         let Some(doc) = self.vim_document() else {
             return;
         };
+        let written = doc.write_copy(&to, private);
+        self.vim_copy_written(to, written);
+    }
+
+    /// 文档的内容已写到 `to`，结果为 `written`：成功时更新文件树和文件表，并提示结果。
+    fn vim_copy_written(&mut self, to: std::path::PathBuf, written: std::io::Result<()>) {
         let name = winc_editor::display_name(&to).into_owned();
-        match doc.write_copy(&to, private) {
+        match written {
             Ok(()) => {
                 if let Some(workspace) = &mut self.editor.workspace {
                     workspace.refresh_paths(std::slice::from_ref(&to));
@@ -579,15 +724,20 @@ impl App {
 
     /// 保存文档 `id` 之后关闭其标签；保存没有完成（失败、冲突、取消选择路径）时不关闭。
     fn vim_save_then_close(&mut self, id: DocumentId) {
-        if self.closing_pending() {
+        if self.close_dialog_pending() || self.page_request_pending(id) {
             return;
         }
         self.wait_for_saves();
-        let request = CloseRequest::Tabs(vec![id]);
+        let request = CloseRequest::Tabs(self.editor.panes.focused, vec![id]);
         self.save_then_close(SavePrompt {
             request: Some(request),
-            dirty: vec![id],
-            keep: Vec::new(),
+            confirmed: Vec::new(),
+            dirty: vec![(
+                id,
+                self.editor
+                    .document(id)
+                    .map_or((0, 0), |d| self.close_revision(d)),
+            )],
         });
     }
 
@@ -641,6 +791,7 @@ impl App {
     /// 设置由应用保存的选项：改动只在本次运行中生效，配置文件中的值记在 [`Kept`] 里。
     pub(super) fn vim_set_option(&mut self, option: HostOption, value: usize) {
         let on = value != 0;
+        let diff = self.diff_active() || self.combined_active();
         let tab_width = self.editor.active_tab_width();
         let config = &mut self.config;
         let Some(kept) = self.vim.as_mut().map(|state| &mut state.kept) else {
@@ -653,8 +804,12 @@ impl App {
                 self.relayout();
             }
             HostOption::Wrap => {
-                kept.word_wrap.get_or_insert(config.word_wrap);
-                config.word_wrap = Some(on);
+                if diff {
+                    kept.word_wrap.get_or_insert(config.word_wrap);
+                    config.word_wrap = Some(on);
+                } else if let Some(doc) = self.editor.active_mut() {
+                    doc.set_word_wrap_override(Some(on));
+                }
                 self.word_wrap_changed();
             }
             HostOption::List => {
@@ -694,6 +849,31 @@ impl App {
         }
         if let Some(saved) = &mut kept.whitespace {
             std::mem::swap(saved, &mut config.render_whitespace);
+        }
+    }
+
+    /// 新窗口采用了窗口 `from` 的配置之后，沿用其中配置文件的内容和 `:set` 改动过的选项。
+    ///
+    /// 只在本次运行中生效的值和尚未写入文件的修改因此不会被当作配置文件的内容。
+    pub(crate) fn inherit_config(&mut self, from: &App) {
+        self.store.saved_config = from.store.saved_config.clone();
+        if let (Some(state), Some(from)) = (&mut self.vim, &from.vim) {
+            state.kept = from.kept.clone();
+        }
+    }
+
+    /// 返回 `:set` 改动过的选项在配置文件中的值，没有 Vim 状态时为空。
+    pub(crate) fn vim_kept(&self) -> Kept {
+        (self.vim.as_ref()).map_or_else(Kept::default, |state| state.kept.clone())
+    }
+
+    /// 采用另一窗口的配置之前，换成该窗口的 `kept`，使其与配置和配置文件的内容一致。
+    ///
+    /// 相对行号的值不在配置里，仍用本窗口的。
+    pub(crate) fn vim_sync_kept(&mut self, kept: Kept) {
+        if let Some(state) = &mut self.vim {
+            let relative = state.kept.relative;
+            state.kept = Kept { relative, ..kept };
         }
     }
 
@@ -748,7 +928,7 @@ impl App {
                 })
                 .collect(),
             Listing::Marks => {
-                let Some(doc) = self.editor.active() else {
+                let Some(doc) = self.vim_document().or(self.editor.active()) else {
                     return;
                 };
                 let text = doc.text();
@@ -781,20 +961,9 @@ impl App {
                 .collect(),
         };
         self.finish_name_input();
-        self.overlays.picker.places = None;
         self.overlays.picker.log_choices = None;
-        self.overlays.picker.branch_rows = None;
-        self.overlays.picker.location_rows = None;
-        self.overlays.picker.folders = false;
-        self.overlays.picker.recent_files = false;
-        self.overlays.picker.languages = false;
-        self.overlays.picker.wsl_distros = false;
         self.overlays.picker.tab_windows = None;
-        self.overlays.picker.snippets = false;
-        self.overlays.picker.python = None;
-        self.overlays.picker.notices = false;
-        self.overlays.picker.remote = None;
-        self.overlays.picker.vim_list = Some(VimList {
+        self.overlays.picker.mode = crate::app::workspace::picker::PickerMode::Vim(VimList {
             kind: listing,
             rows,
         });
@@ -813,7 +982,7 @@ impl App {
     /// 按查询筛选列表：名字或内容中含有查询的各行，不区分大小写。
     pub(in crate::app) fn vim_list_refresh(&mut self) {
         let needle = self.overlays.picker.input.text().to_lowercase();
-        let Some(list) = &self.overlays.picker.vim_list else {
+        let Some(list) = self.overlays.picker.vim_list() else {
             return;
         };
         let fits = |row: &VimRow| {
@@ -827,7 +996,7 @@ impl App {
     /// 选中列表中的一行：粘贴寄存器、跳转到标记或切换到文档。
     pub(in crate::app) fn vim_list_accept(&mut self) {
         let row = (self.overlays.picker.hits.get(self.overlays.picker.selected))
-            .and_then(|index| self.overlays.picker.vim_list.as_ref()?.rows.get(*index));
+            .and_then(|index| self.overlays.picker.vim_list()?.rows.get(*index));
         let Some(target) = row.map(|row| row.target) else {
             return;
         };
@@ -843,7 +1012,7 @@ impl App {
             }
         };
         for c in keys.into_iter().filter(|c| *c != ' ') {
-            self.vim_press(winc_vim::Key::char(c));
+            self.vim_press_as(winc_vim::Key::char(c), false);
         }
     }
 
@@ -915,6 +1084,14 @@ impl App {
             .collect()
     }
 
+    /// 丢弃未完成的按键和等待后续按键的映射，之后不会因超时再执行。
+    pub(in crate::app) fn vim_drop_pending(&mut self) {
+        if let Some(state) = &mut self.vim {
+            state.vim.cancel_pending();
+            state.map_deadline = None;
+        }
+    }
+
     /// 按键处理之后调用：状态机在等待映射的后续按键时记下超时的时刻。
     pub(super) fn vim_await_mapping(&mut self) {
         let wait = (shared().options.timeoutlen)
@@ -943,20 +1120,28 @@ impl App {
         if now < deadline {
             return Some(flash.map_or(deadline, |flash| flash.min(deadline)));
         }
+        // 焦点离开编辑区之后保存的按键在同步时丢弃。
+        self.vim_sync();
         let mut state = self.vim.take()?;
         state.map_deadline = None;
-        let lines = (self.editor.active()).map_or(0, |doc| doc.text().line_count());
-        let result = self.vim_with(&mut state, |vim, shared, host| vim.timeout(shared, host));
-        self.vim = Some(state);
-        if let Some(((), messages, deferred)) = result {
-            self.vim_after(lines, messages, deferred);
+        if state.vim.awaits_mapping() {
+            let lines = (self.editor.active()).map_or(0, |doc| doc.text().line_count());
+            let result = self.vim_with(&mut state, |vim, shared, host| {
+                vim.timeout(shared, host);
+                true
+            });
+            self.vim_finish(state, lines, result);
+        } else {
+            self.vim = Some(state);
         }
-        None
+        let state = self.vim.as_ref()?;
+        let flash = state.yanked.map(|(_, _, until)| until);
+        flash.into_iter().chain(state.map_deadline).min()
     }
 }
 
 /// 返回英文名或当前界面语言中的名称为 `name` 的命令，英文名优先，不区分大小写，不计末尾的省略号。
-fn named_action(name: &str) -> Option<Action> {
+pub(in crate::app) fn named_action(name: &str) -> Option<Action> {
     let plain = |name: &str| name.trim().trim_end_matches(['…', '.']).to_lowercase();
     let name = plain(name);
     let find = |of: fn(Action) -> &'static str| {

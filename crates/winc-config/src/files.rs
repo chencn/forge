@@ -4,6 +4,8 @@ use std::borrow::Cow;
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
+use crate::Json;
+use winc_backend::local::restore_permissions;
 pub use winc_backend::local::{create_temporary, replace_file, sync_dir, sync_file};
 
 /// 便携数据目录的名称，位于 `forge.exe` 所在的目录中（见 [`portable_dir`]）。
@@ -180,10 +182,48 @@ pub fn user_config_root() -> Option<PathBuf> {
     user_config_dir().and_then(|dir| dir.parent().map(Path::to_path_buf))
 }
 
+/// 记录标签和备份的路径。无法表示为字符串的路径保留本机的字节或宽字符。
+pub fn tab_path_json(path: &Path) -> Json {
+    if let Some(text) = path.to_str() {
+        return Json::String(text.to_owned());
+    }
+    #[cfg(unix)]
+    let units = path.as_os_str().as_encoded_bytes().iter().copied();
+    #[cfg(windows)]
+    let units = std::os::windows::ffi::OsStrExt::encode_wide(path.as_os_str());
+    let raw = units.map(|n| Json::Number(f64::from(n))).collect();
+    Json::object([(std::env::consts::FAMILY, Json::Array(raw))])
+}
+
+/// 读回 [`tab_path_json`] 记录的非空路径，仅在相同的系统系列上还原原始编码。
+pub fn read_tab_path(value: &Json) -> Option<PathBuf> {
+    if let Some(text) = value.as_str() {
+        return (!text.is_empty()).then(|| PathBuf::from(text));
+    }
+    #[cfg(unix)]
+    type Unit = u8;
+    #[cfg(windows)]
+    type Unit = u16;
+    let raw = value.get(std::env::consts::FAMILY)?.as_array()?;
+    let unit = |v: &Json| {
+        let n = v.as_number()?;
+        (n > 0.0 && n <= f64::from(Unit::MAX) && n.fract() == 0.0).then_some(n as Unit)
+    };
+    let units = raw.iter().map(unit).collect::<Option<Vec<_>>>()?;
+    if units.is_empty() {
+        return None;
+    }
+    #[cfg(unix)]
+    let name: std::ffi::OsString = std::os::unix::ffi::OsStringExt::from_vec(units);
+    #[cfg(windows)]
+    let name: std::ffi::OsString = std::os::windows::ffi::OsStringExt::from_wide(&units);
+    Some(PathBuf::from(name))
+}
+
 /// 规范化路径：解开符号链接、`.` 和 `..`，规则同 [`std::fs::canonicalize`]。
 ///
 /// Windows 上 [`std::fs::canonicalize`] 返回带 `\\?\` 前缀的路径：该前缀显示出来不直观，其他程序
-/// 可能不认。不需要该前缀也能表示时去掉它，规则见 `simplify_verbatim`。
+/// 可能不认。不需要该前缀也能表示时去掉它，规则见 [`simplify_verbatim`]。
 ///
 /// # Errors
 ///
@@ -205,8 +245,8 @@ pub fn canonicalize(path: impl AsRef<Path>) -> std::io::Result<PathBuf> {
 /// 去掉 Windows 路径中不必要的 `\\?\` 前缀，见 [`canonicalize`]；去掉后含义可能改变时原样返回。
 ///
 /// 网络路径换回 `\\服务器\共享`，盘符开头的路径去掉前缀；去掉后的路径不超过 `MAX_PATH`、各段不
-/// 以点或空格结尾时才去掉。
-fn simplify_verbatim(path: PathBuf) -> PathBuf {
+/// 以点或空格结尾时才去掉。不访问文件系统，路径不必存在。
+pub fn simplify_verbatim(path: PathBuf) -> PathBuf {
     /// 不带 `\\?\` 前缀时路径的最大长度（`MAX_PATH`，含结尾的 NUL）。
     const MAX_PATH: usize = 260;
     let Some(text) = path.to_str() else {
@@ -230,7 +270,7 @@ fn simplify_verbatim(path: PathBuf) -> PathBuf {
     let awkward = plain
         .split('\\')
         .any(|part| part.ends_with('.') || part.ends_with(' '));
-    if plain.len() >= MAX_PATH || awkward {
+    if awkward || plain.encode_utf16().count() >= MAX_PATH {
         return path;
     }
     PathBuf::from(plain)
@@ -248,20 +288,26 @@ pub(crate) fn write_atomic(path: &Path, text: &str) -> std::io::Result<()> {
     write_atomic_as(path, text.as_bytes(), false)
 }
 
-/// 同 [`write_atomic`]，但文件只有本人可以读写（Unix 上权限为 `0600`），无论原文件的权限如何：
-/// 用于含凭据的文件。权限在临时文件新建时就是 `0600`，改名之前其他用户读不到内容。
+/// 原子写入文件并限制为仅本人可读写（Unix 上权限为 `0600`），无论原文件的权限如何：
+/// 用于含凭据、匿名统计标识或风险清单缓存等文件。权限在临时文件新建时即设为 `0600`，改名之前
+/// 其他用户读不到内容；目录不存在时先创建，失败时删除临时文件。
 ///
 /// # Errors
 ///
-/// 同 [`write_atomic`]。
-pub(crate) fn write_private(path: &Path, contents: impl AsRef<[u8]>) -> std::io::Result<()> {
+/// 目录创建失败、临时文件写入或落盘失败、改名失败时返回对应的 `std::io::Error`。
+pub fn write_private(path: &Path, contents: impl AsRef<[u8]>) -> std::io::Result<()> {
     write_atomic_as(path, contents.as_ref(), true)
 }
 
 fn write_atomic_as(path: &Path, bytes: &[u8], private: bool) -> std::io::Result<()> {
     use std::io::Write;
 
-    let path = canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+    // 链接指向的文件尚不存在时写到它指向的位置，那里的目录也不存在时替换链接本身。
+    let path = canonicalize(path).unwrap_or_else(|_| {
+        winc_backend::fs::link_target(path)
+            .filter(|target| target.parent().is_some_and(Path::is_dir))
+            .unwrap_or_else(|| path.to_path_buf())
+    });
     let dir = path.parent().unwrap_or(Path::new("."));
     std::fs::create_dir_all(dir)?;
     let name = path
@@ -273,7 +319,7 @@ fn write_atomic_as(path: &Path, bytes: &[u8], private: bool) -> std::io::Result<
         file.write_all(bytes)?;
         sync_file(&file)?;
         if let Some(metadata) = existing.as_ref().filter(|_| !private) {
-            file.set_permissions(metadata.permissions())?;
+            restore_permissions(&file, metadata.permissions())?;
         }
         replace_file(&temp, &path)?;
         sync_dir(dir);

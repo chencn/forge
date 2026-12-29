@@ -72,6 +72,21 @@ impl Markdown {
     }
 }
 
+impl Block {
+    /// 这一块自身或其中任意一层的块是否满足 `wanted`，收起的折叠块同样查找。
+    pub fn any(&self, wanted: &dyn Fn(&Block) -> bool) -> bool {
+        let inner = |blocks: &[Block]| blocks.iter().any(|b| b.any(wanted));
+        wanted(self)
+            || match self {
+                Block::Quote(_, blocks)
+                | Block::Footnote(_, blocks)
+                | Block::Details { blocks, .. } => inner(blocks),
+                Block::List(_, items) => items.iter().any(|item| inner(&item.blocks)),
+                _ => false,
+            }
+    }
+}
+
 /// 返回 `blocks` 中各顶层块作为标题时的去重锚点（同名的第二个起加上 `-1`、`-2`）。
 pub(super) fn heading_keys(blocks: &[Block]) -> Vec<Option<String>> {
     let mut seen: HashMap<String, usize> = HashMap::new();

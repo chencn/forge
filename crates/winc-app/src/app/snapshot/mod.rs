@@ -15,7 +15,7 @@ use super::input::context_menu::MenuTarget;
 use super::*;
 use winc_layout::{
     RowAction, Setting, SettingsPage, SettingsPart, SidebarView, StepperParts, THEME_CHOICES,
-    icon_tile, row_actions, theme_tile,
+    row_actions, theme_tile,
 };
 
 mod editor;
@@ -305,6 +305,7 @@ pub(super) fn paint_once(app: &mut App) {
 fn draw(app: &mut App) {
     let mut renderer = app.frame.renderer.take().unwrap();
     app.declare_base(&mut renderer);
+    app.prepare_background_hover();
     renderer.draw(|frame| view::draw(app, frame));
     app.frame.renderer = Some(renderer);
 }
@@ -350,7 +351,8 @@ fn menu_commands(app: &App) -> Vec<(MenuCommand, bool)> {
                 crate::app::input::context_menu::MenuEntry::Grid(commands) => {
                     out.extend(commands.iter().map(|c| (*c, true)));
                 }
-                crate::app::input::context_menu::MenuEntry::Separator => {}
+                crate::app::input::context_menu::MenuEntry::Separator
+                | crate::app::input::context_menu::MenuEntry::Header(_) => {}
             }
         }
     }
@@ -534,13 +536,6 @@ fn settings_point(app: &App, part: SettingsPart) -> (f32, f32) {
                 Setting::LightTheme
             };
             theme_tile(layout.row(setting).unwrap().control, i)
-        }
-        SettingsPart::AppIcon(icon) => {
-            let i = winc_config::AppIcon::ALL
-                .iter()
-                .position(|&other| other == icon)
-                .unwrap();
-            icon_tile(layout.row(Setting::AppIcon).unwrap().control, i)
         }
         SettingsPart::KeySearch => app.keys_layout().header.search,
         SettingsPart::Record => app.keys_layout().header.record,

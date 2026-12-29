@@ -1,5 +1,6 @@
 //! 语言服务器会话管理中独立函数的测试。用到符号链接，只在 Unix 上编译。
 
+use super::receive::take_diagnostics;
 use super::*;
 
 /// 主目录是符号链接时同时给出链接写法和真实路径；不是链接时只有一种写法。

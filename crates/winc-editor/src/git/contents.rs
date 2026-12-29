@@ -29,7 +29,127 @@ pub enum VersionContent {
     Bytes(Vec<u8>),
 }
 
+/// 子模块在父仓库的 `HEAD`、暂存区和工作区中的提交号；对应版本中没有该子模块时为 `None`。
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct SubmoduleCommits {
+    /// 父仓库 `HEAD` 记录的 gitlink 提交号。
+    pub head: Option<String>,
+    /// 父仓库暂存区记录的 gitlink 提交号。
+    pub index: Option<String>,
+    /// 子模块工作区当前检出的提交号；子模块未初始化、目录不存在或还没有提交时为 `None`。
+    pub worktree: Option<String>,
+}
+
+/// 解析 `ls-tree -z` 或 `ls-files --stage -z` 的一条记录中的 gitlink 阶段与提交号。
+///
+/// 两种记录的字段顺序不同（`160000 commit <oid>\t路径` 与 `160000 <oid> <stage>\t路径`），
+/// 只有模式为 `160000` 且对象号合法的记录才返回。
+fn gitlink_record(record: &[u8]) -> Option<(Option<&[u8]>, String)> {
+    let meta = record.split(|b| *b == b'\t').next()?;
+    let mut fields = meta.split(|b| *b == b' ');
+    if fields.next()? != b"160000" {
+        return None;
+    }
+    let second = fields.next()?;
+    let third = fields.next()?;
+    let (oid, stage) = if second == b"commit" {
+        (third, None)
+    } else {
+        (second, Some(third))
+    };
+    let oid = std::str::from_utf8(oid).ok()?;
+    is_commit_hash(oid).then(|| (stage, oid.to_owned()))
+}
+
 impl Git {
+    /// 读取子模块 `path` 在父仓库 `HEAD`、暂存区和工作区中的提交号（见 [`SubmoduleCommits`]）。
+    ///
+    /// # Errors
+    ///
+    /// `git` 运行失败、超时或被取消时返回原因。
+    pub fn submodule_commits(
+        &self,
+        root: &Path,
+        path: &Path,
+        cancel: &Cancel,
+    ) -> Result<SubmoduleCommits, String> {
+        let relative = slash_path(root, path)?;
+        let head = if self.born(root, cancel) {
+            let args = ["--literal-pathspecs", "ls-tree", "-z", "HEAD", "--"];
+            self.gitlink(root, &args, &relative, cancel)?
+        } else {
+            None
+        };
+        let args = ["--literal-pathspecs", "ls-files", "--stage", "-z", "--"];
+        let index = self.gitlink(root, &args, &relative, cancel)?;
+        let worktree = self.submodule_head(path, cancel)?;
+        Ok(SubmoduleCommits {
+            head,
+            index,
+            worktree,
+        })
+    }
+
+    /// 返回子模块 `path` 在版本 `rev` 中记录的提交号，该版本中没有这个子模块时为 `None`。
+    ///
+    /// # Errors
+    ///
+    /// `git` 运行失败、超时或被取消时返回原因。
+    pub fn submodule_at(
+        &self,
+        root: &Path,
+        rev: &str,
+        path: &Path,
+        cancel: &Cancel,
+    ) -> Result<Option<String>, String> {
+        let args = ["--literal-pathspecs", "ls-tree", "-z", rev, "--"];
+        self.gitlink(root, &args, &slash_path(root, path)?, cancel)
+    }
+
+    /// 列出树或暂存区中 `relative` 的 gitlink 提交号；不是子模块或不存在时为 `None`。
+    fn gitlink(
+        &self,
+        root: &Path,
+        args: &[&str],
+        relative: &OsStr,
+        cancel: &Cancel,
+    ) -> Result<Option<String>, String> {
+        let mut command = self.command(root);
+        command.args(args).arg(relative);
+        let stdout = self.run(&mut command, SHOW_TIMEOUT, cancel)?;
+        let mut fallback = None;
+        for record in stdout
+            .split(|b| *b == 0)
+            .filter(|record| !record.is_empty())
+        {
+            if let Some((stage, oid)) = gitlink_record(record) {
+                // 冲突时 `ls-files --stage` 依次输出阶段 1/2/3，优先取正常条目（0）或我方（2）。
+                if matches!(stage, None | Some(b"0") | Some(b"2")) {
+                    return Ok(Some(oid));
+                }
+                fallback.get_or_insert(oid);
+            }
+        }
+        Ok(fallback)
+    }
+
+    /// 子模块工作区当前检出的提交号；没有子模块仓库（未初始化、空目录或目录不存在）或还没有
+    /// 提交时为 `None`。
+    fn submodule_head(&self, path: &Path, cancel: &Cancel) -> Result<Option<String>, String> {
+        if git_dir(path).is_none() {
+            return Ok(None);
+        }
+        let mut command = self.command(path);
+        command.args(["rev-parse", "--verify", "--quiet", "HEAD"]);
+        let output = process::run(&mut command, Vec::new(), SHOW_TIMEOUT, cancel)
+            .map_err(|e| describe(&e))?;
+        if !output.status.success() {
+            return Ok(None);
+        }
+        let oid = String::from_utf8_lossy(&output.stdout).trim().to_owned();
+        Ok((!oid.is_empty()).then_some(oid))
+    }
+
     /// 一次读取多个文件版本在仓库中保存的内容：`wanted` 的每一项是（版本，文件），结果按相同的
     /// 顺序；不套用检出时的转换（见模块说明）。
     ///

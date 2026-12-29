@@ -99,6 +99,19 @@ impl Rng {
     }
 }
 
+/// 快照创建后的编辑不能改变后台读取的文字和行列索引。
+#[test]
+fn snapshot_keeps_added_text_and_line_offsets() {
+    let (mut text, path) = open("snapshot", "甲乙".as_bytes());
+    text.replace(1, 0, "\n中");
+    let snapshot = text.try_clone().unwrap();
+    text.replace(0, 3, "新");
+    assert_eq!(whole(&snapshot), "甲\n中乙");
+    assert_eq!(snapshot.line_start(1), 2);
+    assert_eq!(whole(&text), "新乙");
+    std::fs::remove_file(path).unwrap();
+}
+
 #[test]
 fn random_edits_match_rope() {
     let content = sample(2000);
@@ -175,7 +188,7 @@ fn growing_files_extend_the_index() {
     let more = format!(" 接着写\n{}", sample(500));
     append(more.as_bytes());
     append(&"末".as_bytes()[..2]);
-    let added = large.grow().unwrap();
+    let (added, _) = large.grow().unwrap();
     expected.push_str(&more);
     assert_eq!(added as usize, more.chars().count());
     let rope = Rope::from_str(&expected);
@@ -186,7 +199,7 @@ fn growing_files_extend_the_index() {
 
     // 补全被截断的字「末」：接入索引。
     append(&"末".as_bytes()[2..]);
-    assert_eq!(large.grow(), Some(1));
+    assert_eq!(large.grow().map(|(added, _)| added), Some(1));
     expected.push('末');
     assert_eq!(whole(&large), expected);
     assert!(!large.original_changed());
@@ -225,7 +238,7 @@ fn rewritten_files_are_not_taken_for_appends() {
     let (mut large, path) = open("append", sample(2000).as_bytes());
     let mut file = File::options().append(true).open(&path).unwrap();
     file.write_all(b"tail\n").unwrap();
-    assert_eq!(large.grow(), Some(5));
+    assert_eq!(large.grow().map(|(added, _)| added), Some(5));
     assert!(whole(&large).ends_with("tail\n"));
 
     // 修改之后原文件又在末尾追加内容：不再接入索引，但片段引用的部分没有变化，仍然可以写出。

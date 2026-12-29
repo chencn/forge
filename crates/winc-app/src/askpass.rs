@@ -481,7 +481,7 @@ impl Listener {
     /// 返回传给 `git` 的 askpass 配置；无法取得当前程序的路径时返回 `None`。
     pub fn askpass(&self) -> Option<Askpass> {
         Some(Askpass {
-            program: std::env::current_exe().ok()?,
+            program: crate::shell_command::current_program().ok()?,
             endpoint: self.endpoint.clone(),
             credential_helper: self.kept.is_some(),
         })

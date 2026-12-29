@@ -38,9 +38,12 @@ impl Git {
             None => shell.find("git"),
         };
         let local = found.is_some();
-        // 仅在 WSL 中安装了 `git` 时仍然可用：发行版中的仓库使用发行版内的 `git`（`Git::at`）。
+        // 本机未安装 `git` 但存在远端（含 WSL、Docker）连接时仍构造客户端，由 `Git::reaches`
+        // 限制仅在远端仓库生效。
         let mut program = found
-            .or_else(|| crate::wsl::available().then(|| PathBuf::from("git.exe")))
+            .or_else(|| {
+                (!winc_backend::remote::connected().is_empty()).then(|| PathBuf::from("git"))
+            })
             .ok_or(Unavailable::NotInstalled)?;
         if cfg!(target_os = "macos") && program == Path::new("/usr/bin/git") {
             program = developer_tools_git().ok_or(Unavailable::NoDeveloperTools)?;
@@ -102,9 +105,9 @@ fn developer_tools_git() -> Option<PathBuf> {
     Some(resolved)
 }
 
-/// 仓库 `root` 的 `git` 是否在本机运行：远端主机和 WSL 发行版中的仓库使用各自系统中的 `git`。
+/// 仓库 `root` 的 `git` 是否在本机运行：远端主机（含 WSL、Docker）使用各自系统中的 `git`。
 pub fn runs_here(root: &Path) -> bool {
-    !winc_backend::is_remote(root) && crate::wsl::locate_here(root).is_none()
+    !winc_backend::is_remote(root)
 }
 
 /// 把 `program` 追加为 `command` 的凭据助手，排在用户配置的助手之后。

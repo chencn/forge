@@ -7,9 +7,11 @@
 // 伪终端、fork 和信号处理只能调用 libc。
 #![allow(unsafe_code)]
 
-use std::ffi::CString;
+use std::ffi::{CString, OsStr};
 use std::io;
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
+use std::os::unix::ffi::OsStrExt;
+use std::path::Path;
 use std::sync::atomic::{AtomicI32, Ordering};
 
 use winc_pty::protocol::Size;
@@ -41,14 +43,12 @@ pub struct Command<'a> {
     pub args: &'a [Vec<u8>],
     /// 工作目录。
     pub cwd: &'a [u8],
+    /// 无法进入工作目录时是否启动失败。为假时留在辅助进程的目录里启动。
+    pub require_cwd: bool,
     /// 环境变量，每项是（键，值）。
     pub env: &'a [(Vec<u8>, Vec<u8>)],
     /// 伪终端的初始尺寸。
     pub size: Size,
-    /// 启动前终端中已有预填内容（恢复的历史输出或横幅）：Unix 伪终端天然从当前光标继续输出，
-    /// 不使用该字段；保留与 Windows 实现一致的签名。
-    #[allow(dead_code)]
-    pub inherit_cursor: bool,
 }
 
 fn cstring(bytes: &[u8]) -> io::Result<CString> {
@@ -205,6 +205,7 @@ impl Pty {
                     slave.as_raw_fd(),
                     error_write.as_raw_fd(),
                     &cwd,
+                    command.require_cwd,
                     &program,
                     &argv_ptrs,
                     &env_ptrs,
@@ -217,11 +218,18 @@ impl Pty {
         let mut errno = [0u8; 4];
         let read = read_full(error_read.as_raw_fd(), &mut errno);
         if read == 4 {
-            // exec 失败，子进程已经 _exit，回收掉。
+            // 切换目录或执行程序失败，子进程已经退出，回收掉。
             let mut status = 0;
             // SAFETY: `pid` 是上面 `fork` 成功返回的子进程，还没有被回收；`status` 指向本地变量。
             unsafe { libc::waitpid(pid, &mut status, 0) };
-            return Err(io::Error::from_raw_os_error(i32::from_ne_bytes(errno)));
+            let error = io::Error::from_raw_os_error(i32::from_ne_bytes(errno));
+            // 必须进入的工作目录不存在时程序没有执行，错误的说明中写出该目录。
+            let cwd = Path::new(OsStr::from_bytes(command.cwd));
+            if command.require_cwd && !cwd.is_dir() {
+                let message = format!("{}: {error}", cwd.display());
+                return Err(io::Error::new(error.kind(), message));
+            }
+            return Err(error);
         }
         set_flags(master.as_raw_fd(), false, true)?;
         Ok(Pty { master, pid })
@@ -315,10 +323,10 @@ impl Pty {
         signal_group(self.pid, signal);
     }
 
-    /// 返回 shell 的退出码并回收子进程；还在运行时返回 `None`。
+    /// 返回 shell 的退出码和终止它的信号并回收子进程。还在运行时返回 `None`。
     ///
-    /// 被信号杀掉时退出码是 128 加信号编号。
-    pub fn try_wait(&self) -> Option<i32> {
+    /// 被信号杀掉时退出码是 128 加信号编号，信号编号同时单独给出。
+    pub fn try_wait(&self) -> Option<(i32, Option<u8>)> {
         let mut status = 0;
         // SAFETY: 只回收 `fork` 返回的这一个子进程，`status` 指向本地变量。
         let pid = unsafe { libc::waitpid(self.pid, &mut status, libc::WNOHANG) };
@@ -326,11 +334,12 @@ impl Pty {
             return None;
         }
         Some(if libc::WIFEXITED(status) {
-            libc::WEXITSTATUS(status)
+            (libc::WEXITSTATUS(status), None)
         } else if libc::WIFSIGNALED(status) {
-            128 + libc::WTERMSIG(status)
+            let signal = libc::WTERMSIG(status);
+            (128 + signal, u8::try_from(signal).ok())
         } else {
-            0
+            (0, None)
         })
     }
 
@@ -467,6 +476,7 @@ unsafe fn child(
     slave: RawFd,
     error: RawFd,
     cwd: &CString,
+    require_cwd: bool,
     program: &CString,
     argv: &[*const libc::c_char],
     env: &[*const libc::c_char],
@@ -500,9 +510,10 @@ unsafe fn child(
         if slave > 2 {
             libc::close(slave);
         }
-        // 目录不在了时留在辅助进程的目录里，shell 仍然可用。
-        libc::chdir(cwd.as_ptr());
-        libc::execve(program.as_ptr(), argv.as_ptr(), env.as_ptr());
+        // 交互式 shell 在目录消失后仍可使用，运行配置中的命令不能在其他目录中执行。
+        if libc::chdir(cwd.as_ptr()) == 0 || !require_cwd {
+            libc::execve(program.as_ptr(), argv.as_ptr(), env.as_ptr());
+        }
 
         let errno = *errno_location();
         let bytes = errno.to_ne_bytes();

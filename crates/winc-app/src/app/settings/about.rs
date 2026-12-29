@@ -60,7 +60,7 @@ impl App {
     /// 渲染并留存。
     pub(crate) fn product_logo(&mut self, size: u32) -> &[u8] {
         if self.settings.logo.as_ref().is_none_or(|&(s, _)| s != size) {
-            let rgba = super::app_icon::render(self.app_icon(), size);
+            let rgba = crate::app::setup::render_svg(crate::app::setup::ICON, size);
             self.settings.logo = Some((size, rgba));
         }
         self.settings.logo.as_ref().map_or(&[], |(_, rgba)| rgba)

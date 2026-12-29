@@ -21,7 +21,7 @@ impl App {
                 Ok(git) => git.last_message(root),
                 Err(_) => String::new(),
             };
-            let _ = sender.send(Outcome::LastMessage(message));
+            let _ = sender.send(Outcome::LastMessage(message, root.to_path_buf()));
         });
     }
 

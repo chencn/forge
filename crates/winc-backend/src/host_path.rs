@@ -91,7 +91,11 @@ pub fn windows_text(wire: &[u8]) -> Option<String> {
     let rest: Vec<&str> = segments.collect();
     let mut out = if is_drive(first) {
         format!("{}/", first.to_ascii_uppercase())
-    } else if first == "UNC" && rest.len() >= 2 {
+    } else if first == "UNC"
+        && rest.len() >= 2
+        && !matches!(rest[0], "." | ".." | "?")
+        && !matches!(rest[1], "." | "..")
+    {
         "//".to_owned()
     } else {
         return None;
@@ -107,7 +111,11 @@ pub fn from_windows_text(text: &str) -> Option<Vec<u8>> {
     let (head, rest) = if let Some(rest) = text.strip_prefix("//") {
         let mut parts = rest.splitn(3, '/');
         let (server, share) = (parts.next()?, parts.next()?);
-        if server.is_empty() || share.is_empty() {
+        if server.is_empty()
+            || share.is_empty()
+            || matches!(server, "." | ".." | "?")
+            || matches!(share, "." | "..")
+        {
             return None;
         }
         (
@@ -197,4 +205,18 @@ mod windows {
         }
         out.push_str(segment);
     }
+}
+
+#[cfg(test)]
+#[test]
+fn windows_text_rejects_device_and_verbatim_unc_servers() {
+    assert_eq!(windows_text(b"/UNC/./PIPE/foo"), None);
+    assert_eq!(windows_text(b"/UNC/?/C:/Windows"), None);
+    assert_eq!(windows_text(b"/UNC/../share/dir"), None);
+    assert_eq!(from_windows_text(r"\\.\PIPE\foo"), None);
+    assert_eq!(from_windows_text(r"\\?\C:\Windows"), None);
+    assert_eq!(
+        windows_text(b"/UNC/server/share/dir").as_deref(),
+        Some("//server/share/dir")
+    );
 }

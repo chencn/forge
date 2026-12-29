@@ -12,7 +12,7 @@ use super::tree::{Kind, Member, Node};
 /// 返回解析后的结构说明，内嵌文字无法解析时为 `null`。
 pub(super) fn root() -> &'static Json {
     static ROOT: OnceLock<Json> = OnceLock::new();
-    ROOT.get_or_init(|| Json::parse(super::SCHEMA).unwrap_or(Json::Null))
+    ROOT.get_or_init(|| Json::parse(&super::schema()).unwrap_or(Json::Null))
 }
 
 /// 一组同时适用的结构，例如定义本身与它的一个 `oneOf` 分支。

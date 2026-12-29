@@ -230,6 +230,19 @@ fn other_encodings_open_edit_and_save_back() {
 }
 
 #[test]
+fn switching_to_utf16_uses_a_bom() {
+    let dir = scratch("utf16-selection");
+    let path = dir.join("text.txt");
+    fs::write(&path, "Hello 中文\n").unwrap();
+    let mut doc = Document::open(DocumentId(1), path.clone()).unwrap();
+    assert!(doc.set_save_encoding(Encoding::Utf16Le));
+    doc.save().unwrap();
+    let bytes = fs::read(&path).unwrap();
+    assert!(bytes.starts_with(&[0xff, 0xfe]));
+    fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
 fn a_file_deleted_on_disk_is_not_saved_quietly() {
     let dir = scratch("deleted");
     let path = dir.join("a.txt");
@@ -279,7 +292,10 @@ fn conflicts_can_take_the_disk_version_or_keep_mine() {
     assert!(!doc.in_conflict());
     assert!(doc.check_overwrite());
     assert!(doc.in_conflict());
-    assert_eq!(doc.disk_text().unwrap(), "one\ntwo\nthree\nfour\n");
+    assert_eq!(
+        crate::saved_text(&path, doc.encoding).unwrap(),
+        "one\ntwo\nthree\nfour\n"
+    );
 
     // 后台读取期间文档又被编辑：读取结果与文档不再对应，不替换内容，冲突仍然保留。
     let take = doc.begin_take_disk_version().unwrap();
@@ -517,6 +533,35 @@ fn growing_files_only_read_what_was_added() {
     fs::remove_dir_all(&dir).unwrap();
 }
 
+/// 文件被重命名替换且新内容只是在原内容后追加时，文档记录的文件来源随之更新。
+#[cfg(unix)]
+#[test]
+fn appended_replacement_file_updates_the_recorded_source() {
+    use std::os::unix::fs::MetadataExt;
+
+    let dir = scratch("append-replaced");
+    let path = dir.join("a.txt");
+    fs::write(&path, "first\n").unwrap();
+    let mut doc = Document::open(DocumentId(1), path.clone()).unwrap();
+    let temporary = dir.join("a.txt.tmp");
+    fs::write(&temporary, "first\nsecond\n").unwrap();
+    fs::File::options()
+        .write(true)
+        .open(&temporary)
+        .unwrap()
+        .set_modified(SystemTime::now() + std::time::Duration::from_secs(5))
+        .unwrap();
+    fs::rename(&temporary, &path).unwrap();
+    assert_eq!(doc.sync_with_disk().unwrap(), DiskChange::Appended);
+    assert_eq!(doc.text_range(0, usize::MAX).unwrap(), "first\nsecond\n");
+    let current = fs::metadata(&path).unwrap();
+    assert_eq!(
+        doc.file_source(),
+        Some((path.as_path(), Some((current.dev(), current.ino()))))
+    );
+    fs::remove_dir_all(&dir).unwrap();
+}
+
 #[test]
 fn large_file_refuses_to_save_after_external_change() {
     let dir = scratch("large-ext");
@@ -529,6 +574,29 @@ fn large_file_refuses_to_save_after_external_change() {
     assert!(doc.save().is_err());
     assert_eq!(fs::read_to_string(&path).unwrap(), "changed");
     fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn a_background_save_does_not_mark_a_later_conversion_as_saved() {
+    use winc_backend::fs;
+
+    let dir = scratch("save-conversion");
+    let path = dir.join("lines.txt");
+    fs::write(&path, "a\nb\n").unwrap();
+    let mut doc = Document::open(DocumentId(1), path.clone()).unwrap();
+    let file = fs::open(&path, 0).unwrap().into_handle();
+    doc.text = Content::Large(Box::new(LargeText::open(file).unwrap()));
+    let job = doc.begin_save().unwrap().unwrap();
+    let converted = doc
+        .large_format_source()
+        .unwrap()
+        .convert_line_endings(LineEnding::CrLf, &Default::default())
+        .unwrap()
+        .unwrap();
+    assert!(doc.apply_formatted_large(doc.revision, converted, LineEnding::CrLf));
+    doc.finish_save(job.run()).unwrap();
+    assert!(doc.is_dirty());
+    fs::remove_all(&dir).unwrap();
 }
 
 #[test]
@@ -652,6 +720,14 @@ fn a_large_remote_file_reads_from_a_local_copy() {
     // 副本分块并行取回，写回的内容逐字节与原文相同。
     let saved = fs::read_to_string(&local).unwrap();
     assert!(saved == format!("yx{}尾部\n", line.repeat(count)));
+
+    // 远端的文件被其他程序修改后，后台保存不覆盖它，文档标记为冲突。
+    doc.execute(Command::Insert("z".into()), 10, 4);
+    fs::write(&local, "theirs\n").unwrap();
+    let job = doc.begin_save().unwrap().unwrap();
+    assert!(doc.finish_save(job.run()).is_err());
+    assert!(doc.is_dirty() && doc.in_conflict());
+    assert_eq!(fs::read_to_string(&local).unwrap(), "theirs\n");
 
     winc_backend::remote::disconnect(&target);
     winc_backend::remote::forbid_blocking();
@@ -801,5 +877,96 @@ fn oversized_edits_of_a_large_file_can_be_undone() {
     assert_eq!(doc.text().end_pos(), 0);
     doc.execute(Command::Undo, 10, 4);
     assert_eq!(doc.text().end_pos(), content.len());
+    fs::remove_dir_all(&dir).unwrap();
+}
+
+/// 联动范围内的输入与粘贴同步到另一处，连续键入合并为一次撤销且撤销后不残留多光标。
+#[test]
+fn linked_edit_mirrors_and_undoes_together() {
+    let mut doc = Document::from_text(DocumentId(1), "<div>a</div>\n");
+    doc.set_selections(vec![winc_core::Selection::point(4)], 0);
+    assert!(doc.set_linked(vec![1..4, 8..11], Some("[a-z]+")));
+    doc.execute(Command::Insert("x".into()), 10, 4);
+    doc.execute(Command::Insert("y".into()), 10, 4);
+    doc.execute(Command::Insert("w".into()), 10, 4);
+    assert_eq!(
+        doc.text().rope().unwrap().to_string(),
+        "<divxyw>a</divxyw>\n"
+    );
+    assert_eq!(doc.linked_ranges(), [1..7, 11..17]);
+    assert!(!doc.has_cursors());
+    doc.execute(Command::Paste("z".into()), 10, 4);
+    assert_eq!(
+        doc.text().rope().unwrap().to_string(),
+        "<divxywz>a</divxywz>\n"
+    );
+    assert!(!doc.has_cursors());
+    doc.execute(Command::Undo, 10, 4);
+    assert_eq!(
+        doc.text().rope().unwrap().to_string(),
+        "<divxyw>a</divxyw>\n"
+    );
+    assert!(!doc.has_cursors());
+    doc.execute(Command::Undo, 10, 4);
+    assert_eq!(doc.text().rope().unwrap().to_string(), "<div>a</div>\n");
+    assert!(!doc.has_cursors());
+    assert!(doc.set_linked(vec![1..4, 8..11], Some("[a-z]+")));
+    doc.execute(Command::Insert("1".into()), 10, 4);
+    assert!(doc.linked_ranges().is_empty());
+    doc.execute(Command::Undo, 10, 4);
+    assert_eq!(doc.text().rope().unwrap().to_string(), "<div>a</div>\n");
+    assert!(!doc.has_cursors());
+}
+
+/// 文件标签读入后原地恢复为插件页面时，此前移入文档的书签、断点和折叠块仍保留在编辑器状态中。
+#[test]
+fn restore_page_after_load_preserves_adopted_bookmarks_breakpoints_and_folds() {
+    let dir = scratch("restore-page-annotations");
+    let raw = dir.join("main.rs");
+    fs::write(&raw, "fn f() {\n    let a = 1;\n    let b = 2;\n}\n").unwrap();
+
+    let mut editor = crate::Editor::default();
+    let path = editor.document_path(&raw);
+    let mut marks = crate::Bookmarks::from_lines(vec![1]);
+    marks.set_breakpoints(vec![2]);
+    let folds = vec![(0, 2)];
+    editor.bookmarks.insert(path.clone(), marks.clone());
+    editor.folds.insert(path.clone(), folds.clone());
+
+    let index = editor.open(&path);
+    assert!(editor.bookmarks.is_empty() && editor.folds.is_empty());
+    assert_eq!(editor.documents[index].bookmarks(), &marks);
+    assert_eq!(editor.documents[index].folded(), folds);
+
+    assert!(editor.restore_page(index, "插件页面"));
+    assert_eq!(editor.all_bookmarks().get(&path), Some(&marks));
+    assert_eq!(editor.all_folds().get(&path), Some(&folds));
+
+    fs::remove_dir_all(&dir).unwrap();
+}
+
+/// 保存后磁盘 `mtime` 被透明加密驱动推进但解码出的内容、编码与换行均未变时，不触发重载，保留撤销历史。
+#[test]
+fn post_save_mtime_bump_with_identical_content_preserves_undo_history() {
+    let dir = scratch("post-save-mtime");
+    let path = dir.join("encrypted.c");
+    fs::write(&path, "int x = 1;\n").unwrap();
+
+    let mut doc = Document::open(DocumentId(1), path.clone()).unwrap();
+    doc.execute(Command::Insert("// header\n".into()), 10, 4);
+    doc.save().unwrap();
+
+    let later = SystemTime::now() + std::time::Duration::from_secs(10);
+    fs::File::options()
+        .write(true)
+        .open(&path)
+        .unwrap()
+        .set_modified(later)
+        .unwrap();
+
+    assert_eq!(doc.sync_with_disk().unwrap(), DiskChange::Unchanged);
+    doc.execute(Command::Undo, 10, 4);
+    assert_eq!(doc.text().rope().unwrap().to_string(), "int x = 1;\n");
+
     fs::remove_dir_all(&dir).unwrap();
 }

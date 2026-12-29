@@ -87,12 +87,13 @@ impl Cx<'_, '_> {
 
         // 时间轴：网格竖线和底部的刻度文字。
         let step = self.axis_step(g, t0, t1, width, s, look);
-        let format = g
-            .axis
-            .clone()
-            .unwrap_or_else(|| default_format(step).to_owned());
+        let base_format = g.axis.as_deref().unwrap_or_else(|| default_format(step));
+        let multi_day = g.axis.is_none()
+            && matches!(step, Step::Seconds(n) if n < DAY)
+            && t0.div_euclid(DAY) != t1.div_euclid(DAY);
         let mut grid = Vec::new();
         let mut t = first_tick(t0, step);
+        let mut prev_day = None;
         // 刻度数有上限，避免格式异常时无限循环。
         for _ in 0..200 {
             if t > t1 {
@@ -100,7 +101,13 @@ impl Cx<'_, '_> {
             }
             let x = x_of(t);
             grid.push(Stroke::Line(x, top, x, bottom + s * 0.3));
-            let label = self.label(&format_time(t, &format), s * 0.75, look.soft_text, s * 10.0);
+            let day = t.div_euclid(DAY);
+            let format = if multi_day && prev_day.replace(day) != Some(day) {
+                "%m-%d"
+            } else {
+                base_format
+            };
+            let label = self.label(&format_time(t, format), s * 0.75, look.soft_text, s * 10.0);
             self.put_label(&label, x, bottom + s * 0.5 + label.h / 2.0, out);
             t = next_tick(t, step);
         }

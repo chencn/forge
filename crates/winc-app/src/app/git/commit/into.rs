@@ -36,15 +36,16 @@ impl App {
         self.request_redraw();
     }
 
-    /// 提交成功以后：说明仍以 `fixup!`、`squash!` 开头时变基并入目标。
-    pub(in crate::app::git) fn finish_commit_into(&mut self, message: &str) {
+    /// 提交成功以后：说明仍以 `fixup!`、`squash!` 开头时变基并入目标，返回是否需要并入。
+    pub(in crate::app::git) fn finish_commit_into(&mut self, message: &str) -> bool {
         let Some(target) = self.git.commit.into.take() else {
-            return;
+            return false;
         };
-        self.git.commit.draft = None;
         let word = target.subject.split(' ').next().unwrap_or_default();
-        if message.starts_with(word) {
+        let folds = message.starts_with(word);
+        if folds {
             self.run_autosquash(target);
         }
+        folds
     }
 }

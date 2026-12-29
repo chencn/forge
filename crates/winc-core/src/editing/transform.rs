@@ -225,7 +225,11 @@ pub fn join_lines(text: &impl Lines, selection: Selection) -> Option<Transaction
     let mut seam = length;
     // 第一行去掉行尾空白后的长度：选区起点落在被去掉的空白里时退到这里。
     let kept = length;
+    // 修改只覆盖首行与末行之间的部分，两端不变的文字留在原处，其中的位置随之保持。
+    let head = joined.len();
+    let mut tail = (0, 0);
     for line in first + 1..=last {
+        tail = (0, 0);
         let content = text.line_content(line).slice().to_string();
         let rest = content.trim_start();
         if rest.is_empty() {
@@ -241,10 +245,12 @@ pub fn join_lines(text: &impl Lines, selection: Selection) -> Option<Transaction
             length += 1;
         }
         joined.push_str(rest);
-        length += rest.chars().count();
+        tail = (rest.len(), rest.chars().count());
+        length += tail.1;
     }
 
     let (start, end) = (text.line_start(first), text.line_end(last));
+    joined.truncate(joined.len() - tail.0);
     let after = if selection.is_empty() {
         Selection::point(start + seam)
     } else {
@@ -252,9 +258,9 @@ pub fn join_lines(text: &impl Lines, selection: Selection) -> Option<Transaction
     };
     Some(Transaction::new(
         vec![Change {
-            start,
-            removed: text.substring(start, end),
-            inserted: joined,
+            start: start + kept,
+            removed: text.substring(start + kept, end - tail.1),
+            inserted: joined.split_off(head),
         }],
         selection,
         after,
@@ -400,11 +406,18 @@ fn opener_of(close: char) -> Option<char> {
     }
 }
 
-/// 返回 `pos` 之前最近的、尚未闭合的左括号的位置；超出扫描预算时返回 `None`。
+/// 返回 `pos` 之前最近的、尚未闭合的左括号的位置，超出扫描预算或该括号在 `floor` 之前时返回
+/// `None`。
 ///
 /// 按行倒序扫描，不逐字符调用 `char_at`：大文件的每一行都要从磁盘读取并解码，逐字符调用会为
-/// 每个字符重新读取并解码所在行。每行的换行符同样计入 `SCAN_LIMIT` 的字符预算。
-fn enclosing_open(text: &impl Lines, pos: usize) -> Option<usize> {
+/// 每个字符重新读取并解码所在行。每行的换行符同样计入 `SCAN_LIMIT` 的字符预算。`quoted` 返回
+/// `true` 的括号不计。
+fn enclosing_open(
+    text: &impl Lines,
+    pos: usize,
+    floor: usize,
+    mut quoted: impl FnMut(usize, usize) -> bool,
+) -> Option<usize> {
     let mut closers: Vec<char> = Vec::new();
     let mut budget = SCAN_LIMIT;
     let (line, col) = text.pos_to_line_col(pos);
@@ -421,9 +434,15 @@ fn enclosing_open(text: &impl Lines, pos: usize) -> Option<usize> {
         };
         for (i, c) in (0..end).rev().zip(slice.chars_at(end).reversed()) {
             budget = budget.checked_sub(1)?;
+            if start + i < floor {
+                return None;
+            }
+            if !matches!(c, '(' | '[' | '{' | ')' | ']' | '}') || quoted(l, i) {
+                continue;
+            }
             if opener_of(c).is_some() {
                 closers.push(c);
-            } else if matches!(c, '(' | '[' | '{') {
+            } else {
                 match closers.last() {
                     Some(&close) if opener_of(close) == Some(c) => {
                         closers.pop();
@@ -433,6 +452,9 @@ fn enclosing_open(text: &impl Lines, pos: usize) -> Option<usize> {
                 }
             }
         }
+        if start <= floor {
+            return None;
+        }
     }
     None
 }
@@ -440,9 +462,15 @@ fn enclosing_open(text: &impl Lines, pos: usize) -> Option<usize> {
 /// 返回「转到括号」（`⇧⌘\`）的目标位置；找不到括号时返回 `None`。
 ///
 /// 光标紧邻括号时跳到配对的括号之前；不紧邻时跳到包住光标的左括号；外面没有括号时跳到之后的
-/// 第一个括号。
-pub fn jump_to_bracket(text: &impl Lines, pos: usize) -> Option<usize> {
-    if let Some((open, close)) = movement::matching_bracket(text, pos, SCAN_LIMIT) {
+/// 第一个括号。`quoted` 判断第几行第几列的括号是否位于注释或字符串中，这些括号不与代码中的括号
+/// 配对，也不会从别处跳到它们。
+pub fn jump_to_bracket(
+    text: &impl Lines,
+    pos: usize,
+    mut quoted: impl FnMut(usize, usize) -> bool,
+) -> Option<usize> {
+    let pair = movement::matching_code_bracket(text, pos, SCAN_LIMIT, &mut quoted);
+    if let Some((open, close)) = pair {
         let target = if pos == open || pos == open + 1 {
             close
         } else {
@@ -451,7 +479,7 @@ pub fn jump_to_bracket(text: &impl Lines, pos: usize) -> Option<usize> {
         // 空括号 `{}` 之间：光标两侧都紧邻括号，目标会与当前位置重合，此时改为跳到左括号。
         return Some(if target == pos { open } else { target });
     }
-    if let Some(open) = enclosing_open(text, pos) {
+    if let Some(open) = enclosing_open(text, pos, 0, &mut quoted) {
         return Some(open);
     }
     // 向后查找同样按行读取，理由与 `enclosing_open` 相同。
@@ -468,7 +496,7 @@ pub fn jump_to_bracket(text: &impl Lines, pos: usize) -> Option<usize> {
         };
         for (i, c) in slice.chars_at(skip).enumerate() {
             budget = budget.checked_sub(1)?;
-            if matches!(c, '(' | '[' | '{' | ')' | ']' | '}') {
+            if matches!(c, '(' | '[' | '{' | ')' | ']' | '}') && !quoted(l, skip + i) {
                 return Some(text.line_start(l) + skip + i);
             }
         }
@@ -479,8 +507,13 @@ pub fn jump_to_bracket(text: &impl Lines, pos: usize) -> Option<usize> {
 /// 返回扩大选区（`⌃⇧⌘→`）后的选区；已经是整个文件时返回 `None`。
 ///
 /// 依次扩大到光标所在的词、引号内的字符串、括号内的内容、所在的行和整个文件。字符串与括号各分
-/// 不含、含两侧符号两级，行分不含缩进、整行、含换行符三级。只按文本写法判断，不依赖语言服务。
-pub fn expand_selection(text: &impl Lines, selection: Selection) -> Option<Selection> {
+/// 不含、含两侧符号两级，行分不含缩进、整行、含换行符三级。`quoted` 判断第几行第几列是否位于注释
+/// 或字符串中，其中的括号只与同样位于其中的括号配对。
+pub fn expand_selection(
+    text: &impl Lines,
+    selection: Selection,
+    mut quoted: impl FnMut(usize, usize) -> bool,
+) -> Option<Selection> {
     let (from, to) = (selection.from(), selection.to());
     let wider = |&(a, b): &(usize, usize)| a <= from && to <= b && (a, b) != (from, to);
 
@@ -495,35 +528,57 @@ pub fn expand_selection(text: &impl Lines, selection: Selection) -> Option<Selec
             candidates.push((start, end));
         }
     }
-    candidates.extend(strings_around(text, from, to));
-    // 包住选区的括号对：选区超出内层括号对时（例如 `[a], [b]` 中选了中间的 `], [`），继续向外
-    // 查找。各层共用 `SCAN_LIMIT` 个字符的预算，按两个括号之间的距离扣除。
-    let mut at = from;
-    let mut budget = SCAN_LIMIT;
-    while let Some(open) = enclosing_open(text, at) {
-        let Some((first, close)) = movement::matching_bracket(text, open + 1, budget) else {
-            break;
-        };
-        budget = budget.saturating_sub(close.abs_diff(first));
-        // `matching_bracket` 先看左边、再看右边的字符：`open` 本身没有配对（括号还没写完）时，
-        // 该函数会改用右边紧邻的括号，配出来的不是 `open` 这一对，跳过它继续向外找。
-        if first != open {
-            at = open;
-            continue;
-        }
-        if close >= to {
-            candidates.push((open + 1, close));
-            candidates.push((open, close + 1));
-            break;
-        }
-        at = open;
+    let strings = strings_around(text, from, to);
+    candidates.extend(&strings);
+    let inner = candidates.len();
+    let (first, mut last) = (text.line_of(from), text.line_of(to));
+    // 选区以换行符结束时，结尾位于下一行行首，该行不在选区内。
+    if to > from && to == text.line_start(last) {
+        last -= 1;
     }
-    let (first, last) = (text.line_of(from), text.line_of(to));
     let indent = crate::text::leading_whitespace(text.line_content(first).slice());
     candidates.push((text.line_start(first) + indent, text.line_end(last)));
     candidates.push((text.line_start(first), text.line_end(last)));
     candidates.push((text.line_span(first).start, text.line_span(last).end));
     candidates.push((0, text.end_pos()));
+
+    // 括号对只有不宽于其余候选中最窄的一个时才会选中，更远处不必查找。
+    let width = (candidates.iter().filter(|c| wider(c))).map(|&(a, b)| b - a);
+    let width = width.min()?;
+    // 选区在注释内时，另外查找注释内的括号对。
+    let (line, col) = text.pos_to_line_col(from);
+    let at = col.min(
+        text.line_content(line)
+            .slice()
+            .len_chars()
+            .saturating_sub(1),
+    );
+    let commented = quoted(line, at)
+        .then(|| brackets_around(text, from, to, width, |line, col| !quoted(line, col)))
+        .flatten();
+    // 选区在字符串内时，字符串内的括号对优先，其余的括号对不计字符串和注释内的括号。
+    let string = (strings.first()).filter(|&&(a, b)| a <= from && to <= b);
+    let pair = string
+        .and_then(|&(a, b)| {
+            brackets_around(text, from, to, width.min(b - a), |_, _| false)
+                .filter(|&(open, close)| a <= open && close < b)
+        })
+        .or_else(|| {
+            // 最近一次读取的行及其中的字符串。
+            let mut read = (usize::MAX, Vec::new());
+            brackets_around(text, from, to, width, |line, col| {
+                if read.0 != line {
+                    let chars: Vec<char> = text.line_content(line).slice().chars().collect();
+                    read = (line, strings_in(&chars));
+                }
+                let next = read.1.partition_point(|&(_, close)| close <= col);
+                (read.1.get(next)).is_some_and(|&(open, _)| open <= col) || quoted(line, col)
+            })
+        });
+    let pairs = commented.into_iter().chain(pair);
+    let pairs = pairs.flat_map(|(open, close)| [(open + 1, close), (open, close + 1)]);
+    // 宽度相同时排在前面的优先。
+    candidates.splice(inner..inner, pairs);
 
     // 在所有比当前选区更宽的候选中取最窄的一个。
     candidates
@@ -531,6 +586,66 @@ pub fn expand_selection(text: &impl Lines, selection: Selection) -> Option<Selec
         .filter(wider)
         .min_by_key(|&(a, b)| b - a)
         .map(|(a, b)| Selection::new(a, b))
+}
+
+/// 返回包住 `from..to` 的最内层括号对中两个括号的位置，括号之间超过 `width` 个字符的括号对可能
+/// 不返回。`skip` 返回 `true` 的括号不计。
+fn brackets_around(
+    text: &impl Lines,
+    from: usize,
+    to: usize,
+    width: usize,
+    mut skip: impl FnMut(usize, usize) -> bool,
+) -> Option<(usize, usize)> {
+    // 括号对的左括号不早于此处。
+    let floor = to.saturating_sub(width.saturating_add(1));
+    // 从左括号到右括号的字符数，每行另计 1。
+    let (pair, missed) = scan_brackets(text, (from, to), floor, width.saturating_add(4), &mut skip);
+    if missed && pair.is_some() {
+        // 途中有左括号在限度内没有配对：它可能与更远处的括号配对，此时不再向外查找。
+        return scan_brackets(text, (from, to), 0, SCAN_LIMIT, &mut skip).0;
+    }
+    pair
+}
+
+/// 从 `from` 向外查找包住 `from..to` 的括号对，左括号不早于 `floor`，每次从左括号向后最多扫描
+/// `limit` 个字符。同时返回是否有左括号因 `limit` 没有找到配对。
+///
+/// 选区超出内层括号对时（例如 `[a], [b]` 中选了中间的 `], [`），继续向外查找。各层共用
+/// `SCAN_LIMIT` 个字符的预算，按两个括号之间的距离扣除。
+fn scan_brackets(
+    text: &impl Lines,
+    (from, to): (usize, usize),
+    floor: usize,
+    limit: usize,
+    skip: &mut impl FnMut(usize, usize) -> bool,
+) -> (Option<(usize, usize)>, bool) {
+    let mut at = from;
+    let mut budget = SCAN_LIMIT;
+    let mut missed = false;
+    while let Some(open) = enclosing_open(text, at, floor, &mut *skip) {
+        at = open;
+        let found = movement::matching_code_bracket(text, open + 1, budget.min(limit), &mut *skip);
+        // `matching_code_bracket` 先看左边、再看右边的字符：`open` 本身没有配对（括号还没写完）时，
+        // 该函数会改用右边紧邻的括号，配出来的不是 `open` 这一对，跳过它继续向外找。
+        if limit < budget && found.is_none_or(|(first, _)| first != open) {
+            missed = true;
+            continue;
+        }
+        let Some((first, close)) = found else {
+            let scanned = (text.end_pos() - (open + 1)).min(budget);
+            budget = budget.saturating_sub(scanned);
+            if budget == 0 {
+                break;
+            }
+            continue;
+        };
+        budget = budget.saturating_sub(close.abs_diff(first));
+        if first == open && close >= to {
+            return (Some((open, close)), missed);
+        }
+    }
+    (None, missed)
 }
 
 /// 返回交换光标两侧两个字素（`⌃T`）的事务。
@@ -792,26 +907,74 @@ fn strings_around(text: &impl Lines, from: usize, to: usize) -> Vec<(usize, usiz
     }
     let base = text.line_start(line);
     let chars: Vec<char> = text.line_content(line).slice().chars().collect();
+    (strings_in(&chars).into_iter())
+        .map(|(open, close)| (base + open, base + close + 1))
+        .filter(|&(a, b)| a <= from && to <= b)
+        .flat_map(|(a, b)| [(a + 1, b - 1), (a, b)])
+        .collect()
+}
+
+/// `chars[i]`（单引号）是否开启了一个单字符字面量（如 `'"'`、`'\''`）。
+fn is_char_literal(chars: &[char], i: usize) -> bool {
+    match (chars.get(i + 1), chars.get(i + 2), chars.get(i + 3)) {
+        (Some('\\'), Some(_), Some('\'')) => true,
+        (Some(&ch), Some('\''), _) => ch != '\\' && ch != '\'',
+        _ => false,
+    }
+}
+
+/// 返回一行 `chars` 中各个引号字符串左右引号的下标。没有右引号的不计入。
+fn strings_in(chars: &[char]) -> Vec<(usize, usize)> {
     let mut found = Vec::new();
     let mut open: Option<(usize, char)> = None;
     let mut escaped = false;
-    for (i, &c) in chars.iter().enumerate() {
+    // 未闭合的引号种类（bit 0: `"`，bit 1: `'`，bit 2: `` ` ``），回溯后跳过，确保 O(n)。
+    let mut unclosed = 0u8;
+    let quote_bit = |q: char| match q {
+        '"' => 1u8,
+        '\'' => 2u8,
+        _ => 4u8,
+    };
+    let mut i = 0;
+    while i < chars.len() {
+        let c = chars[i];
         match open {
             Some(_) if escaped => escaped = false,
             Some(_) if c == '\\' => escaped = true,
+            // 后面紧跟字母/下划线的单引号是生命周期（`'a`、`'_`），或空格/运算符后的字符字面量（`'"'`）。
+            Some((_, '\''))
+                if c == '\''
+                    && (chars
+                        .get(i + 1)
+                        .is_some_and(|&n| n.is_alphanumeric() || n == '_')
+                        || (i > 0
+                            && (chars[i - 1].is_whitespace()
+                                || matches!(chars[i - 1], '=' | '(' | '[' | ',' | ':'))
+                            && is_char_literal(chars, i))) =>
+            {
+                open = Some((i, c));
+            }
             Some((start, q)) if c == q => {
-                let (a, b) = (base + start, base + i + 1);
-                if a <= from && to <= b {
-                    found.push((a + 1, b - 1));
-                    found.push((a, b));
-                }
+                found.push((start, i));
                 open = None;
             }
             Some(_) => {}
             // 字母后面的撇号不是引号：`don't`、`it's`。
             None if c == '\'' && i > 0 && chars[i - 1].is_alphanumeric() => {}
-            None if matches!(c, '"' | '\'' | '`') => open = Some((i, c)),
+            None if matches!(c, '"' | '\'' | '`') && (unclosed & quote_bit(c)) == 0 => {
+                open = Some((i, c));
+            }
             None => {}
+        }
+        i += 1;
+        // 遇到行尾仍未闭合的引号（如单独的 Rust 生命周期 `'a`）：记为未闭合后从下一字符继续扫描，
+        // 避免吞掉同行后面的双引号字符串。
+        if i == chars.len()
+            && let Some((start, q)) = open.take()
+        {
+            unclosed |= quote_bit(q);
+            escaped = false;
+            i = start + 1;
         }
     }
     found

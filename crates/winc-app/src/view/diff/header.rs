@@ -26,33 +26,39 @@ pub(super) fn draw_banner(
     // 这一行字号不同的几段文字（提交号、说明、作者和时间、「返回日志」）共用说明的基线。
     let baseline = ui_baseline(app, bar, app.fonts.ui);
 
-    // 右端是「返回日志」。
-    let back_text = t!("git-log-diff-back");
-    let back_w = frame.measure(Font::ui(size), back_text) + 30.0;
-    let back = Rect::new(bar.right() - 10.0 - back_w, y, back_w, BUTTON);
+    // 右端是「返回日志」：日志已在底部面板展开可见时省略，避免冗余并留出更多说明宽度。
     let lit = |target| app.pointer.hover == Hover::Diff(target);
-    draw_button(frame, p, back, bar, lit(DiffTarget::BannerBack), false);
-    let ink = if lit(DiffTarget::BannerBack) {
-        p.text
+    let show_back = !(app.git.panel.docked && app.git.panel.open);
+    let right_limit = if show_back {
+        let back_text = t!("git-log-diff-back");
+        let back_w = frame.measure(Font::ui(size), back_text) + 30.0;
+        let back = Rect::new(bar.right() - 10.0 - back_w, y, back_w, BUTTON);
+        draw_button(frame, p, back, bar, lit(DiffTarget::BannerBack), false);
+        let ink = if lit(DiffTarget::BannerBack) {
+            p.text
+        } else {
+            p.text_muted
+        };
+        icons::chevron(
+            frame,
+            (back.x + 11.0, back.y + back.h / 2.0),
+            7.0,
+            Direction::Left,
+            ink,
+            back,
+        );
+        frame.text(
+            Font::ui(size),
+            (back.x + 20.0, baseline),
+            back_text,
+            ink,
+            back,
+        );
+        hits.push((back, DiffTarget::BannerBack));
+        back.x - 14.0
     } else {
-        p.text_muted
+        bar.right() - 12.0
     };
-    icons::chevron(
-        frame,
-        (back.x + 11.0, back.y + back.h / 2.0),
-        7.0,
-        Direction::Left,
-        ink,
-        back,
-    );
-    frame.text(
-        Font::ui(size),
-        (back.x + 20.0, baseline),
-        back_text,
-        ink,
-        back,
-    );
-    hits.push((back, DiffTarget::BannerBack));
     // 左端是文件栏的开关，在文件栏正上方：位置、画法与日志的分支面板开关相同，展开时按下。
     let toggle = Rect::new(bar.x + 8.0, y, BUTTON, BUTTON);
     // 按要切换到的状态画：收起途中按钮已经弹起，展开途中已经按下。
@@ -64,7 +70,7 @@ pub(super) fn draw_banner(
     hits.push((toggle, DiffTarget::FilesToggle));
 
     // 左边：图标、提交号、说明、作者和时间；放不下时从说明往后截短。
-    let clip = Rect::new(bar.x, bar.y, (back.x - 14.0 - bar.x).max(0.0), bar.h);
+    let clip = Rect::new(bar.x, bar.y, (right_limit - bar.x).max(0.0), bar.h);
     let x = toggle.right() + 10.0;
     icons::history(frame, (x + 6.0, bar.y + bar.h / 2.0), p.text_muted, clip);
     let x = x + 20.0;

@@ -8,10 +8,12 @@
 use winc_editor::git::merge::{AlignSegment, Conflict, Pick};
 use winc_i18n::t;
 
-use crate::app::git::merge::{MergePanes, MergeTarget, PANE_HEADER, PanesKind};
+use crate::app::diff::DIFF_HSCROLL;
+use crate::app::git::merge::{MergePanes, MergeTarget, PANE_HEADER, PANE_PAD, PanesKind};
 use crate::view::diff::draw_ribbon;
 use crate::view::editor::{blame_ages, draw_blame_cell};
 use crate::view::*;
+use winc_layout::hscrollbar_thumb;
 use winc_theme::DiffShade;
 
 /// 标记行上的按钮，从左到右排列；冲突序号以 `usize::MAX` 占位，绘制时替换为当前冲突的序号。
@@ -263,8 +265,6 @@ fn done_label(app: &App) -> &'static str {
     }
 }
 
-/// 三栏合并两侧行号与文字的间距（逻辑像素）。
-const PANE_PAD: f32 = 8.0;
 /// 底部操作栏按钮文字两侧的留白（逻辑像素）。
 const FOOTER_BUTTON_PAD: f32 = 12.0;
 
@@ -399,9 +399,14 @@ pub(in crate::view) fn draw_side_panes(app: &mut App, frame: &mut Frame<'_>) {
             start as f64 + fraction * (end as f64 - start as f64)
         });
         let doc = doc.id;
+        let selection = panes.selection;
+        let inline = &panes.inline;
         for side in 0..2 {
             let part = MergePanes::part_of(side);
             let blamed = panes.blamed[part];
+            let widest = panes.widest_units(side, app.editor.active_tab_width());
+            let scroll_x = &mut panes.scroll_x[side];
+            let side_sel = selection.filter(|s| s.side == side).map(|s| s.range);
             draw_side_pane(
                 app,
                 frame,
@@ -410,6 +415,10 @@ pub(in crate::view) fn draw_side_panes(app: &mut App, frame: &mut Frame<'_>) {
                 part,
                 blamed,
                 &mut panes.sides[side],
+                widest,
+                scroll_x,
+                side_sel,
+                &inline[side],
                 tops[side],
                 &spans[side],
                 &mut hits,
@@ -439,6 +448,10 @@ fn draw_side_pane(
     part: usize,
     blamed: bool,
     source: &mut winc_editor::diff_view::DiffSide,
+    widest_units: usize,
+    scroll_x: &mut f32,
+    selection: Option<(usize, usize)>,
+    inline: &[Option<winc_editor::diff_view::InlineMarks>],
     top: f64,
     spans: &[(&AlignSegment, (f32, f32))],
     hits: &mut Vec<(Rect, MergeTarget)>,
@@ -448,13 +461,17 @@ fn draw_side_pane(
     let ribbon = app.git.merge.ribbons[side];
     frame.surface(rect, p.editor_bg);
     frame.surface(ribbon, p.editor_bg);
-    let body_y = rect.y + PANE_HEADER;
-    let body = Rect::new(rect.x, body_y, rect.w, (rect.h - PANE_HEADER).max(0.0));
-    let clip = Rect::new(ribbon.x, body_y, ribbon.w, body.h);
+    let total = source.text.len_lines();
+    let layout = app.merge_side_layout(side, total, blamed);
+    let (body, blame_col, gutter, text) =
+        (layout.body, layout.blame_col, layout.gutter, layout.text);
+    let clip = Rect::new(ribbon.x, body.y, ribbon.w, body.h);
     let (ascent, descent) = (app.metrics.mono.ascent, app.metrics.mono.descent);
     let lh = app.fonts.line_height;
-    let total = source.text.len_lines();
-    let gutter_w = pane_gutter_width(app, total);
+    let cell = app.metrics.cell;
+    let max_x = app.merge_side_max_x(widest_units, text.w);
+    *scroll_x = scroll_x.clamp(0.0, max_x);
+    let scroll_x = *scroll_x;
     // 行号靠近中间一栏：左栏的行号在右侧，右栏的行号在左侧。
     let row_y = |line: usize| body.y + (line as f64 - top) as f32 * lh;
 
@@ -466,33 +483,6 @@ fn draw_side_pane(
             app.blame_of_key(key)
         })
         .flatten();
-    // 开着时留出追溯一栏，宽度与结果一栏的相同。
-    let blame_w = match blamed {
-        true => crate::app::git::blame::REVIEW_BLAME_W,
-        false => 0.0,
-    };
-    let (blame_col, gutter, text) = if side == 0 {
-        let blame_col = Rect::new(rect.right() - blame_w, body.y, blame_w, body.h);
-        let gutter = Rect::new(blame_col.x - gutter_w, body.y, gutter_w, body.h);
-        (
-            blame_col,
-            gutter,
-            Rect::new(rect.x, body.y, (gutter.x - rect.x).max(0.0), body.h),
-        )
-    } else {
-        let blame_col = Rect::new(rect.x, body.y, blame_w, body.h);
-        let gutter = Rect::new(blame_col.right(), body.y, gutter_w, body.h);
-        (
-            blame_col,
-            gutter,
-            Rect::new(
-                gutter.right(),
-                body.y,
-                (rect.right() - gutter.right()).max(0.0),
-                body.h,
-            ),
-        )
-    };
 
     // 各段的底色和连接带：左栏的连接带从该侧连接到结果，右栏的连接带从结果连接到该侧。
     // 「两侧都改过」的段是审阅出来的冲突解决结果，与冲突本身同样用醒目的颜色。
@@ -536,6 +526,21 @@ fn draw_side_pane(
     if first < end {
         app.caches.highlight_pending |= !source.highlighter.prepare(&source.text, end - 1);
     }
+    let sel_lines = selection.and_then(|(a, b)| {
+        let (a, b) = (a.min(b), a.max(b));
+        if a == b || total == 0 {
+            return None;
+        }
+        let a = a.min(source.text.len_chars());
+        let b = b.min(source.text.len_chars());
+        let l0 = source.text.char_to_line(a);
+        let l1 = source.text.char_to_line(b);
+        Some((
+            (l0, a - source.text.line_to_char(l0)),
+            (l1, b - source.text.line_to_char(l1)),
+        ))
+    });
+    let rule = winc_core::text::CellRule::new(tab_width, false);
     for line in first..end {
         let band = Rect::new(rect.x, row_y(line), rect.w, lh);
         let baseline = baseline_in(band, ascent, descent);
@@ -549,13 +554,55 @@ fn draw_side_pane(
             gutter,
         );
         crate::view::diff::line_chars(source, line, &mut chars);
+        let inline_hit = spans
+            .iter()
+            .enumerate()
+            .find(|(_, (s, _))| s.side.contains(&line))
+            .and_then(|(seg_idx, (segment, _))| {
+                let marks = inline.get(seg_idx)?.as_ref()?;
+                let line_marks = marks.old.get(line - segment.side.start)?;
+                (!line_marks.is_empty()).then_some((segment, line_marks))
+            });
+        let has_sel = sel_lines.is_some_and(|((l0, _), (l1, _))| line >= l0 && line <= l1);
+        if inline_hit.is_some() || has_sel {
+            let row_x = winc_core::text::RowX::of(&chars, 0, rule, winc_core::text::Gaps::NONE);
+            let axis = app.metrics.text_x(text.x + PANE_PAD - scroll_x);
+            // 与中间结果栏存在行内词级差异的修改段：绘制深色词级高亮。
+            if let Some((segment, line_marks)) = inline_hit {
+                let shade = if segment.resolved {
+                    conflict_shade(p)
+                } else {
+                    merged_shade(p, segment)
+                };
+                for mark in line_marks {
+                    if let Some(span) = winc_editor::diff_view::mark_span(&chars, mark) {
+                        let x0 = axis.x(row_x.x_of(span.start));
+                        let x1 = axis.x(row_x.x_of(span.end));
+                        let rect = Rect::new(x0, band.y + 2.0, (x1 - x0).max(2.0), lh - 4.0);
+                        frame.rect_clipped(rect, 3.0, shade.word, text);
+                    }
+                }
+            }
+            if let Some(((l0, c0), (l1, c1))) = sel_lines
+                && has_sel
+            {
+                let from = if line == l0 { c0 } else { 0 };
+                let to = if line == l1 { c1 } else { chars.len() + 1 };
+                let x0 = axis.x(row_x.x_of(from.min(chars.len())));
+                let x1 = axis.x(row_x.x_of(to.min(chars.len())))
+                    + if to > chars.len() { cell * 0.5 } else { 0.0 };
+                if x1 > x0 {
+                    frame.rect_clipped(Rect::new(x0, band.y, x1 - x0, lh), 0.0, p.selection, text);
+                }
+            }
+        }
         source.highlighter.tokens(&source.text, line, &mut tokens);
         crate::view::editor::draw_glyphs(
             app,
             frame,
             &chars,
             &tokens,
-            text.x + PANE_PAD,
+            text.x + PANE_PAD - scroll_x,
             baseline,
             tab_width,
             text,
@@ -613,7 +660,7 @@ fn draw_side_pane(
         hits.push((icons::line_button_rect(c).intersect(clip), target));
     }
 
-    // 文字和行号之间的分隔线。
+    // 文字和行号之间的分隔线；开启追溯栏时同时勾勒追溯栏边缘，使分栏边界清晰。
     let rule_x = if side == 0 {
         text.right()
     } else {
@@ -621,12 +668,26 @@ fn draw_side_pane(
     };
     let rule = p.separator.alpha(p.separator.a * 0.7);
     frame.rect(Rect::new(rule_x, body.y, 1.0, body.h), rule);
-}
+    if blamed {
+        let blame_edge = if side == 0 {
+            blame_col.x
+        } else {
+            blame_col.right()
+        };
+        frame.rect(
+            Rect::new(blame_edge, body.y, 1.0, body.h),
+            p.separator.alpha(p.separator.a * 0.5),
+        );
+    }
 
-/// 返回行数为 `total` 的一侧行号栏的宽度（逻辑像素）。
-fn pane_gutter_width(app: &App, total: usize) -> f32 {
-    let digits = total.to_string().len().max(2) as f32;
-    (digits * app.metrics.cell + PANE_PAD * 2.0).round()
+    // 横向滚动条：内容超出文字区宽度时在底部绘制细滑块，与编辑区一致。
+    let thumb = (max_x > 0.0)
+        .then(|| hscrollbar_thumb(text, scroll_x, text.w + max_x))
+        .flatten();
+    let look = app.scrollbar_look(DIFF_HSCROLL[side].0, doc.0, scroll_x, thumb.map(|_| text));
+    if let Some(thumb) = thumb {
+        draw_thumb(frame, &app.palette, thumb, look);
+    }
 }
 
 /// 绘制三栏合并的标题行和底部操作栏。
@@ -648,10 +709,8 @@ fn draw_merge_chrome(
 
     let review = panes.kind == PanesKind::Review;
     // 两侧的标题与代码左对齐，标题前的锁图标表示只读。
-    let code_x = [
-        left.x + PANE_PAD,
-        right.x + pane_gutter_width(app, panes.sides[1].text.len_lines()) + PANE_PAD,
-    ];
+    let right_layout = app.merge_side_layout_of(panes, 1);
+    let code_x = [left.x + PANE_PAD, right_layout.text.x + PANE_PAD];
     for (side, x) in code_x.into_iter().enumerate() {
         let rect = app.git.merge.pane_rects[side];
         icons::lock(frame, (x + 4.0, whole.y + whole.h / 2.0), p.text_dim, whole);

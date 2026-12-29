@@ -5,8 +5,11 @@
 //! 此窗口的标签中打开；按住 `⌥` 在新窗口打开，与开始页、项目名菜单中 `⌥` 的含义相同。开始页和
 //! 此面板中的同名目录按 [`parents`] 区分。
 
+use std::collections::BTreeMap;
+
 use super::*;
 use crate::app::input::palette::{matched, needle, rate};
+use crate::system::missing_recent;
 
 /// 返回最近目录 `folder` 在列表中显示的两部分：目录名，以及淡色显示的上级目录（用户主目录
 /// 缩写为 `~`）。
@@ -122,12 +125,17 @@ pub(crate) enum Recent<'a> {
 /// 对最近列表的一次修改，在做出的窗口执行后转给其他窗口。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum RecentChange {
-    /// 清空最近目录和最近文件。
+    /// 清空最近目录、最近文件和最近用过的命令。
     Clear,
     /// 移除一个目录。
     Folder(PathBuf),
     /// 移除一个文件。
     File(PathBuf),
+    /// 已不存在的最近目录和文件，各自带有检查之前的打开时间。
+    Missing {
+        folders: BTreeMap<PathBuf, Option<u64>>,
+        files: BTreeMap<PathBuf, Option<u64>>,
+    },
     /// 把目录（`.0`）的别名改为 `.1`，空白时清除。
     Alias(PathBuf, String),
     /// 置顶（`.1` 为真）或取消置顶目录（`.0`）。
@@ -140,6 +148,7 @@ impl RecentChange {
             Self::Clear => state.clear_recent(),
             Self::Folder(path) => state.remove_recent_folder(path),
             Self::File(path) => state.forget_file(path),
+            Self::Missing { folders, files } => state.remove_missing_recents(folders, files),
             Self::Alias(path, name) => state.set_recent_alias(path, name),
             Self::Pin(path, pinned) => state.set_recent_pinned(path, *pinned),
         }
@@ -153,9 +162,43 @@ pub(super) fn recent_time() -> u64 {
 }
 
 impl App {
-    /// 询问是否清空最近列表；列表已空时不做任何事。
+    /// 启动时在后台检查一次最近列表。和手动移除一样，合并写入并同步到其他窗口。
+    pub(crate) fn check_recent_paths(&mut self) {
+        let entries = |paths: &[PathBuf], folder: bool| {
+            paths
+                .iter()
+                .filter(|path| !folder || !self.state.recent_pinned(path))
+                .map(|path| (path.clone(), self.state.recent_opened(path, folder)))
+                .collect::<BTreeMap<_, _>>()
+        };
+        let mut folders = entries(&self.state.recent, true);
+        let mut files = entries(&self.state.recent_files, false);
+        if folders.is_empty() && files.is_empty() {
+            return;
+        }
+        let check = move || {
+            folders.retain(|path, _| missing_recent(path));
+            files.retain(|path, _| missing_recent(path));
+            (!folders.is_empty() || !files.is_empty())
+                .then_some(RecentChange::Missing { folders, files })
+        };
+        if let Some(proxy) = self.link.proxy.clone() {
+            winc_editor::background::spawn_blocking(move || {
+                if let Some(change) = check() {
+                    let _ = proxy.send_event(UserEvent::RecentChecked(change));
+                }
+            });
+        } else if let Some(change) = check() {
+            self.change_recent(change);
+        }
+    }
+
+    /// 询问是否清空最近列表和最近用过的命令，都为空时不做任何事。
     pub(in crate::app) fn ask_clear_recent(&mut self) {
-        if self.state.recent.is_empty() && self.state.recent_files.is_empty() {
+        if self.state.recent.is_empty()
+            && self.state.recent_files.is_empty()
+            && self.state.recent_commands().is_empty()
+        {
             return;
         }
         self.show_confirm(
@@ -166,7 +209,7 @@ impl App {
         );
     }
 
-    /// 清空最近列表（已确认）。
+    /// 清空最近列表和最近用过的命令（已确认）。
     pub(in crate::app) fn clear_recent(&mut self) {
         self.change_recent(RecentChange::Clear);
     }
@@ -188,7 +231,7 @@ impl App {
 
     /// 执行对最近列表的修改 `change` 并写入状态文件，再转给其他窗口（见
     /// [`Self::receive_recent_change`]）。
-    pub(super) fn change_recent(&mut self, change: RecentChange) {
+    pub(in crate::app) fn change_recent(&mut self, change: RecentChange) {
         self.drop_pending_recent(&change);
         let local = change.clone();
         self.update_state(move |state| local.apply(state));
@@ -211,7 +254,10 @@ impl App {
         match change {
             RecentChange::Clear => pending.clear(),
             RecentChange::File(file) => pending.retain(|(path, _)| path != file),
-            RecentChange::Folder(_) | RecentChange::Alias(..) | RecentChange::Pin(..) => {}
+            RecentChange::Folder(_)
+            | RecentChange::Missing { .. }
+            | RecentChange::Alias(..)
+            | RecentChange::Pin(..) => {}
         }
     }
 
@@ -222,7 +268,7 @@ impl App {
         self.set_hover(Hover::None);
         self.hits.start.clear();
         self.hits.picker_parts.clear();
-        if self.overlays.picker.open && self.overlays.picker.folders {
+        if self.overlays.picker.open && self.overlays.picker.folders() {
             self.picker_refresh();
             self.relayout();
         }
@@ -346,22 +392,14 @@ impl App {
     /// 第一条是上一次打开的目录，按 `⌃R` 再按回车即可切回；列表已经打开时，再按一次选中下一条。
     /// 没有打开目录时同样可用。
     pub(in crate::app) fn open_recent_folders(&mut self) {
-        if self.overlays.picker.open && self.overlays.picker.folders {
+        if self.overlays.picker.open && self.overlays.picker.folders() {
             self.picker_move(true);
             return;
         }
         self.finish_name_input();
-        self.overlays.picker.places = None;
-        self.overlays.picker.branch_rows = None;
-        self.overlays.picker.location_rows = None;
-        self.overlays.picker.remote = None;
-        self.overlays.picker.languages = false;
-        self.overlays.picker.wsl_distros = false;
-        self.overlays.picker.snippets = false;
-        self.overlays.picker.python = None;
-        self.overlays.picker.notices = false;
-        self.overlays.picker.recent_files = false;
-        self.overlays.picker.folders = true;
+        self.overlays.picker.mode = crate::app::workspace::picker::PickerMode::Folders;
+        self.overlays.picker.log_choices = None;
+        self.overlays.picker.tab_windows = None;
         self.overlays.picker.open = true;
         self.overlays.picker.doc = self.editor.active().map(|d| d.id);
         self.overlays.picker.input.set_text("");
@@ -378,7 +416,7 @@ impl App {
     /// 本窗口中打开过的文件同样列出；当前目录之外的文件不列出，它们在「打开最近的项目」中。
     /// 列表已经打开时再执行一次选中下一条，同「打开最近的项目」。
     pub(in crate::app) fn open_recent_files(&mut self) {
-        if self.overlays.picker.open && self.overlays.picker.recent_files {
+        if self.overlays.picker.open && self.overlays.picker.recent_files() {
             self.picker_move(true);
             return;
         }

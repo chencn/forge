@@ -7,7 +7,9 @@ use super::*;
 impl App {
     /// 从终端启动时沿用进程环境。图形界面启动时由登录 shell 提供 SSH 代理套接字。
     pub(super) fn waiting_for_agent(&self) -> bool {
-        cfg!(unix) && !self.format.formatter.is_ready() && std::env::var_os("TERM").is_none()
+        cfg!(unix)
+            && !self.format.formatter.is_ready()
+            && !winc_editor::shell::started_from_terminal()
     }
 
     /// 在远端主机的主目录 `home`（虚拟路径）新建终端标签，不打开目录。

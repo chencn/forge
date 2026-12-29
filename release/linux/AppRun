@@ -2,4 +2,6 @@
 set -eu
 appdir="$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)"
 export LD_LIBRARY_PATH="$appdir/usr/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+# zsh 把环境变量 ARGV0 用作其中每个外部命令的 argv[0]，不能传给终端。
+unset ARGV0
 exec "$appdir/usr/bin/winc" "$@"

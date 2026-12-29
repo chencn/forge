@@ -185,10 +185,11 @@ impl App {
         policy.excluded_roots().any(|root| path.starts_with(root))
     }
 
-    /// 开关语言服务器模块后更新本窗口。
+    /// 语言服务器变为可用或不可用后更新本窗口。
     ///
-    /// 关闭时停止全部服务器，收起启用提示，并清除查找结果和本窗口服务器的已询问记录。开启时重新
-    /// 查找已打开的文档，无需重新打开文件即可给出启用提示或自动启动。
+    /// 不可用时不再使用各服务器，设置中写明关闭时停止全部服务器。同时收起启用
+    /// 提示，并清除查找结果和本窗口服务器的已询问记录。可用时重新查找已打开的文档，无需重新打开
+    /// 文件即可给出启用提示或自动启动。
     pub(in crate::app) fn lsp_module_changed(&mut self) {
         if self.lsp_enabled() {
             self.link.shared.lsp.borrow_mut().forget_exited();
@@ -202,7 +203,12 @@ impl App {
         self.close_problems_tab();
         self.lsp.projects = Default::default();
         self.lsp.manifests.fixes = Default::default();
-        self.stop_all_lsp();
+        // 设置中写明的关闭用于全部窗口，插件可以只在本窗口的项目中关闭。
+        if self.config.lsp_enabled == Some(false) {
+            self.stop_all_lsp();
+        } else {
+            self.leave_lsp();
+        }
         self.close_lsp_installs(|_| true);
         self.discard_lsp_installs();
         self.reset_lsp_settings();
@@ -248,14 +254,20 @@ impl App {
     /// 只清除指定文档的查找结果，保留其他文档共用的服务器。
     pub(super) fn reprobe_lsp_documents(&mut self, ids: Vec<DocumentId>) {
         let mut unused = std::collections::HashSet::new();
+        let mut waiting = Vec::new();
         for &id in &ids {
             if let Some(probe) = self.lsp.probes.remove(&id) {
                 unused.extend(probe.keys().cloned());
             }
-            self.lsp.pending.remove(&id);
+            let lookup = self.lsp.pending.remove(&id).filter(|lookup| lookup.waiting);
+            waiting.extend(lookup.map(|lookup| (id, lookup.request)));
         }
         self.sync_lsp_documents();
         self.release_unused_lsp(unused);
+        // 等待官方插件的查找保留用户启动服务器的要求。
+        for (id, request) in waiting {
+            self.probe_lsp_requested(id, request);
+        }
         for id in ids {
             self.probe_lsp(id, false);
         }

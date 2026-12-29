@@ -32,6 +32,82 @@ const ICON_FILES: &[&str] = &[
 pub(in crate::app) const ICON_EXTENSIONS: &[&str] =
     &["svg", "png", "webp", "jpg", "jpeg", "gif", "bmp", "ico"];
 
+/// 内置可选的项目图标（直接复用 `cpui-icons`，8×6 共 48 个常用项目徽章图标）。
+pub(crate) const BUILTIN_PROJECT_ICONS: &[cpui_icons::IconName] = &[
+    cpui_icons::IconName::Rocket,
+    cpui_icons::IconName::Code,
+    cpui_icons::IconName::Terminal,
+    cpui_icons::IconName::Database,
+    cpui_icons::IconName::Server,
+    cpui_icons::IconName::Globe,
+    cpui_icons::IconName::Cloud,
+    cpui_icons::IconName::Cpu,
+    cpui_icons::IconName::Layers,
+    cpui_icons::IconName::Cube,
+    cpui_icons::IconName::Package,
+    cpui_icons::IconName::Containers,
+    cpui_icons::IconName::GitBranch,
+    cpui_icons::IconName::GitMerge,
+    cpui_icons::IconName::Plug,
+    cpui_icons::IconName::Modules,
+    cpui_icons::IconName::Bug,
+    cpui_icons::IconName::Flask,
+    cpui_icons::IconName::Wrench,
+    cpui_icons::IconName::Hammer,
+    cpui_icons::IconName::Gear,
+    cpui_icons::IconName::Shield,
+    cpui_icons::IconName::ShieldCheck,
+    cpui_icons::IconName::Key,
+    cpui_icons::IconName::Laptop,
+    cpui_icons::IconName::Smartphone,
+    cpui_icons::IconName::Monitor,
+    cpui_icons::IconName::HardDrive,
+    cpui_icons::IconName::Wifi,
+    cpui_icons::IconName::Camera,
+    cpui_icons::IconName::Headphones,
+    cpui_icons::IconName::Music,
+    cpui_icons::IconName::Palette,
+    cpui_icons::IconName::Brush,
+    cpui_icons::IconName::PenTool,
+    cpui_icons::IconName::Building,
+    cpui_icons::IconName::Home,
+    cpui_icons::IconName::Map,
+    cpui_icons::IconName::Compass,
+    cpui_icons::IconName::Flag,
+    cpui_icons::IconName::Flame,
+    cpui_icons::IconName::Zap,
+    cpui_icons::IconName::Star,
+    cpui_icons::IconName::Heart,
+    cpui_icons::IconName::Sparkle,
+    cpui_icons::IconName::Lightbulb,
+    cpui_icons::IconName::Leaf,
+    cpui_icons::IconName::Coffee,
+];
+
+/// 把 `cpui-icons` 图标与徽章前景/背景色合成为 `.winc/icon.svg` 原文。
+pub(crate) fn builtin_icon_svg(
+    icon: cpui_icons::IconName,
+    background: cpui_render::Color,
+    foreground: cpui_render::Color,
+) -> String {
+    let mut raw = String::new();
+    let _ = icon.write_svg(&mut raw);
+    let inner = raw
+        .find('>')
+        .and_then(|start| raw.strip_suffix("</svg>").map(|s| &s[start + 1..]))
+        .unwrap_or("");
+    let hex = |c: cpui_render::Color| {
+        let ch = |v: f32| (v.clamp(0.0, 1.0) * 255.0).round() as u8;
+        format!("#{:02x}{:02x}{:02x}", ch(c.r), ch(c.g), ch(c.b))
+    };
+    format!(
+        r#"<svg xmlns="http://www.w3.org/2000/svg" width="32" height="32" viewBox="0 0 32 32"><rect width="32" height="32" fill="{}"/><g transform="translate(6 6) scale(0.833333)" fill="none" stroke="{}" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">{}</g></svg>"#,
+        hex(background),
+        hex(foreground),
+        inner,
+    )
+}
+
 /// 项目图标文件的最大字节数（1 MiB）；超过时忽略，避免解析仓库中的超大文件。
 const ICON_MAX_BYTES: u64 = 1 << 20;
 
@@ -148,6 +224,19 @@ fn remove_project_icons(root: &Path, keep: Option<&str>) -> Result<(), String> {
     Ok(())
 }
 
+/// 把 `bytes` 保存为目录 `root` 下的 `.winc/<name>`，写好之后才移除其他格式的旧图标。
+fn save_project_icon(root: &Path, name: &str, bytes: &[u8]) -> Result<(), String> {
+    let options = winc_backend::fs::SaveOptions {
+        in_memory: true,
+        ..Default::default()
+    };
+    winc_backend::fs::save(root.join(".winc").join(name), &options, |out| {
+        out.write_all(bytes)
+    })
+    .map_err(|error| error.to_string())?;
+    remove_project_icons(root, Some(name))
+}
+
 /// 把 `source` 作为项目 `root` 的图标保存到 `.winc/icon.<扩展名>`，并移除其他格式的旧图标。
 fn write_project_icon(root: &Path, source: &Path) -> Result<(), String> {
     let ext = source
@@ -160,12 +249,7 @@ fn write_project_icon(root: &Path, source: &Path) -> Result<(), String> {
         .map(|_| ())
         .map_err(|error| t!("preview-image-decode-failed", error = error))?;
     let bytes = winc_backend::fs::read(source).map_err(|error| error.to_string())?;
-    let dir = root.join(".winc");
-    winc_backend::fs::create_dir_all(&dir).map_err(|error| error.to_string())?;
-    let target = format!("icon.{ext}");
-    remove_project_icons(root, Some(&target))?;
-    winc_backend::fs::write(dir.join(&target), bytes).map_err(|error| error.to_string())?;
-    Ok(())
+    save_project_icon(root, &format!("icon.{ext}"), &bytes)
 }
 
 /// 把 `picture` 渲染为方形 `size`×`size` 的像素，按比例居中放入并裁出圆角。
@@ -321,6 +405,238 @@ impl App {
         let source = source.to_path_buf();
         self.run_project_icon_task(move |root| write_project_icon(&root, &source));
     }
+}
+
+/// 项目图标选择对话框的状态：当前选中的内置图标下标和徽章色板下标。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct ProjectIconDialog {
+    pub(crate) icon: usize,
+    pub(crate) color: usize,
+}
+
+/// 项目图标选择对话框中各个交互元素的命中矩形。
+pub(crate) struct ProjectIconLayout {
+    pub(crate) panel: Rect,
+    pub(crate) close: Rect,
+    pub(crate) preview: Rect,
+    pub(crate) colors: [Rect; winc_config::BADGE_COLORS],
+    pub(crate) grid_box: Rect,
+    pub(crate) icons: Vec<Rect>,
+    pub(crate) choose_file: Rect,
+    pub(crate) cancel: Rect,
+    pub(crate) apply: Rect,
+}
+
+const GRID_COLS: usize = 8;
+const GRID_ROWS: usize = 6;
+
+impl ProjectIconLayout {
+    pub(crate) fn compute(window: Rect) -> Self {
+        let pad = 14.0;
+        let grid_pad = 6.0;
+        let cell_w = 34.0;
+        let cell_h = 30.0;
+        let gap = 4.0;
+        let inner_grid_w = GRID_COLS as f32 * cell_w + (GRID_COLS - 1) as f32 * gap;
+        let inner_grid_h = GRID_ROWS as f32 * cell_h + (GRID_ROWS - 1) as f32 * gap;
+        let grid_box_w = inner_grid_w + grid_pad * 2.0;
+        let grid_box_h = inner_grid_h + grid_pad * 2.0;
+        let w = grid_box_w + pad * 2.0;
+        let header_h = 20.0;
+        let preview_h = 32.0;
+        let footer_h = 26.0;
+        let h = pad + header_h + 10.0 + preview_h + 10.0 + grid_box_h + 12.0 + footer_h + pad;
+        let x = ((window.w - w) / 2.0).max(16.0).round();
+        let y = ((window.h - h) / 2.0).max(24.0).round();
+        let panel = Rect::new(x, y, w, h);
+
+        let close = Rect::new(panel.right() - pad - 20.0, y + pad, 20.0, 20.0);
+        let preview_y = y + pad + header_h + 10.0;
+        let preview = Rect::new(x + pad, preview_y, preview_h, preview_h);
+
+        let swatch = 16.0;
+        let swatches_x = preview.right() + 14.0;
+        let swatches_span = (panel.right() - pad - swatches_x - swatch).max(0.0);
+        let swatch_step = if winc_config::BADGE_COLORS > 1 {
+            swatches_span / (winc_config::BADGE_COLORS - 1) as f32
+        } else {
+            0.0
+        };
+        let swatch_y = preview_y + (preview_h - swatch) / 2.0;
+        let colors = std::array::from_fn(|i| {
+            Rect::new(
+                (swatches_x + i as f32 * swatch_step).round(),
+                swatch_y,
+                swatch,
+                swatch,
+            )
+        });
+
+        let grid_box = Rect::new(
+            x + pad,
+            preview_y + preview_h + 10.0,
+            grid_box_w,
+            grid_box_h,
+        );
+        let mut icons = Vec::with_capacity(BUILTIN_PROJECT_ICONS.len());
+        for i in 0..BUILTIN_PROJECT_ICONS.len() {
+            let col = i % GRID_COLS;
+            let row = i / GRID_COLS;
+            icons.push(Rect::new(
+                grid_box.x + grid_pad + col as f32 * (cell_w + gap),
+                grid_box.y + grid_pad + row as f32 * (cell_h + gap),
+                cell_w,
+                cell_h,
+            ));
+        }
+
+        let footer_y = grid_box.bottom() + 12.0;
+        let choose_file = Rect::new(x + pad, footer_y, 104.0, footer_h);
+        let btn_w = 58.0;
+        let apply = Rect::new(panel.right() - pad - btn_w, footer_y, btn_w, footer_h);
+        let cancel = Rect::new(apply.x - 6.0 - btn_w, footer_y, btn_w, footer_h);
+
+        Self {
+            panel,
+            close,
+            preview,
+            colors,
+            grid_box,
+            icons,
+            choose_file,
+            cancel,
+            apply,
+        }
+    }
+}
+
+impl App {
+    /// 返回当前项目的徽章色板下标。
+    fn project_badge_color_index(&self) -> usize {
+        let color = match self.git.main_worktree() {
+            Some(main) => self.state.badge_color(&main.path),
+            None => self
+                .editor
+                .root()
+                .map_or(0, |root| self.state.badge_color(root)),
+        };
+        color % winc_config::BADGE_COLORS
+    }
+
+    /// 打开项目图标选择对话框：支持选色 + 48 个内置 `cpui-icons` 网格，以及「选择图片…」。
+    pub(in crate::app) fn open_project_icon_picker(&mut self) {
+        if self.editor.root().is_none() {
+            return;
+        }
+        self.overlays.project_icon_dialog = Some(ProjectIconDialog {
+            icon: 0,
+            color: self.project_badge_color_index(),
+        });
+        self.set_hover(Hover::None);
+        self.request_redraw();
+    }
+
+    /// 关闭项目图标选择对话框。
+    pub(in crate::app) fn close_project_icon_dialog(&mut self) {
+        if self.overlays.project_icon_dialog.take().is_some() {
+            self.request_redraw();
+        }
+    }
+
+    /// 应用当前项目图标对话框中选中的内置图标与配色，写入 `.winc/icon.svg`。
+    fn apply_project_icon_dialog(&mut self) {
+        let Some(dialog) = self.overlays.project_icon_dialog.take() else {
+            return;
+        };
+        let Some(&icon) = BUILTIN_PROJECT_ICONS.get(dialog.icon) else {
+            return;
+        };
+        let (bg, fg) = self.palette.badges[dialog.color % winc_config::BADGE_COLORS];
+        let svg = builtin_icon_svg(icon, bg, fg);
+        self.run_project_icon_task(move |root| {
+            save_project_icon(&root, "icon.svg", svg.as_bytes())
+        });
+        self.request_redraw();
+    }
+
+    /// 处理项目图标选择对话框上的鼠标左键点击。
+    pub(in crate::app) fn press_project_icon_dialog(&mut self, x: f32, y: f32, double: bool) {
+        let layout = ProjectIconLayout::compute(self.layout.window);
+        if !layout.panel.contains(x, y)
+            || layout.close.contains(x, y)
+            || layout.cancel.contains(x, y)
+        {
+            self.close_project_icon_dialog();
+            return;
+        }
+        if layout.choose_file.contains(x, y) {
+            self.close_project_icon_dialog();
+            self.pick(Pick::ProjectIcon);
+            return;
+        }
+        if layout.apply.contains(x, y) {
+            self.apply_project_icon_dialog();
+            return;
+        }
+        if let Some(color) = layout.colors.iter().position(|r| r.contains(x, y)) {
+            if let Some(dialog) = &mut self.overlays.project_icon_dialog {
+                dialog.color = color;
+            }
+            self.request_redraw();
+            return;
+        }
+        if let Some(icon) = layout.icons.iter().position(|r| r.contains(x, y)) {
+            if let Some(dialog) = &mut self.overlays.project_icon_dialog {
+                dialog.icon = icon;
+            }
+            if double {
+                self.apply_project_icon_dialog();
+            } else {
+                self.request_redraw();
+            }
+        }
+    }
+
+    /// 鼠标是否悬停在项目图标对话框的可点击控件上。
+    pub(in crate::app) fn project_icon_dialog_hover(&self, x: f32, y: f32) -> bool {
+        let layout = ProjectIconLayout::compute(self.layout.window);
+        layout.close.contains(x, y)
+            || layout.choose_file.contains(x, y)
+            || layout.cancel.contains(x, y)
+            || layout.apply.contains(x, y)
+            || layout.colors.iter().any(|r| r.contains(x, y))
+            || layout.icons.iter().any(|r| r.contains(x, y))
+    }
+
+    /// 处理项目图标对话框打开期间的键盘导航与确认/取消。
+    pub(in crate::app) fn project_icon_dialog_key(&mut self, key: &winit::keyboard::Key) {
+        use winit::keyboard::{Key, NamedKey};
+        let Some(dialog) = &mut self.overlays.project_icon_dialog else {
+            return;
+        };
+        let count = BUILTIN_PROJECT_ICONS.len();
+        match key {
+            Key::Named(NamedKey::Escape) => self.close_project_icon_dialog(),
+            Key::Named(NamedKey::Enter) => self.apply_project_icon_dialog(),
+            Key::Named(NamedKey::ArrowLeft) => {
+                dialog.icon = dialog.icon.saturating_sub(1);
+                self.request_redraw();
+            }
+            Key::Named(NamedKey::ArrowRight) => {
+                dialog.icon = (dialog.icon + 1).min(count - 1);
+                self.request_redraw();
+            }
+            Key::Named(NamedKey::ArrowUp) => {
+                dialog.icon = dialog.icon.saturating_sub(GRID_COLS);
+                self.request_redraw();
+            }
+            Key::Named(NamedKey::ArrowDown) => {
+                dialog.icon = (dialog.icon + GRID_COLS).min(count - 1);
+                self.request_redraw();
+            }
+            _ => {}
+        }
+    }
 
     /// 移除当前项目 `.winc/icon.*` 图标并恢复默认首字母徽章。
     pub(in crate::app) fn reset_project_icon(&mut self) {
@@ -399,9 +715,13 @@ mod tests {
         std::fs::write(winc.join("icon.png"), [0u8; 8]).unwrap();
         assert!(load_icon(dir.path()).is_none());
 
-        let svg = r##"<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16"><rect width="16" height="16" fill="#000"/></svg>"##;
-        std::fs::write(winc.join("icon.svg"), svg).unwrap();
-        let picture = load_icon(dir.path()).expect("valid SVG should be used");
+        let svg = builtin_icon_svg(
+            cpui_icons::IconName::Rocket,
+            cpui_render::Color::hex(0x1769FC),
+            cpui_render::Color::hex(0xFFFFFF),
+        );
+        std::fs::write(winc.join("icon.svg"), &svg).unwrap();
+        let picture = load_icon(dir.path()).expect("built-in cpui-icons SVG should decode");
         assert_eq!(picture.format, "SVG");
     }
 }

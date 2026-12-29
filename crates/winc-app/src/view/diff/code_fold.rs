@@ -8,15 +8,21 @@ use super::*;
 const BRACE_SCAN: usize = 20_000;
 
 /// 返回差异光标旁的括号及其配对括号：（侧，（两个字符偏移））。
-pub(super) fn matching_brace(view: &DiffView, edit: &EditState) -> Option<(usize, (usize, usize))> {
+pub(super) fn matching_brace(
+    view: &mut DiffView,
+    edit: &EditState,
+) -> Option<(usize, (usize, usize))> {
     let (side, (line, col)) = if let Some(side) = edit.editing {
         (side, edit.caret)
     } else {
         edit.read_caret?
     };
-    let text = &view.side(side).text;
+    let DiffSide {
+        text, highlighter, ..
+    } = view.side_mut(side);
     let pos = text.line_col_to_pos(line, col);
-    movement::matching_bracket(text, pos, BRACE_SCAN).map(|pair| (side, pair))
+    let quoted = highlighter.quoted_brackets(text);
+    movement::matching_code_bracket(text, pos, BRACE_SCAN, quoted).map(|pair| (side, pair))
 }
 
 /// 返回两侧本帧绘制的行中是代码块开头的行（升序）。
@@ -77,7 +83,7 @@ pub(super) fn draw_arrow(
         return;
     }
     let lh = app.fonts.line_height;
-    let pad = crate::app::diff::DIFF_GUTTER_PAD;
+    let pad = crate::app::diff::diff_fold_pad(view.is_unified());
     let x = if view.is_unified() {
         if side == LEFT {
             pane.gutter.x

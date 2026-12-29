@@ -23,6 +23,11 @@ use std::path::{Path, PathBuf};
 /// `path` 不存在、回收站或记录无法创建、移动失败时返回 `io::Error`；失败时原来的项不动。
 pub fn move_to_trash(path: &Path) -> io::Result<PathBuf> {
     let path = std::path::absolute(path)?;
+    // 所在的目录解开符号链接，才能找到文件系统的顶层。`path` 自身是链接时删除的是链接，不解开。
+    let path = match (path.parent(), path.file_name()) {
+        (Some(dir), Some(name)) => winc_config::files::canonicalize(dir)?.join(name),
+        _ => path,
+    };
     let device = fs::symlink_metadata(&path)?.dev();
     let home = home_trash();
     // 家目录的回收站可能尚未创建，此时用最近的已存在上级目录的设备号判断它所在的文件系统。
@@ -104,12 +109,22 @@ pub(crate) fn trash_into(trash: &Path, path: &Path, private: bool) -> io::Result
         encode_path(path),
         local_now()
     );
+    // 在文件名限长 255 字节的文件系统上为记录的扩展名和重名序号留出位置。
+    const NAME_BYTES: usize = 255 - ".trashinfo".len();
     for n in 1.. {
-        let candidate = if n == 1 {
-            name.clone()
+        let number = if n == 1 {
+            String::new()
         } else {
-            format!("{stem} {n}{extension}")
+            format!(" {n}")
         };
+        let limit = NAME_BYTES - number.len();
+        let (stem, extension) = if extension.len() < limit {
+            (stem.as_str(), extension.as_str())
+        } else {
+            (name.as_str(), "")
+        };
+        let stem = &stem[..stem.floor_char_boundary(limit - extension.len())];
+        let candidate = format!("{stem}{number}{extension}");
         let record = info.join(format!("{candidate}.trashinfo"));
         let target = files.join(&candidate);
         let mut file = match fs::OpenOptions::new()

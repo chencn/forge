@@ -8,19 +8,6 @@ use winc_syntax::{LanguageRegistry, LanguageStatus, TokenKind};
 
 use super::*;
 
-const VERSION: &str = "1.0.0";
-
-fn enable(app: &mut App, ids: &[&str], catalog: Arc<PluginCatalog>) {
-    app.config.plugins_enabled = Some(true);
-    for id in ids {
-        app.config.plugins_active.insert((*id).to_owned(), true);
-        let development = catalog.development_folder(id);
-        let key = winc_config::ApprovalKey { id, development };
-        app.state.approve_plugin(key, VERSION, &[]);
-    }
-    app.receive_plugins(Some(catalog));
-}
-
 fn notifications(registry: &LanguageRegistry) -> Receiver<()> {
     let (send, receive) = mpsc::channel();
     registry.set_waker(move || {
@@ -99,7 +86,7 @@ fn plugin_highlighting_problems_keep_languages_available_as_plain_text() {
     fs::write(&file, b"name\n").unwrap();
 
     let mut app = app_with(&file, false);
-    enable(
+    enable_catalog(
         &mut app,
         &["problems"],
         Arc::new(PluginCatalog::load(root, &[], || true)),
@@ -166,7 +153,7 @@ fn plugin_highlighting_rejects_a_link_outside_the_plugin_folder() {
     fs::write(&outside, b"language linked\nmode code\n  /name/ keyword\n").unwrap();
     std::os::unix::fs::symlink(outside, root.join("linked/link.syntax")).unwrap();
     let mut app = app_with(&dir, false);
-    enable(
+    enable_catalog(
         &mut app,
         &["linked"],
         Arc::new(PluginCatalog::load(root, &[], || true)),
@@ -195,7 +182,7 @@ fn a_plugin_language_extending_a_built_in_language_uses_its_highlighting() {
     fs::write(&file, b"public class Sketch {}\n").unwrap();
 
     let mut app = app_with(&file, false);
-    enable(
+    enable_catalog(
         &mut app,
         &["processing"],
         Arc::new(PluginCatalog::load(root, &[], || true)),

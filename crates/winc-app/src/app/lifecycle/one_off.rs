@@ -6,7 +6,7 @@
 //!
 //! 临时打开时不记录现场、不加入最近列表、不备份，不影响下次启动的状态。
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::io::Read;
 use std::sync::mpsc;
 
@@ -37,8 +37,18 @@ pub struct OneOff {
     ///
     /// 读取结束（或无法继续读取）后置为 `None`。
     stdin: Option<(DocumentId, mpsc::Receiver<Piece>)>,
-    /// 其他进程的 `winc --wait` 在等的标签，以及全部关闭后丢弃、使该进程退出的通道。
-    callers: Vec<(Vec<DocumentId>, mpsc::Sender<bool>)>,
+    /// 其他进程的 `winc --wait` 在等的标签，全部关闭后丢弃、使该进程退出的通道，以及标签是否由
+    /// 其他窗口移来。
+    callers: Vec<(Vec<DocumentId>, mpsc::Sender<bool>, bool)>,
+}
+
+/// 对一个标签的等待，随标签移到其他窗口。
+#[derive(Default)]
+pub struct TabWait {
+    /// 本进程的 `--wait` 是否在等该标签。
+    own: bool,
+    /// 等该标签的其他进程的答复通道。
+    callers: Vec<mpsc::Sender<bool>>,
 }
 
 /// 后台线程送回的一段标准输入。
@@ -213,34 +223,66 @@ impl App {
         saved
     }
 
-    /// 记下另一个 `winc --wait` 在等的 `targets` 的标签：全部关闭后丢弃 `answer`，该进程随之
-    /// 退出。没有打开任何一个时当即丢弃。
-    pub(crate) fn wait_for_tabs(
-        &mut self,
-        targets: &[crate::cli::Target],
-        answer: mpsc::Sender<bool>,
-    ) {
-        let ids: Vec<DocumentId> = (targets.iter())
-            .filter_map(|target| {
-                let path = self.editor.document_path(&target.path);
-                let mut documents = self.editor.documents.iter();
-                let found = documents.find(|doc| doc.path.as_ref() == Some(&path));
-                found.map(|doc| doc.id)
-            })
-            .collect();
+    /// 等最后一个标签关闭后丢弃答复通道，没有打开任何标签时立即丢弃。
+    pub(super) fn wait_for_tabs(&mut self, ids: Vec<DocumentId>, answer: mpsc::Sender<bool>) {
         if !ids.is_empty() {
-            self.one_off.callers.push((ids, answer));
+            self.one_off.callers.push((ids, answer, false));
+        }
+    }
+
+    /// 取出对标签 `ids` 的等待，在标签移出本窗口之前调用，移走标签因此不结束等待。
+    pub(in crate::app) fn take_waits(
+        &mut self,
+        ids: &[DocumentId],
+    ) -> HashMap<DocumentId, TabWait> {
+        let mut waits: HashMap<_, _> = ids.iter().map(|&id| (id, TabWait::default())).collect();
+        let editor = &self.editor;
+        self.one_off.callers.retain_mut(|(waited, answer, _)| {
+            waited.retain(|id| match waits.get_mut(id) {
+                Some(wait) => {
+                    wait.callers.push(answer.clone());
+                    false
+                }
+                None => true,
+            });
+            waited.iter().any(|&id| editor.document(id).is_some())
+        });
+        if let Some(waiting) = &mut self.one_off.waiting {
+            for (id, wait) in &mut waits {
+                wait.own = waiting.remove(id);
+            }
+            if self.one_off.pending == 0
+                && waiting.iter().all(|&id| editor.document(id).is_none())
+                && waits.values().any(|wait| wait.own)
+            {
+                self.one_off.waiting = None;
+            }
+        }
+        waits
+    }
+
+    /// 使移入本窗口的标签 `id` 继续受到 `wait` 中的等待。
+    pub(in crate::app) fn resume_wait(&mut self, id: DocumentId, wait: TabWait) {
+        if wait.own {
+            self.one_off.waiting.get_or_insert_default().insert(id);
+        }
+        for answer in wait.callers {
+            self.one_off.callers.push((vec![id], answer, true));
         }
     }
 
     /// 标签关闭后检查 `--wait` 等待的标签。其他进程等的全部关闭时让它退出，焦点回到发起命令的
-    /// 终端；本进程以 `--wait` 启动时，全部关闭且 `--diff` 均有结果后记下，处理完当前事件后退出。
+    /// 终端，由其他窗口移来的标签不改变焦点。本进程以 `--wait` 启动时，全部关闭且 `--diff` 均有结果
+    /// 后记下，处理完当前事件后退出。
     pub(super) fn check_waiting(&mut self) {
-        let waited = self.one_off.callers.len();
+        let mut ended = false;
         let editor = &self.editor;
-        (self.one_off.callers)
-            .retain(|(ids, _)| ids.iter().any(|&id| editor.document(id).is_some()));
-        if self.one_off.callers.len() < waited && self.focus == Focus::Editor {
+        self.one_off.callers.retain(|(ids, _, moved)| {
+            let open = ids.iter().any(|&id| editor.document(id).is_some());
+            ended |= !open && !moved;
+            open
+        });
+        if ended && self.focus == Focus::Editor {
             self.focus_shown_terminal();
         }
         let Some(waiting) = &self.one_off.waiting else {

@@ -159,10 +159,11 @@ impl App {
         if let Some(text) = doc
             .text_range(range.start, range.end)
             .filter(|t| !t.is_empty())
+            && self.try_copy_text(text)
+            && cut
+            && !committed
+            && !selection.is_empty()
         {
-            self.set_clipboard(text, false);
-        }
-        if cut && !committed && !selection.is_empty() {
             self.run(Command::Insert(String::new()));
         }
     }

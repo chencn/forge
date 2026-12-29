@@ -82,7 +82,9 @@ pub(super) fn draw_heading_folds(
         let top = area.y - scroll + laid.pad + laid.tops[i];
         let height = laid.blocks[i].block.height;
         let folded = folds.is_some_and(|f| f.contains(&section.key));
-        let over = area.contains(mx, my) && (top..top + height).contains(&my);
+        let over = !app.over_markdown_toc(mx, my)
+            && area.contains(mx, my)
+            && (top..top + height).contains(&my);
         if !(folded || over) {
             continue;
         }

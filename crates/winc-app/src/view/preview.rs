@@ -11,3 +11,4 @@ pub(in crate::view) mod latex;
 pub(crate) mod markdown;
 pub(in crate::view) mod pdf;
 pub(crate) mod table;
+pub(in crate::view) mod typeset_items;

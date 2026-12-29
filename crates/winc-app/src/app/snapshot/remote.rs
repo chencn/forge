@@ -53,7 +53,7 @@ fn typed(app: &mut App, text: &str) {
 
 /// 连接远端主机的面板中各行的文字。
 fn titles(app: &App) -> Vec<String> {
-    let list = app.overlays.picker.remote.as_ref().unwrap();
+    let list = app.overlays.picker.remote().unwrap();
     (app.overlays.picker.hits.iter())
         .map(|&row| list.rows[row].title.clone())
         .collect()
@@ -79,7 +79,7 @@ fn a_folder_on_a_connected_host_opens_as_the_workspace() {
     assert!(!app.overlays.picker.open);
     app.config.remote_enabled = Some(true);
     assert!(app.run_action(Action::RemoteConnect));
-    assert!(app.overlays.picker.open && app.overlays.picker.remote.is_some());
+    assert!(app.overlays.picker.open && app.overlays.picker.remote().is_some());
 
     // 不能作为主机名的输入没有可选的行，回车什么也不做。（列出的主机取自用户的 `ssh` 配置，
     // 这里不对它们作断言。）
@@ -317,7 +317,7 @@ fn a_folder_on_a_connected_host_opens_as_the_workspace() {
 
     // 目录不存在：连接保留，提示找不到，从仍然存在的最近一级上级目录开始选择别的目录；已打开的
     // 目录不变。
-    let browsing = |app: &App| match app.overlays.picker.remote.as_ref().map(|list| &list.stage) {
+    let browsing = |app: &App| match app.overlays.picker.remote().map(|list| &list.stage) {
         Some(crate::app::remote::picker::Stage::Browse { dir, .. }) => Some(dir.clone()),
         _ => None,
     };
@@ -692,4 +692,46 @@ fn files_copied_in_a_remote_tree_are_pasted_there() {
     remote::disconnect(&target);
     let _ = std::fs::remove_dir_all(&dir);
     let _ = std::fs::remove_dir_all(stale.parent().unwrap());
+}
+
+#[test]
+fn remote_ssh_host_is_shown_in_status_bar_left_pill() {
+    let _connections = remote_test();
+    let base = search_folder("remote-status-ip");
+    let dir = base.join("root");
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("main.rs"), "fn main() {}\n").unwrap();
+    let dir = dir.canonicalize().unwrap();
+    let target = loopback("root@124.221.42.97");
+    let root = winc_backend::virtual_path(&target, dir.as_os_str().as_bytes());
+    let mut app = blank_app(false);
+    app.config.remote_enabled = Some(true);
+    app.open_folder(&root);
+    app.open_path(&root.join("main.rs"));
+    paint(&mut app);
+
+    let (badge, troubled) = app.remote_status_badge().expect("remote status badge");
+    assert_eq!(badge, "SSH: root@124.221.42.97");
+    assert!(!troubled);
+    assert_eq!(app.project_name().as_deref(), Some("root"));
+    assert_eq!(
+        crate::app::git::worktree::remote_kind_tag(&root),
+        Some("[SSH]")
+    );
+    assert_eq!(app.crumbs()[0].name, "root");
+
+    let (rect, _) = app
+        .hits
+        .status
+        .iter()
+        .find(|(_, item)| *item == crate::app::StatusItem::Remote)
+        .expect("remote pill hit rect");
+    assert!(
+        rect.x < app.layout.status.x + 40.0,
+        "pill at left: {rect:?}"
+    );
+    assert!(rect.w > 120.0, "pill wide enough for full IP: {rect:?}");
+
+    remote::disconnect(&target);
+    let _ = std::fs::remove_dir_all(&base);
 }

@@ -72,12 +72,19 @@ impl Mods {
 /// Kitty 键盘协议的「消除歧义」标志位（第 1 级，位值 1）。
 pub const DISAMBIGUATE: u8 = 0b1;
 
+/// xterm `modifyOtherKeys` 级别在 `keyboard` 字节中的位移（高 2 位：0 关、1 级、2 级）。
+pub const MODIFY_OTHER_KEYS_SHIFT: u8 = 6;
+
 /// 把按键编码成字节，追加到 `out` 末尾。
 ///
-/// `keyboard` 是程序打开的 Kitty 键盘协议标志位，即帧里的 [`crate::protocol::Frame::keyboard`]。
+/// `keyboard` 是程序打开的键盘协议标志位，即帧里的 [`crate::protocol::Frame::keyboard`]。
 /// 该按键在终端中没有意义时返回 `false`，不追加任何字节。
 pub fn encode(key: Key<'_>, mods: Mods, modes: Modes, keyboard: u8, out: &mut Vec<u8>) -> bool {
     if keyboard & DISAMBIGUATE != 0 && kitty(key, mods, out) {
+        return true;
+    }
+    let modify = keyboard >> MODIFY_OTHER_KEYS_SHIFT;
+    if modify > 0 && modify_other_keys(key, mods, modify, out) {
         return true;
     }
     let start = out.len();
@@ -170,6 +177,24 @@ fn kitty(key: Key<'_>, mods: Mods, out: &mut Vec<u8>) -> bool {
     } else {
         out.extend_from_slice(format!("\x1b[{code}u").as_bytes());
     }
+    true
+}
+
+/// 按 xterm `modifyOtherKeys`（级别 1 或 2）编码带修饰键的按键（`CSI 27 ; 修饰 ; 码点 ~`），
+/// 返回是否已编码。
+fn modify_other_keys(key: Key<'_>, mods: Mods, level: u8, out: &mut Vec<u8>) -> bool {
+    if !mods.any() {
+        return false;
+    }
+    let code = match key {
+        Key::Enter => 13,
+        Key::Tab if mods.ctrl || mods.alt => 9,
+        Key::Backspace => 127,
+        Key::Escape => 27,
+        Key::Char(c) if level >= 2 && (mods.ctrl || mods.alt) => u32::from(c),
+        _ => return false,
+    };
+    out.extend_from_slice(format!("\x1b[27;{};{code}~", mods.param()).as_bytes());
     true
 }
 

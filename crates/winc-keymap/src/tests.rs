@@ -283,4 +283,17 @@ fn narrower_scope_coexists_with_global_while_same_scope_yields() {
         vec![When::Tree]
     );
     assert_eq!(Action::FindInFolder.unbound_scope(), When::Tree);
+
+    // 没有预设快捷键的编辑区导航命令自定义绑定后应保持 `When::Editor`，
+    // 这样才能正确与同范围的预设快捷键（如 `GoToImplementation` 的 ⌘F12）互斥替换。
+    assert_eq!(Action::GoToDefinitionBeside.unbound_scope(), When::Editor);
+    assert_eq!(Action::OpenLink.unbound_scope(), When::Editor);
+    assert_eq!(
+        action_scopes(Action::GoToDefinitionBeside, Preset::VsCode, Os::Mac),
+        vec![When::Editor]
+    );
+    assert_eq!(
+        action_scopes(Action::OpenLink, Preset::VsCode, Os::Mac),
+        vec![When::Editor]
+    );
 }

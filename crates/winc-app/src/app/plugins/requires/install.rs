@@ -1,5 +1,6 @@
 //! 需要的程序的 `install` 命令：从提示和插件页运行它，成功结束后重新查找它安装的程序。
 
+use super::super::hidden::need_text;
 use super::*;
 use winc_layout::Setting;
 
@@ -15,10 +16,23 @@ impl App {
         self.run_plugin_command_by_id(id);
     }
 
-    /// 运行当前可以运行的命令 `id`（完整标识），命令已不存在时什么也不做。
+    /// 运行命令 `id`（完整标识），当前不能运行时提示原因，命令已不存在时什么也不做。
     pub(in crate::app) fn run_plugin_command_by_id(&mut self, id: &str) {
-        if let Some(index) = self.dialog_command_index(id, PluginTarget::Active) {
-            self.run_plugin_command(index);
+        let first = (self.contributions())
+            .and_then(|all| all.command_ids.get(id)?.first())
+            .copied();
+        match first.and_then(|index| self.interface_command_or_need(index, PluginTarget::Active)) {
+            Some(Ok(index)) => {
+                self.run_plugin_command(index);
+            }
+            Some(Err((index, need))) => {
+                let command = &self.plugin_commands()[index];
+                let title = command.command.run.name.as_str();
+                let message = t!("settings-plugin-command-gone", title = title);
+                let reason = need_text(need, command, self.editor.languages());
+                self.notify_optional(NoticeKind::Warning, message, Some(reason), None);
+            }
+            None => {}
         }
     }
 
@@ -68,7 +82,8 @@ impl App {
                 !installed.overridden
                     && manifest.id == plugin
                     && (named(&manifest.requires)
-                        || manifest.commands.iter().any(|item| named(&item.requires)))
+                        || (manifest.commands.iter().chain(manifest.picker_commands()))
+                            .any(|item| named(&item.requires)))
             })
         });
         let Some((needs, bins)) = index.and_then(|index| self.plugin_page_needs(index)) else {
@@ -140,6 +155,7 @@ impl App {
         found: Vec<(Need, Option<bool>)>,
     ) {
         self.look_up_plugin_requires(true);
+        self.clear_missing_code_programs();
         for (need, found) in found {
             let action = NoticeAction::InstallRequired {
                 command: command.to_owned(),

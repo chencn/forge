@@ -136,11 +136,75 @@ fn a_caller_waits_until_its_tabs_close() {
     let folder = folder_with("caller", &[("COMMIT_EDITMSG", b"")]);
     let path = folder.join("COMMIT_EDITMSG");
     let mut app = App::for_test(Editor::default(), Config::default());
-    app.open_path(&path);
     let (answer, answered) = mpsc::channel();
-    app.wait_for_tabs(&[crate::cli::Target::path(path)], answer);
+    app.open_files_for_caller(&[crate::cli::Target::path(path)], Some(answer));
     assert_eq!(answered.try_recv(), Err(mpsc::TryRecvError::Empty));
     app.close_tab(0);
     assert_eq!(answered.try_recv(), Err(mpsc::TryRecvError::Disconnected));
     let _ = std::fs::remove_dir_all(&folder);
+}
+
+/// 等待的标签移到其他窗口后继续等待，关闭后才结束。本进程的 `--wait` 不因移走标签而退出，
+/// 标签中未保存的内容因此不会丢失。
+#[test]
+fn waiting_follows_a_tab_to_another_window() {
+    let folder = folder_with("wait-move", &[("COMMIT_EDITMSG", b"")]);
+    let path = folder.join("COMMIT_EDITMSG");
+    let mut winc = crate::winc::Winc::new(None, None);
+    let mut add = || winc.add_detached(App::for_test(Editor::default(), Config::default()));
+    let (a, b) = (add(), add());
+    let move_active = |winc: &mut crate::winc::Winc| {
+        let app = winc.app(a);
+        app.move_tabs_to_new_window(&[app.editor.active().unwrap().id]);
+        match winc.settle_for_test().0.pop() {
+            Some(crate::winc::Request::MoveToNewWindow(_, tabs)) => tabs.take(),
+            other => panic!("{other:?}"),
+        }
+    };
+    let (answer, answered) = mpsc::channel();
+    (winc.app(a)).open_files_for_caller(&[crate::cli::Target::path(path.clone())], Some(answer));
+    let tabs = move_active(&mut winc);
+    winc.app(b).adopt_documents(tabs);
+    assert_eq!(answered.try_recv(), Err(mpsc::TryRecvError::Empty));
+    winc.app(b).close_tab(0);
+    assert_eq!(answered.try_recv(), Err(mpsc::TryRecvError::Disconnected));
+
+    // 不能新建窗口时标签放回原窗口。
+    winc.app(a).editor.open_tab_or_new(&path);
+    winc.app(a).start_one_off(&wait_for(Vec::new()));
+    let tabs = move_active(&mut winc);
+    let app = winc.app(a);
+    assert!(!app.one_off.waited && !app.closing_pending());
+    app.adopt_documents(tabs);
+    app.close_tab(0);
+    assert!(app.one_off.waited);
+    let _ = std::fs::remove_dir_all(&folder);
+}
+
+/// 同一文件同时在页面和文本编辑器中打开时，调用方只等自己打开的标签。
+#[test]
+fn caller_waits_for_the_requested_file_page() {
+    let dir = folder_with("caller-page", &[("tool.py", b"one\ntwo")]);
+    let mut target = crate::cli::Target::path(dir.join("tool.py"));
+    let mut app = App::for_test(Editor::default(), Config::default());
+    app.plugins = Some(Box::default());
+    app.code_fake_start("acme.a", "test");
+    app.code_fake_file_page("acme.a", "list", &["*.py"]);
+
+    let (answer, answered) = mpsc::channel();
+    app.open_files_for_caller(std::slice::from_ref(&target), Some(answer));
+    let page = app.editor.active().unwrap().id;
+    assert!(app.plugin_page_file(page).is_some());
+    target.pos = Some(winc_editor::goto::TargetPos::point(2, Some(3)));
+    app.open_files(&[target]);
+    app.editor.load(app.editor.active.unwrap());
+    app.run_when_loaded();
+    let text = app.editor.active().unwrap();
+    assert_eq!(text.selection.head, 6);
+    let text = text.id;
+    assert_eq!(answered.try_recv(), Err(mpsc::TryRecvError::Empty));
+    app.close_tab(app.editor.index_of(page).unwrap());
+    assert_eq!(answered.try_recv(), Err(mpsc::TryRecvError::Disconnected));
+    assert!(app.editor.document(text).is_some());
+    let _ = std::fs::remove_dir_all(dir);
 }

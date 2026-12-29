@@ -78,20 +78,21 @@ fn assert_closes(mut pipe: impl Read + Send + 'static) {
     assert!(closed.recv_timeout(CLOSE_WAIT).is_ok());
 }
 
-/// 组长已回收时，只在组号没有对应进程时向进程组发信号；组号对应的进程存在时不发信号。
+/// 观察到组长正常退出时，在回收前关闭仍由其子进程持有的管道。
 #[cfg(unix)]
 #[test]
-fn reaped_leader_group_is_signaled_only_while_its_pid_is_unused() {
+fn polling_an_exited_leader_cleans_up_its_group_before_reaping() {
     let mut process = Process::spawn(Command::new("sh").args(["-c", "sleep 30 & exit 0"])).unwrap();
     let stdout = process.0.stdout.take().unwrap();
-    let group = libc::pid_t::try_from(process.0.id()).unwrap();
-    assert!(process.0.wait().unwrap().success());
-    assert!(may_signal_group(group, true));
-    assert!(may_signal_group(group, false));
-    // 测试进程自身存在，用它的进程号代表已被新进程占用的组号。
-    let taken = libc::pid_t::try_from(std::process::id()).unwrap();
-    assert!(!may_signal_group(taken, true));
-    drop(process);
+    let deadline = std::time::Instant::now() + CLOSE_WAIT;
+    let exit = loop {
+        if let Some(exit) = process.try_wait().unwrap() {
+            break exit;
+        }
+        assert!(std::time::Instant::now() < deadline);
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    };
+    assert!(exit.success);
     assert_closes(stdout);
 }
 

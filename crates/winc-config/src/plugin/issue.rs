@@ -9,6 +9,9 @@ use winc_i18n::t;
 
 use crate::Json;
 
+mod fields;
+pub(crate) use fields::*;
+
 /// 清单路径中的一步。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum Step {
@@ -76,6 +79,10 @@ pub(crate) enum Declared {
     Command,
     /// 对话框，按 `id` 引用。
     Dialog,
+    /// 页面，按 `id` 引用。
+    Page,
+    /// 快速打开面板的来源，按 `id` 引用。
+    Picker,
 }
 
 impl Declared {
@@ -86,6 +93,8 @@ impl Declared {
             "inputs" => Some((Self::Input, "key")),
             "commands" => Some((Self::Command, "id")),
             "dialogs" => Some((Self::Dialog, "id")),
+            "pages" => Some((Self::Page, "id")),
+            "pickerProviders" => Some((Self::Picker, "id")),
             _ => None,
         }
     }
@@ -277,8 +286,9 @@ impl Report {
 fn entry_name(field: &str, item: &Json) -> Option<String> {
     let object = item.as_object()?;
     let key = match field {
-        "commands" | "dialogs" => "id",
+        "commands" | "dialogs" | "pages" => "id",
         "languages" if object.contains_key("id") => "id",
+        "languageServers" if object.contains_key("languages") => "command",
         "languages" | "languageServers" | "formatters" | "fixers" => "language",
         "debuggers" => "type",
         "settings" | "inputs" | "keybindings" => "key",
@@ -351,12 +361,18 @@ pub(crate) enum Reason {
     BadPath(String),
     /// `localBin` 的一项不是可用的相对路径。
     BadLocalBin(String),
+    /// `interpreter` 的 `paths` 中的一项不是可用的相对路径。
+    BadInterpreterPath(String),
     /// 扩展名无效。
     BadExtension(String),
     /// 文件名无效。
     BadFileName(String),
     /// 主机模式无效。
     BadHost(String),
+    /// 预编译程序的下载地址不是不含空白与控制字符的 `https://` 地址。
+    BadBinaryUrl(String),
+    /// 预编译程序的校验值不是 64 位小写十六进制。
+    BadSha256(String),
     /// `projectFiles` 中的路径无效，同时给出段数上限。
     BadProjectFile(String, usize),
     /// 列表中有重复的值。
@@ -379,6 +395,8 @@ pub(crate) enum Reason {
     Exclusive(&'static str),
     /// 条目须恰好写出其中一个字段。
     NeedsOne(&'static [&'static str]),
+    /// 条目须至少写出其中一个字段。
+    NeedsAny(&'static [&'static str]),
     /// `min` 大于 `max`。
     MinAboveMax,
     /// 正则表达式无效。
@@ -481,6 +499,8 @@ pub(crate) enum Reason {
     InvalidCommand(String, String),
     /// 打开的本插件对话框因无效而去掉：目标与该对话框条目的位置。
     InvalidDialog(String, String),
+    /// 打开的本插件页面因无效而去掉：目标与该页面条目的位置。
+    InvalidPage(String, String),
     /// `winc:` 之后不是内置图标的名称。
     UnknownIcon(String),
     /// 菜单项的图标不是内置图标。
@@ -501,6 +521,28 @@ pub(crate) enum Reason {
     KeyTaken(String),
     /// 对话框标识已被前面的对话框使用。
     DialogTaken(String),
+    /// 页面标识已被前面的页面使用。
+    PageTaken(String),
+    /// 来源标识已被前面的来源使用。
+    PickerTaken(String),
+    /// 来源的前缀已被前面的来源使用。
+    TriggerTaken(String),
+    /// 来源的前缀无效。
+    BadTrigger(String),
+    /// 变量不能用于这里，`picker:` 变量只用于来源的命令。
+    PickerVariable(String),
+    /// 目标不是本插件的来源。
+    UnknownPicker(String),
+    /// 目标是本插件中因无效而去掉的来源，附条目的位置。
+    InvalidPicker(String, String),
+    /// 页面和 `main:` 目标需要有效的顶层 `main`。
+    NoMain,
+    /// `main` 的命令引用了 `${plugin:dir}` 之外的变量。
+    MainVariable(String),
+    /// 目标不是本插件的页面。
+    UnknownPage(String),
+    /// 目标不是本插件的主进程动作。
+    UnknownMain(String),
     /// 条目数超过上限，值为上限。
     Limit(usize),
     /// 扩展名含有大写字母。
@@ -772,6 +814,14 @@ impl Reason {
                     value = quoted(value)
                 )
             }
+            Self::BadInterpreterPath(value) => {
+                let value = quoted(value);
+                t!(
+                    "config-plugin-bad-interpreter-path",
+                    key = key,
+                    value = value
+                )
+            }
             Self::BadExtension(value) => {
                 t!(
                     "config-plugin-bad-extension",
@@ -787,6 +837,14 @@ impl Reason {
                 )
             }
             Self::BadHost(value) => t!("config-plugin-bad-host", key = key, value = quoted(value)),
+            Self::BadBinaryUrl(value) => t!(
+                "config-plugin-bad-binary-url",
+                key = key,
+                value = quoted(value)
+            ),
+            Self::BadSha256(value) => {
+                t!("config-plugin-bad-sha256", key = key, value = quoted(value))
+            }
             Self::BadProjectFile(value, limit) => t!(
                 "config-plugin-bad-project-file",
                 key = key,
@@ -816,6 +874,11 @@ impl Reason {
             Self::Exclusive(other) => t!("config-plugin-exclusive", key = key, other = *other),
             Self::NeedsOne(values) => t!(
                 "config-plugin-needs-one",
+                key = key,
+                values = list(values.iter().copied())
+            ),
+            Self::NeedsAny(values) => t!(
+                "config-plugin-needs-any",
                 key = key,
                 values = list(values.iter().copied())
             ),
@@ -1057,6 +1120,12 @@ impl Reason {
                 value = quoted(target),
                 field = entry.as_str()
             ),
+            Self::InvalidPage(target, entry) => t!(
+                "config-plugin-invalid-page",
+                key = key,
+                value = quoted(target),
+                field = entry.as_str()
+            ),
             Self::NestedPattern(name) => t!(
                 "config-plugin-nested-pattern",
                 key = key,
@@ -1102,6 +1171,63 @@ impl Reason {
             Self::DialogTaken(value) => {
                 t!(
                     "config-plugin-dialog-taken",
+                    key = key,
+                    value = quoted(value)
+                )
+            }
+            Self::PageTaken(value) => {
+                t!("config-plugin-page-taken", key = key, value = quoted(value))
+            }
+            Self::PickerTaken(value) => t!(
+                "config-plugin-picker-taken",
+                key = key,
+                value = quoted(value)
+            ),
+            Self::TriggerTaken(value) => t!(
+                "config-plugin-trigger-taken",
+                key = key,
+                value = quoted(value)
+            ),
+            Self::BadTrigger(value) => t!(
+                "config-plugin-bad-trigger",
+                key = key,
+                value = quoted(value),
+                limit = super::MAX_TRIGGER_CHARS
+            ),
+            Self::PickerVariable(name) => t!(
+                "config-plugin-picker-variable",
+                key = key,
+                value = name.as_str()
+            ),
+            Self::UnknownPicker(value) => t!(
+                "config-plugin-unknown-picker",
+                key = key,
+                value = quoted(value)
+            ),
+            Self::InvalidPicker(target, entry) => t!(
+                "config-plugin-invalid-picker",
+                key = key,
+                value = quoted(target),
+                field = entry.as_str()
+            ),
+            Self::NoMain => t!("config-plugin-no-main").to_owned(),
+            Self::MainVariable(value) => {
+                t!(
+                    "config-plugin-main-variable",
+                    key = key,
+                    value = value.as_str()
+                )
+            }
+            Self::UnknownPage(value) => {
+                t!(
+                    "config-plugin-unknown-page",
+                    key = key,
+                    value = quoted(value)
+                )
+            }
+            Self::UnknownMain(value) => {
+                t!(
+                    "config-plugin-unknown-main",
                     key = key,
                     value = quoted(value)
                 )
@@ -1344,103 +1470,6 @@ pub(crate) fn unknown_keys(item: &Json, allowed: &'static [&'static str]) -> Vec
             ))
             .at(key)
             .on_key()
-        })
-        .collect()
-}
-
-/// 读取必需的字段。
-pub(crate) fn required<'a>(item: &'a Json, key: &'static str) -> Result<&'a Json, Issue> {
-    item.get(key).ok_or_else(|| Reason::Missing(key).into())
-}
-
-/// 读取不含 NUL 的字符串，可以为空。
-pub(crate) fn string(value: &Json) -> Result<String, Issue> {
-    crate::run::text(value).ok_or_else(|| Reason::Type(Expected::String).into())
-}
-
-/// 读取不含 NUL、不全是空白的字符串。
-pub(crate) fn text(value: &Json) -> Result<String, Issue> {
-    crate::run::text(value)
-        .filter(|text| !text.trim().is_empty())
-        .ok_or_else(|| Reason::Type(Expected::Text).into())
-}
-
-/// 读取必需的非空文字字段。
-pub(crate) fn text_field(item: &Json, key: &'static str) -> Result<String, Issue> {
-    text(required(item, key)?).map_err(|issue| issue.at(key))
-}
-
-/// 读取可选的非空文字字段。
-pub(crate) fn optional_text(item: &Json, key: &'static str) -> Result<Option<String>, Issue> {
-    item.get(key)
-        .map(|value| text(value).map_err(|issue| issue.at(key)))
-        .transpose()
-}
-
-/// 读取可选的字符串字段，可以为空，缺少时为空文字。
-pub(crate) fn optional_string(item: &Json, key: &'static str) -> Result<String, Issue> {
-    item.get(key).map_or_else(
-        || Ok(String::new()),
-        |value| string(value).map_err(|issue| issue.at(key)),
-    )
-}
-
-/// 读取可选的布尔字段。
-pub(crate) fn optional_bool(item: &Json, key: &'static str) -> Result<Option<bool>, Issue> {
-    item.get(key)
-        .map(|value| {
-            value
-                .as_bool()
-                .ok_or_else(|| Issue::from(Reason::Type(Expected::Bool)).at(key))
-        })
-        .transpose()
-}
-
-/// 读取取值为 `values` 之一的可选字段，返回表中的取值。
-pub(crate) fn optional_choice(
-    item: &Json,
-    key: &'static str,
-    values: &'static [&'static str],
-) -> Result<Option<&'static str>, Issue> {
-    item.get(key)
-        .map(|value| choice(value, values).map_err(|issue| issue.at(key)))
-        .transpose()
-}
-
-/// 读取取值为 `values` 之一的值，返回表中的取值。
-pub(crate) fn choice(value: &Json, values: &'static [&'static str]) -> Result<&'static str, Issue> {
-    value
-        .as_str()
-        .and_then(|text| values.iter().copied().find(|value| *value == text))
-        .ok_or_else(|| Reason::NotOneOf(value.compact(), values).into())
-}
-
-/// 读取取值为 `values` 之一的必需字段，缺少时给出可用的取值。
-pub(crate) fn required_choice(
-    item: &Json,
-    key: &'static str,
-    values: &'static [&'static str],
-) -> Result<&'static str, Issue> {
-    optional_choice(item, key, values)?.ok_or_else(|| Reason::MissingOneOf(key, values).into())
-}
-
-/// 读取可选的字符串数组字段，缺少时为空数组。
-pub(crate) fn strings(item: &Json, key: &'static str) -> Result<Vec<String>, Issue> {
-    let Some(value) = item.get(key) else {
-        return Ok(Vec::new());
-    };
-    let items = value
-        .as_array()
-        .ok_or_else(|| Issue::from(Reason::Type(Expected::Strings)).at(key))?;
-    items
-        .iter()
-        .enumerate()
-        .map(|(index, item)| {
-            crate::run::text(item).ok_or_else(|| {
-                Issue::from(Reason::Type(Expected::String))
-                    .index(index)
-                    .at(key)
-            })
         })
         .collect()
 }

@@ -233,7 +233,7 @@ fn draw_group_row(
     {
         let strip = actions_home(band, actions.len(), tail);
         draw_row_actions(app, frame, (strip, actions), list, hits);
-    } else if group != CommitGroup::Conflicts {
+    } else if group != CommitGroup::Conflicts && app.git_line_counts_shown() {
         let entries = members.iter().filter_map(|&idx| status.entries.get(idx));
         let stats = group_line_stats(status, entries, r.staging, group == CommitGroup::Staged);
         if let Some(stat) = LineStatLayout::place(
@@ -424,25 +424,24 @@ fn draw_file_row(
     // 文件没有箭头：勾选框和同一层目录的勾选框对齐；平铺时没有层级，和组标题的勾选框
     // 对齐。
     let file_check = r.check_x(app, file_column(app, depth));
-    let name = entry
-        .path
-        .file_name()
-        .map(|n| n.to_string_lossy().into_owned())
-        .unwrap_or_default();
+    let name = winc_editor::display_name(&entry.path).into_owned();
     let icon_x = file_check + ICON;
     let text_x = icon_x + icons::FOLDER_WIDTH + LABEL_GAP;
     let dir = (app.git.commit.flat())
         .then(|| entry.path.parent().and_then(|p| p.strip_prefix(root).ok()))
         .flatten()
         .filter(|p| !p.as_os_str().is_empty())
-        .map(|p| p.to_string_lossy());
+        .map(|p| match winc_backend::is_remote(root) {
+            true => winc_editor::display_path(&root.join(p), Some(root)).into(),
+            false => p.to_string_lossy(),
+        });
     let side = r.staging.then_some(group == Some(CommitGroup::Staged));
     let change = file_change(entry, side);
     let color = git_color(p, change);
     let letter = change.letter().to_string();
     let letter_w = frame.measure(Font::ui(app.fonts.ui_small), &letter);
     let letter_x = band.right() - END_CENTER - letter_w / 2.0;
-    let stat = (actions.is_none() && !wanted)
+    let stat = (actions.is_none() && !wanted && app.git_line_counts_shown())
         .then(|| {
             let stats =
                 file_line_stats(status, entry, r.staging, group == Some(CommitGroup::Staged));
@@ -488,7 +487,7 @@ fn draw_file_row(
         icons::folder(frame, (icon_x, (cy - 6.0).round()), false, p.folder, list);
     } else {
         let inset = (icons::FOLDER_WIDTH - icons::FILE_WIDTH) / 2.0;
-        draw_file_icon(frame, p, (icon_x + inset, cy), &name, list);
+        draw_file_icon(frame, app, (icon_x + inset, cy), &name, list);
     }
     if let Some(home) = actions {
         let strip = r.strip(app, home, text_x + view.width);

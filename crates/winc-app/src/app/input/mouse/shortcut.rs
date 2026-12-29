@@ -90,6 +90,9 @@ impl App {
     /// 在 (`x`, `y`) 处按下时 [`Self::on_mouse_down`] 是否先切换前台：换到终端的另一栏或另一个
     /// 终端时返回 [`Context::Terminal`]，换到前台以外的窗格时返回 [`Context::Editor`]。
     fn press_switch_context(&self, x: f32, y: f32) -> Option<Context> {
+        if self.panel_covers(x, y) {
+            return None;
+        }
         if self.terminal_group_to_focus(x, y).is_some()
             || self.terminal_pane_to_focus(x, y).is_some()
         {

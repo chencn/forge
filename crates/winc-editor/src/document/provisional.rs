@@ -101,6 +101,7 @@ impl Document {
             inlays: &mut self.inlays,
             run: &mut self.run,
             snippet: &mut self.snippet_edits,
+            hold: false,
         };
         let result = self.history.end_provisional(&mut text);
         drop(text);

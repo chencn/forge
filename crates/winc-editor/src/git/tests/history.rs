@@ -291,3 +291,48 @@ fn merged_logs_keep_repository_identity_and_each_repository_topology() {
     assert!(stream.next(8).unwrap().is_empty());
     remove_repo(&base).unwrap();
 }
+
+#[test]
+fn commit_graph_detection_and_write_cover_standard_split_and_worktree_repos() {
+    let Some(git) = real_git() else { return };
+    let base = crate::test_util::scratch("git-log-commit-graph");
+    let root = base.join("main");
+    let wt = base.join("wt");
+    std::fs::create_dir_all(&root).unwrap();
+    init_repo(&root);
+    set_identity(&root, "t", "t@t");
+    for subject in ["first", "second"] {
+        assert!(
+            fixture_command(&root)
+                .args(["commit", "-q", "--allow-empty", "-m", subject])
+                .status()
+                .unwrap()
+                .success()
+        );
+    }
+    let common = root.join(".git");
+    let wt_git = common.join("worktrees/wt");
+    std::fs::create_dir_all(&wt).unwrap();
+    std::fs::create_dir_all(&wt_git).unwrap();
+    std::fs::write(wt.join(".git"), format!("gitdir: {}\n", wt_git.display())).unwrap();
+    std::fs::write(wt_git.join("commondir"), "../..\n").unwrap();
+
+    // 初始缺少 commit-graph，主仓与附属工作树均应返回 false。
+    assert!(!has_commit_graph(&root));
+    assert!(!has_commit_graph(&wt));
+
+    // 写入分层 commit-graph 后，主仓与附属工作树均应识别成功。
+    git.write_commit_graph(&root, &Cancel::default()).unwrap();
+    assert!(has_commit_graph(&root));
+    assert!(has_commit_graph(&wt));
+
+    // 同时兼容单体 objects/info/commit-graph 格式。
+    let info = common.join("objects/info");
+    let _ = std::fs::remove_dir_all(info.join("commit-graphs"));
+    assert!(!has_commit_graph(&root));
+    std::fs::write(info.join("commit-graph"), b"CGPH").unwrap();
+    assert!(has_commit_graph(&root));
+    assert!(has_commit_graph(&wt));
+
+    let _ = remove_repo(&base);
+}

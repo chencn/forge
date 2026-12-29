@@ -10,7 +10,7 @@ const ICO: &[u8] = include_bytes!("../../../assets/winc.ico");
 /// 返回窗口图标；图标文件损坏时返回 `None`，窗口不设图标。
 ///
 /// 首次调用时解码，之后各窗口复用解码结果。
-pub(in crate::app) fn window_icon() -> Option<winit::window::Icon> {
+pub(super) fn window_icon() -> Option<winit::window::Icon> {
     static ICON: OnceLock<Option<winit::window::Icon>> = OnceLock::new();
     ICON.get_or_init(|| {
         let (pixels, width, height) = decode(largest_png(ICO)?)?;

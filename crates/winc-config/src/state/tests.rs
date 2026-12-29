@@ -3,6 +3,22 @@
 use super::*;
 
 #[test]
+fn missing_recents_reopened_or_pinned_during_the_check_are_kept() {
+    let mut state = State::default();
+    let (dir, file) = (PathBuf::from("project"), PathBuf::from("notes.txt"));
+    state.remember(&dir);
+    state.remember_file(&file, 1);
+    let folders = BTreeMap::from([(dir.clone(), None)]);
+    let files = BTreeMap::from([(file.clone(), Some(1))]);
+
+    state.set_recent_pinned(&dir, true);
+    state.remember_file(&file, 2);
+    state.remove_missing_recents(&folders, &files);
+    assert!(state.recent_pinned(&dir));
+    assert_eq!(state.recent_files, [file]);
+}
+
+#[test]
 fn several_windows_keep_each_others_changes() {
     let dir = std::env::temp_dir().join(format!("winc-state-merge-{}", std::process::id()));
     let path = dir.join("state.json");

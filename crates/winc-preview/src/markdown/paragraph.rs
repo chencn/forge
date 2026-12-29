@@ -213,7 +213,7 @@ pub fn link_target(before: &str) -> Option<(usize, Target)> {
     if url.iter().any(|p| target.starts_with(p)) {
         return None;
     }
-    if before[..open].matches('`').count() % 2 == 1 {
+    if in_code(&before[..open]) {
         return None;
     }
     let bracket = before[..open].rfind('[')?;
@@ -240,12 +240,28 @@ pub fn slash(before: &str) -> Option<usize> {
         return None;
     }
     let free = head.is_empty() || head.ends_with(char::is_whitespace);
-    let code = head.matches('`').count() % 2 == 1;
-    (free && !code && link_target(before).is_none()).then_some(at)
+    (free && !in_code(head) && link_target(before).is_none()).then_some(at)
 }
 
 /// 触发符之后已输入的命令名的最大长度（字符）：超过时不再视为命令。
 const SLASH_QUERY: usize = 24;
+
+/// 一行中光标之前的文字 `before` 的末尾是否在行内代码中：反引号串只与之后等长的反引号串
+/// 配对，末尾还有未配对的反引号串时在其中。
+pub fn in_code(before: &str) -> bool {
+    let bytes = before.as_bytes();
+    let (mut open, mut at) = (None, 0);
+    while let Some(i) = bytes[at..].iter().position(|&b| b == b'`') {
+        let run = bytes[at + i..].iter().take_while(|&&b| b == b'`').count();
+        open = match open {
+            Some(n) if n == run => None,
+            None => Some(run),
+            open => open,
+        };
+        at += i + run;
+    }
+    open.is_some()
+}
 
 /// 返回文中的 ATX 标题（不含围栏代码块中的）：级别、文字和锚点。
 ///

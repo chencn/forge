@@ -77,13 +77,12 @@ fn file_at(place: &ToolPlace, (dir, base): (&Path, &Path), text: &str) -> Option
             return None;
         }
         if is_relative(text) {
-            return place.has_file(dir, &winc_backend::join(base, text));
+            return place.has_file(&winc_backend::join(base, text));
         }
-        return place.has_file(dir, Path::new(text));
+        return place.has_file(Path::new(text));
     };
     let home: PathBuf = match place {
         ToolPlace::Local => std::env::home_dir()?,
-        ToolPlace::Wsl(_) => crate::wsl::home_dir(dir)?,
         ToolPlace::Remote(_) => crate::remote_env::home_dir(dir)?,
     };
     match winc_backend::fs::metadata(winc_backend::join(&home, rest)) {

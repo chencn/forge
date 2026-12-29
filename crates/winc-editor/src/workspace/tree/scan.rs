@@ -5,6 +5,7 @@
 //! 目录读一遍要十几毫秒，网络盘上可能长时间阻塞。
 
 use super::*;
+use crate::background::{REMOTE_TOGETHER, together};
 
 /// 要在后台重读的目录，见 [`Workspace::scan`]。
 #[derive(Debug)]
@@ -89,42 +90,12 @@ impl DirScan {
     }
 }
 
-/// 同时等待读取的远端目录数（个）：与读取仓库的分支、储藏等各项时同时发出的请求数相当。
-/// 请求在一条连接上传输，这里的线程只是各自等待应答。
-const TOGETHER: usize = 8;
-
-/// 读 `dirs` 中的各个目录，最多 [`TOGETHER`] 个同时进行，结果的顺序同 `dirs`。
+/// 读 `dirs` 中的各个目录，最多 [`REMOTE_TOGETHER`] 个同时进行，结果的顺序同 `dirs`。
 pub(super) fn read_together<T: Send>(
     dirs: &[PathBuf],
     read: &(impl Fn(&Path) -> T + Sync),
 ) -> Vec<T> {
-    let next = std::sync::atomic::AtomicUsize::new(0);
-    let take = || {
-        let mut done = Vec::new();
-        loop {
-            let index = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-            let Some(dir) = dirs.get(index) else {
-                return done;
-            };
-            done.push((index, read(dir)));
-        }
-    };
-    let mut done: Vec<(usize, T)> = std::thread::scope(|scope| {
-        let helpers: Vec<_> = (1..TOGETHER.min(dirs.len()))
-            .map(|_| scope.spawn(take))
-            .collect();
-        let mut done = take();
-        for helper in helpers {
-            done.extend(
-                helper
-                    .join()
-                    .unwrap_or_else(|e| std::panic::resume_unwind(e)),
-            );
-        }
-        done
-    });
-    done.sort_by_key(|(index, _)| *index);
-    done.into_iter().map(|(_, read)| read).collect()
+    together(dirs.len(), REMOTE_TOGETHER, |index| read(&dirs[index]))
 }
 
 impl DirListing {
@@ -136,35 +107,53 @@ impl DirListing {
 }
 
 impl Workspace {
-    /// 返回 `paths` 在磁盘上发生变化（被其他程序新建、删除或改名）以后要重读的目录：已缓存且
-    /// 受影响的目录（路径所在的目录，以及路径本身是目录时的该目录）；按修改时间排序时还会包含
-    /// 所在目录的父目录（子项变动会更新所在目录自身的修改时间，其排序位置记录在父目录缓存中）。
+    /// 返回 `paths` 在磁盘上发生变化（被其他程序新建、删除或改名）以后要重读的目录：已缓存或
+    /// 正在读取，且受影响的目录（路径所在的目录，以及路径本身是目录时的该目录）。按修改时间排序时
+    /// 还包含所在目录的父目录（子项变动会更新所在目录自身的修改时间，其排序位置记录在父目录缓存
+    /// 中）。
     ///
     /// `paths` 为 `None`（整个重新扫描）时是全部已缓存和正在读取的目录。
     pub fn scan(&self, paths: Option<&[PathBuf]>) -> DirScan {
-        let mut dirs: Vec<PathBuf> = match paths {
-            Some(paths) => {
-                let mut dirs: HashSet<&Path> = HashSet::new();
-                for path in paths {
-                    if let Some(parent) = path.parent() {
-                        dirs.insert(parent);
-                        if self.listing.order == TreeSortOrder::Modified {
-                            dirs.extend(parent.parent());
-                        }
-                    }
-                    dirs.insert(path);
-                }
-                dirs.into_iter()
-                    .filter(|d| self.children.contains_key(*d))
-                    .map(Path::to_path_buf)
-                    .collect()
-            }
-            // 读取中的目录一并重读：它们可能按变化之前的设置读出，随后换入的旧结果由调用方丢弃。
-            None => {
-                let all = self.children.keys().chain(&self.missing.requested);
-                all.cloned().collect::<HashSet<_>>().into_iter().collect()
-            }
+        let Some(paths) = paths else {
+            return self.scan_under(None);
         };
+        let mut dirs: HashSet<&Path> = HashSet::new();
+        for path in paths {
+            if let Some(parent) = path.parent() {
+                dirs.insert(parent);
+                if self.listing.order == TreeSortOrder::Modified {
+                    dirs.extend(parent.parent());
+                }
+            }
+            dirs.insert(path);
+        }
+        self.scan_dirs(dirs.into_iter())
+    }
+
+    /// 重读已选出的各个目录，跳过不再缓存或读取的目录。
+    pub fn scan_dirs<'a>(&self, dirs: impl Iterator<Item = &'a Path>) -> DirScan {
+        let mut dirs: Vec<PathBuf> = dirs
+            .filter(|d| self.children.contains_key(*d) || self.missing.requested.contains(*d))
+            .map(Path::to_path_buf)
+            .collect();
+        dirs.sort();
+        DirScan {
+            root: self.root.clone(),
+            dirs,
+            expanded: self.expanded.iter().cloned().collect(),
+            listing: self.listing,
+        }
+    }
+
+    /// 返回 `scope` 范围内（为 `None` 时为全部）已缓存和正在读取的目录。
+    pub fn scan_under(&self, scope: Option<&Path>) -> DirScan {
+        // 读取中的目录一并重读：它们可能按变化之前的设置读出，随后换入的旧结果由调用方丢弃。
+        let all = self
+            .children
+            .keys()
+            .chain(&self.missing.requested)
+            .filter(|dir| scope.is_none_or(|root| dir.starts_with(root)));
+        let mut dirs: Vec<PathBuf> = all.cloned().collect::<HashSet<_>>().into_iter().collect();
         dirs.sort();
         DirScan {
             root: self.root.clone(),

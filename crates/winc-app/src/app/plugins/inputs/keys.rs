@@ -16,13 +16,22 @@ impl App {
                 return true;
             }
             Key::Named(NamedKey::Tab) => {
+                self.mark_plugin_input_keyboard();
                 self.cycle_plugin_input_focus(shift);
                 return true;
             }
-            Key::Named(NamedKey::ArrowUp) if self.move_plugin_choice_focus(true) => return true,
-            Key::Named(NamedKey::ArrowDown) if self.move_plugin_choice_focus(false) => return true,
-            Key::Named(NamedKey::ArrowUp) if self.move_plugin_flag_focus(true) => return true,
-            Key::Named(NamedKey::ArrowDown) if self.move_plugin_flag_focus(false) => return true,
+            Key::Named(NamedKey::ArrowUp)
+                if self.move_plugin_choice_focus(true) || self.move_plugin_flag_focus(true) =>
+            {
+                self.mark_plugin_input_keyboard();
+                return true;
+            }
+            Key::Named(NamedKey::ArrowDown)
+                if self.move_plugin_choice_focus(false) || self.move_plugin_flag_focus(false) =>
+            {
+                self.mark_plugin_input_keyboard();
+                return true;
+            }
             Key::Named(NamedKey::Enter) => {
                 let focus = self.overlays.plugin_input.as_ref().map(|d| d.focus);
                 let is_row_button = match focus {
@@ -50,43 +59,16 @@ impl App {
             _ => {}
         }
 
-        let focus = self.overlays.plugin_input.as_ref().map(|d| d.focus);
-        let in_text = match focus {
-            Some(PluginInputPart::Field(index)) => self
-                .overlays
-                .plugin_input
-                .as_ref()
-                .and_then(|d| d.fields.get(index))
-                .is_some_and(PluginInputField::is_text_input),
-            _ => false,
-        };
-        if in_text {
+        if self.plugin_input_focus_in_text() {
             return false;
         }
 
+        let focus = self.overlays.plugin_input.as_ref().map(|d| d.focus);
         if matches!(key, Key::Named(NamedKey::Space)) {
+            self.mark_plugin_input_keyboard();
             match focus {
                 Some(PluginInputPart::Field(index)) => {
-                    let action = self
-                        .overlays
-                        .plugin_input
-                        .as_ref()
-                        .and_then(|d| d.fields.get(index))
-                        .map(|f| {
-                            (
-                                matches!(f.kind, PluginFieldKind::Button { .. }),
-                                f.spec.kind,
-                            )
-                        });
-                    match action {
-                        Some((true, _)) => self.trigger_plugin_dialog_row_button(index),
-                        Some((false, InputType::Boolean)) => self.toggle_plugin_input_bool(index),
-                        Some((false, InputType::Flags)) => self.toggle_plugin_flag(index, None),
-                        Some((false, InputType::Choice)) => {
-                            self.open_plugin_input_choice_menu(index)
-                        }
-                        _ => {}
-                    }
+                    self.activate_plugin_input_field(index, None);
                 }
                 Some(PluginInputPart::Browse(index)) => self.browse_plugin_input(index),
                 Some(PluginInputPart::Remember) => {
@@ -105,6 +87,13 @@ impl App {
             return true;
         }
         false
+    }
+
+    /// 标记当前处于键盘导航状态，仅此时在非文本控件外绘制焦点环。
+    fn mark_plugin_input_keyboard(&mut self) {
+        if let Some(dialog) = self.overlays.plugin_input.as_mut() {
+            dialog.keyboard = true;
+        }
     }
 
     /// 选择插件时焦点在某一行上：移到上一个或下一个可以勾选的行，已处理时返回 `true`。

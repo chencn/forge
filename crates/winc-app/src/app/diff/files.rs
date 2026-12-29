@@ -45,6 +45,22 @@ impl App {
         }
     }
 
+    /// 差异载入后把光标移到右侧第 `line` 行（从 0 起）。该行在一段改动中时先跳转到这一段，
+    /// 露出上文。以三栏审阅显示时移到合并结果的这一行。
+    pub(in crate::app) fn land_diff_line(&mut self, line: usize) {
+        let Some(doc) = self.editor.active() else {
+            return;
+        };
+        let Some(view) = doc.diff.as_deref() else {
+            self.jump_to(line, 0, 0);
+            return;
+        };
+        if let Some(hunk) = view.hunks.iter().position(|h| h.new.contains(&line)) {
+            self.go_to_hunk(hunk);
+        }
+        self.diff_select(winc_editor::diff_view::RIGHT, (line, 0), 0);
+    }
+
     /// 返回下一个（`forward`）或上一个文件的文件名；没有更多文件时为 `None`。
     pub(super) fn next_diff_file_name(&self, forward: bool) -> Option<String> {
         if let Some((_, name, _)) = self.next_peek_file(forward) {

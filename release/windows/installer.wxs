@@ -8,8 +8,10 @@
      Registry keys ignore case; upper case gives the "JSON File" name the shell shows for a type. -->
 <?define MarkdownTypes = MARKDOWN;MD;MDOWN;MDX;MKD;MKDN?>
 <?define JsonTypes = GEOJSON;JSON;JSON5;JSONC;JSONL;NDJSON;WEBMANIFEST?>
-<?define ConfigTypes = CADDYFILE;CFG;CONF;DESKTOP;DOCKERFILE;ENV;GODOT;INF;INI;KDL;NGINX;PROPERTIES;SERVICE;TOML;TRES;TSCN;YAML;YML?>
-<?define MarkupTypes = ASTRO;ATOM;AXAML;BIB;CLS;CSPROJ;DTX;FSPROJ;HAML;HANDLEBARS;HBS;HTM;HTML;J2;JINJA;JINJA2;KML;LIQUID;LTX;MUSTACHE;NJK;NUNJUCKS;NUSPEC;PLIST;PROPS;RESX;RSS;STORYBOARD;STY;SVELTE;SVG;TARGETS;TEX;TEXTILE;VBPROJ;VCXPROJ;VUE;WSDL;WXML;XAML;XCSCHEME;XHTML;XIB;XML;XSD;XSL;XSLT?>
+<?define ConfigTypes = CADDYFILE;CFG;CONF;DESKTOP;DOCKERFILE;ENV;GODOT;INF;INI;KDL;NGINX;PROPERTIES;SERVICE;TOML;TRES;TSCN?>
+<?define YamlTypes = YAML;YML?>
+<?define MarkupTypes = ASTRO;ATOM;AXAML;BIB;CLS;CSPROJ;DTX;FSPROJ;HAML;HANDLEBARS;HBS;HTM;HTML;J2;JINJA;JINJA2;KML;LIQUID;LTX;MUSTACHE;NJK;NUNJUCKS;NUSPEC;PLIST;PROPS;RESX;RSS;STORYBOARD;STY;SVELTE;SVG;TARGETS;TEX;TEXTILE;VBPROJ;VCXPROJ;WSDL;WXML;XAML;XCSCHEME;XHTML;XIB;XML;XSD;XSL;XSLT?>
+<?define VueTypes = VUE?>
 <?define StyleTypes = CSS;LESS;SASS;SCSS;WXSS?>
 <?define ScriptTypes = ASH;AWK;BASH;FISH;GAWK;JUST;KSH;MAK;MK;NU;PS1;PSD1;PSM1;SH;VIM;ZSH?>
 <?define TableTypes = CSV;TAB;TSV?>
@@ -19,11 +21,21 @@
 <?define PythonTypes = BAZEL;BZL;PXD;PY;PYI;PYX;STAR?>
 <?define RustTypes = RS?>
 <?define GoTypes = GO?>
-<?define CTypes = C;CC;CPP;CPPM;CU;CUH;CXX;H;HH;HPP;HXX;INL;INO;IPP;IXX;TPP?>
+<?define CTypes = C;CU;CUH;H;INL;INO?>
+<?define CppTypes = CC;CPP;CPPM;CXX;HH;HPP;HXX;IPP;IXX;TPP?>
+<?define CsharpTypes = CS;CSX?>
+<?define JavaTypes = JAVA?>
+<?define KotlinTypes = KT;KTS?>
+<?define SwiftTypes = SWIFT?>
+<?define PhpTypes = PHP;PHP3;PHP4;PHP5;PHP8;PHPS;PHTML?>
+<?define RubyTypes = GEMSPEC;RAKE;RB;RBI?>
+<?define SqlTypes = SQL?>
+<?define LuaTypes = LUA;LUAU?>
+<?define ZigTypes = ZIG;ZON?>
 <?define ProjectTypes = CODE-WORKSPACE;IPR;SUBLIME-PROJECT;FORGE-PROJECT?>
-<?define CodeTypes = ADA;ADB;ADS;ASD;ASL;ASM;BAS;BB;CJ;CL;CLJ;CLJC;CLJS;CMAKE;COMP;CS;CSX;CUE;D;DART;DI;DPK;DPR;DTS;DTSI;EDN;EL;ELM;ERL;ESCRIPT;ETS;EX;EXS;F;F03;F08;F18;F77;F90;F95;FOR;FRAG;FS;FSI;FSX;FX;FXH;G4;GD;GEMSPEC;GEOM;GLEAM;GLSL;GQL;GRADLE;GRAPHQL;GRAPHQLS;GROOVY;HCL;HLSL;HLSLI;HRL;HS;HSC;HTTP;JAI;JAVA;JBUILDER;JL;JQ;KT;KTS;LEAN;LISP;LL;LPR;LSP;LUA;LUAU;M;MBT;MBTI;MERMAID;ML;MLI;MLL;MLY;MM;MMD;NASM;NIM;NIMBLE;NIMS;NIX;NOMAD;ODIN;PAS;PHP;PHP3;PHP4;PHP5;PHP8;PHPS;PHTML;PL;PLG;PM;POD;PODSPEC;PP;PRISMA;PROLOG;PROTO;PSGI;R;RAKE;RB;RBI;REST;RKT;ROCKSPEC;RPROFILE;RQ;S;SBT;SC;SCALA;SCM;SLD;SOL;SPARQL;SQL;SS;SV;SVH;SWIFT;T;TCL;TESC;TESE;TF;TFTEST;TFVARS;THRIFT;TK;TYP;V;VALA;VAPI;VB;VERT;VH;VHD;VHDL;WAST;WAT;WGSL;WXS;ZIG;ZON?>
-<?define IconNames = markdown;json;config;markup;style;script;table;text;javascript;typescript;python;rust;go;c;code;project;file?>
-<?define FileTypes = $(var.MarkdownTypes);$(var.JsonTypes);$(var.ConfigTypes);$(var.MarkupTypes);$(var.StyleTypes);$(var.ScriptTypes);$(var.TableTypes);$(var.TextTypes);$(var.JavascriptTypes);$(var.TypescriptTypes);$(var.PythonTypes);$(var.RustTypes);$(var.GoTypes);$(var.CTypes);$(var.CodeTypes);$(var.ProjectTypes)?>
+<?define CodeTypes = ADA;ADB;ADS;ASD;ASL;ASM;BAS;BB;CJ;CL;CLJ;CLJC;CLJS;CMAKE;COMP;CUE;D;DART;DI;DPK;DPR;DTS;DTSI;EDN;EL;ELM;ERL;ESCRIPT;ETS;EX;EXS;F;F03;F08;F18;F77;F90;F95;FOR;FRAG;FS;FSI;FSX;FX;FXH;G4;GD;GEOM;GLEAM;GLSL;GQL;GRADLE;GRAPHQL;GRAPHQLS;GROOVY;HCL;HLSL;HLSLI;HRL;HS;HSC;HTTP;JAI;JBUILDER;JL;JQ;LEAN;LISP;LL;LPR;LSP;M;MBT;MBTI;MERMAID;ML;MLI;MLL;MLY;MM;MMD;NASM;NIM;NIMBLE;NIMS;NIX;NOMAD;ODIN;PAS;PL;PLG;PM;POD;PODSPEC;PP;PRISMA;PROLOG;PROTO;PSGI;QML;QMLTYPES;R;REST;RKT;ROCKSPEC;RPROFILE;RQ;S;SBT;SC;SCALA;SCM;SLD;SOL;SPARQL;SS;SV;SVH;T;TCL;TESC;TESE;TF;TFTEST;TFVARS;THRIFT;TK;TYP;V;VALA;VAPI;VB;VERT;VH;VHD;VHDL;WAST;WAT;WGSL;WXS?>
+<?define IconNames = markdown;json;config;yaml;markup;vue;style;script;table;text;javascript;typescript;python;rust;go;c;cpp;csharp;java;kotlin;swift;php;ruby;sql;lua;zig;code;project;file?>
+<?define FileTypes = $(var.MarkdownTypes);$(var.JsonTypes);$(var.ConfigTypes);$(var.YamlTypes);$(var.MarkupTypes);$(var.VueTypes);$(var.StyleTypes);$(var.ScriptTypes);$(var.TableTypes);$(var.TextTypes);$(var.JavascriptTypes);$(var.TypescriptTypes);$(var.PythonTypes);$(var.RustTypes);$(var.GoTypes);$(var.CTypes);$(var.CppTypes);$(var.CsharpTypes);$(var.JavaTypes);$(var.KotlinTypes);$(var.SwiftTypes);$(var.PhpTypes);$(var.RubyTypes);$(var.SqlTypes);$(var.LuaTypes);$(var.ZigTypes);$(var.CodeTypes);$(var.ProjectTypes)?>
 <Wix xmlns="http://schemas.microsoft.com/wix/2006/wi"
      xmlns:util="http://schemas.microsoft.com/wix/UtilExtension">
   <!-- Forge 专用 UpgradeCode。 -->
@@ -56,8 +68,8 @@
           <Component Id="ConsoleHost" Guid="*" Win64="yes">
             <File Source="$(var.Source)\OpenConsole.exe" KeyPath="yes"/>
           </Component>
-          <Component Id="WslWatcher" Guid="*" Win64="yes">
-            <File Id="WincWatch" Source="$(var.Source)\winc-watch" KeyPath="yes"/>
+          <Component Id="WslServer" Guid="*" Win64="yes">
+            <File Id="WincServer" Source="$(var.Source)\$(var.WslServer)" KeyPath="yes"/>
           </Component>
           <Component Id="InstallationKind" Guid="*" Win64="yes">
             <File Source="$(var.Source)\msi\winc-installation" KeyPath="yes"/>
@@ -95,9 +107,19 @@
             <RegistryValue Root="HKLM" Key="Software\Classes\forge.$(var.Type)\DefaultIcon" Value="[#Icon_config]" Type="string"/>
             <RegistryValue Root="HKLM" Key="Software\Classes\forge.$(var.Type)\shell\open\command" Value="&quot;[#ForgeExe]&quot; &quot;%1&quot;" Type="string"/>
             <?endforeach?>
+            <?foreach Type in $(var.YamlTypes)?>
+            <RegistryValue Root="HKLM" Key="Software\Classes\forge.$(var.Type)" Value="$(var.Type) File" Type="string"/>
+            <RegistryValue Root="HKLM" Key="Software\Classes\forge.$(var.Type)\DefaultIcon" Value="[#Icon_yaml]" Type="string"/>
+            <RegistryValue Root="HKLM" Key="Software\Classes\forge.$(var.Type)\shell\open\command" Value="&quot;[#ForgeExe]&quot; &quot;%1&quot;" Type="string"/>
+            <?endforeach?>
             <?foreach Type in $(var.MarkupTypes)?>
             <RegistryValue Root="HKLM" Key="Software\Classes\forge.$(var.Type)" Value="$(var.Type) File" Type="string"/>
             <RegistryValue Root="HKLM" Key="Software\Classes\forge.$(var.Type)\DefaultIcon" Value="[#Icon_markup]" Type="string"/>
+            <RegistryValue Root="HKLM" Key="Software\Classes\forge.$(var.Type)\shell\open\command" Value="&quot;[#ForgeExe]&quot; &quot;%1&quot;" Type="string"/>
+            <?endforeach?>
+            <?foreach Type in $(var.VueTypes)?>
+            <RegistryValue Root="HKLM" Key="Software\Classes\forge.$(var.Type)" Value="$(var.Type) File" Type="string"/>
+            <RegistryValue Root="HKLM" Key="Software\Classes\forge.$(var.Type)\DefaultIcon" Value="[#Icon_vue]" Type="string"/>
             <RegistryValue Root="HKLM" Key="Software\Classes\forge.$(var.Type)\shell\open\command" Value="&quot;[#ForgeExe]&quot; &quot;%1&quot;" Type="string"/>
             <?endforeach?>
             <?foreach Type in $(var.StyleTypes)?>
@@ -148,6 +170,56 @@
             <?foreach Type in $(var.CTypes)?>
             <RegistryValue Root="HKLM" Key="Software\Classes\forge.$(var.Type)" Value="$(var.Type) File" Type="string"/>
             <RegistryValue Root="HKLM" Key="Software\Classes\forge.$(var.Type)\DefaultIcon" Value="[#Icon_c]" Type="string"/>
+            <RegistryValue Root="HKLM" Key="Software\Classes\forge.$(var.Type)\shell\open\command" Value="&quot;[#ForgeExe]&quot; &quot;%1&quot;" Type="string"/>
+            <?endforeach?>
+            <?foreach Type in $(var.CppTypes)?>
+            <RegistryValue Root="HKLM" Key="Software\Classes\forge.$(var.Type)" Value="$(var.Type) File" Type="string"/>
+            <RegistryValue Root="HKLM" Key="Software\Classes\forge.$(var.Type)\DefaultIcon" Value="[#Icon_cpp]" Type="string"/>
+            <RegistryValue Root="HKLM" Key="Software\Classes\forge.$(var.Type)\shell\open\command" Value="&quot;[#ForgeExe]&quot; &quot;%1&quot;" Type="string"/>
+            <?endforeach?>
+            <?foreach Type in $(var.CsharpTypes)?>
+            <RegistryValue Root="HKLM" Key="Software\Classes\forge.$(var.Type)" Value="$(var.Type) File" Type="string"/>
+            <RegistryValue Root="HKLM" Key="Software\Classes\forge.$(var.Type)\DefaultIcon" Value="[#Icon_csharp]" Type="string"/>
+            <RegistryValue Root="HKLM" Key="Software\Classes\forge.$(var.Type)\shell\open\command" Value="&quot;[#ForgeExe]&quot; &quot;%1&quot;" Type="string"/>
+            <?endforeach?>
+            <?foreach Type in $(var.JavaTypes)?>
+            <RegistryValue Root="HKLM" Key="Software\Classes\forge.$(var.Type)" Value="$(var.Type) File" Type="string"/>
+            <RegistryValue Root="HKLM" Key="Software\Classes\forge.$(var.Type)\DefaultIcon" Value="[#Icon_java]" Type="string"/>
+            <RegistryValue Root="HKLM" Key="Software\Classes\forge.$(var.Type)\shell\open\command" Value="&quot;[#ForgeExe]&quot; &quot;%1&quot;" Type="string"/>
+            <?endforeach?>
+            <?foreach Type in $(var.KotlinTypes)?>
+            <RegistryValue Root="HKLM" Key="Software\Classes\forge.$(var.Type)" Value="$(var.Type) File" Type="string"/>
+            <RegistryValue Root="HKLM" Key="Software\Classes\forge.$(var.Type)\DefaultIcon" Value="[#Icon_kotlin]" Type="string"/>
+            <RegistryValue Root="HKLM" Key="Software\Classes\forge.$(var.Type)\shell\open\command" Value="&quot;[#ForgeExe]&quot; &quot;%1&quot;" Type="string"/>
+            <?endforeach?>
+            <?foreach Type in $(var.SwiftTypes)?>
+            <RegistryValue Root="HKLM" Key="Software\Classes\forge.$(var.Type)" Value="$(var.Type) File" Type="string"/>
+            <RegistryValue Root="HKLM" Key="Software\Classes\forge.$(var.Type)\DefaultIcon" Value="[#Icon_swift]" Type="string"/>
+            <RegistryValue Root="HKLM" Key="Software\Classes\forge.$(var.Type)\shell\open\command" Value="&quot;[#ForgeExe]&quot; &quot;%1&quot;" Type="string"/>
+            <?endforeach?>
+            <?foreach Type in $(var.PhpTypes)?>
+            <RegistryValue Root="HKLM" Key="Software\Classes\forge.$(var.Type)" Value="$(var.Type) File" Type="string"/>
+            <RegistryValue Root="HKLM" Key="Software\Classes\forge.$(var.Type)\DefaultIcon" Value="[#Icon_php]" Type="string"/>
+            <RegistryValue Root="HKLM" Key="Software\Classes\forge.$(var.Type)\shell\open\command" Value="&quot;[#ForgeExe]&quot; &quot;%1&quot;" Type="string"/>
+            <?endforeach?>
+            <?foreach Type in $(var.RubyTypes)?>
+            <RegistryValue Root="HKLM" Key="Software\Classes\forge.$(var.Type)" Value="$(var.Type) File" Type="string"/>
+            <RegistryValue Root="HKLM" Key="Software\Classes\forge.$(var.Type)\DefaultIcon" Value="[#Icon_ruby]" Type="string"/>
+            <RegistryValue Root="HKLM" Key="Software\Classes\forge.$(var.Type)\shell\open\command" Value="&quot;[#ForgeExe]&quot; &quot;%1&quot;" Type="string"/>
+            <?endforeach?>
+            <?foreach Type in $(var.SqlTypes)?>
+            <RegistryValue Root="HKLM" Key="Software\Classes\forge.$(var.Type)" Value="$(var.Type) File" Type="string"/>
+            <RegistryValue Root="HKLM" Key="Software\Classes\forge.$(var.Type)\DefaultIcon" Value="[#Icon_sql]" Type="string"/>
+            <RegistryValue Root="HKLM" Key="Software\Classes\forge.$(var.Type)\shell\open\command" Value="&quot;[#ForgeExe]&quot; &quot;%1&quot;" Type="string"/>
+            <?endforeach?>
+            <?foreach Type in $(var.LuaTypes)?>
+            <RegistryValue Root="HKLM" Key="Software\Classes\forge.$(var.Type)" Value="$(var.Type) File" Type="string"/>
+            <RegistryValue Root="HKLM" Key="Software\Classes\forge.$(var.Type)\DefaultIcon" Value="[#Icon_lua]" Type="string"/>
+            <RegistryValue Root="HKLM" Key="Software\Classes\forge.$(var.Type)\shell\open\command" Value="&quot;[#ForgeExe]&quot; &quot;%1&quot;" Type="string"/>
+            <?endforeach?>
+            <?foreach Type in $(var.ZigTypes)?>
+            <RegistryValue Root="HKLM" Key="Software\Classes\forge.$(var.Type)" Value="$(var.Type) File" Type="string"/>
+            <RegistryValue Root="HKLM" Key="Software\Classes\forge.$(var.Type)\DefaultIcon" Value="[#Icon_zig]" Type="string"/>
             <RegistryValue Root="HKLM" Key="Software\Classes\forge.$(var.Type)\shell\open\command" Value="&quot;[#ForgeExe]&quot; &quot;%1&quot;" Type="string"/>
             <?endforeach?>
             <?foreach Type in $(var.CodeTypes)?>
@@ -238,9 +310,9 @@
       <ComponentRef Id="Application"/><ComponentRef Id="TerminalHelper"/><ComponentRef Id="InstallationKind"/>
       <ComponentRef Id="ConptyLibrary"/><ComponentRef Id="ConsoleHost"/>
       <ComponentRef Id="FileAssociations"/><ComponentRef Id="UrlScheme"/><ComponentRef Id="AppPath"/>
-      <ComponentRef Id="CommandLine"/><ComponentRef Id="CommandLineCmd"/><ComponentRef Id="WslWatcher"/>
-      <ComponentRef Id="StartMenu"/>
-      <ComponentRef Id="Icon_markdown"/><ComponentRef Id="Icon_json"/><ComponentRef Id="Icon_config"/><ComponentRef Id="Icon_markup"/><ComponentRef Id="Icon_style"/><ComponentRef Id="Icon_script"/><ComponentRef Id="Icon_table"/><ComponentRef Id="Icon_text"/><ComponentRef Id="Icon_javascript"/><ComponentRef Id="Icon_typescript"/><ComponentRef Id="Icon_python"/><ComponentRef Id="Icon_rust"/><ComponentRef Id="Icon_go"/><ComponentRef Id="Icon_c"/><ComponentRef Id="Icon_code"/><ComponentRef Id="Icon_project"/><ComponentRef Id="Icon_file"/>
+      <ComponentRef Id="CommandLine"/><ComponentRef Id="CommandLineCmd"/><ComponentRef Id="WslServer"/>
+     <ComponentRef Id="StartMenu"/>
+      <ComponentRef Id="Icon_markdown"/><ComponentRef Id="Icon_json"/><ComponentRef Id="Icon_config"/><ComponentRef Id="Icon_yaml"/><ComponentRef Id="Icon_markup"/><ComponentRef Id="Icon_vue"/><ComponentRef Id="Icon_style"/><ComponentRef Id="Icon_script"/><ComponentRef Id="Icon_table"/><ComponentRef Id="Icon_text"/><ComponentRef Id="Icon_javascript"/><ComponentRef Id="Icon_typescript"/><ComponentRef Id="Icon_python"/><ComponentRef Id="Icon_rust"/><ComponentRef Id="Icon_go"/><ComponentRef Id="Icon_c"/><ComponentRef Id="Icon_cpp"/><ComponentRef Id="Icon_csharp"/><ComponentRef Id="Icon_java"/><ComponentRef Id="Icon_kotlin"/><ComponentRef Id="Icon_swift"/><ComponentRef Id="Icon_php"/><ComponentRef Id="Icon_ruby"/><ComponentRef Id="Icon_sql"/><ComponentRef Id="Icon_lua"/><ComponentRef Id="Icon_zig"/><ComponentRef Id="Icon_code"/><ComponentRef Id="Icon_project"/><ComponentRef Id="Icon_file"/>
     </Feature>
     <Feature Id="ContextMenu" Title="Explorer context menu" Level="1000">
       <Condition Level="1">WIX_UPGRADE_DETECTED</Condition>

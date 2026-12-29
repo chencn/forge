@@ -81,6 +81,8 @@ enum Listed {
     Dialog,
     /// 辅助栏的「搜索」标签中的查找结果。
     Dock,
+    /// 插件页面中的树形列表。
+    PageTree,
     /// 编辑区中不显示文字、Vim 层不处理的视图：只读的预览、PDF、表格、十六进制视图等。只上下
     /// 移动和翻页。
     View,
@@ -94,10 +96,21 @@ impl App {
             Focus::Results => Some(Listed::Results),
             Focus::Outline => Some(Listed::Outline),
             Focus::CommitList => Some(Listed::Changes),
-            Focus::SearchDialog | Focus::SearchMask if self.search_dialog_normal() => {
+            Focus::SearchDialog | Focus::SearchMask | Focus::SearchExclude
+                if self.search_dialog_normal() =>
+            {
                 Some(Listed::Dialog)
             }
             Focus::SearchDock => Some(Listed::Dock),
+            Focus::SidebarPage
+            | Focus::SectionPage(_)
+            | Focus::PanelPage
+            | Focus::DockPage
+            | Focus::Editor
+                if self.page_tree_focused() =>
+            {
+                Some(Listed::PageTree)
+            }
             Focus::GitPanel if self.log_active() => Some(Listed::Log),
             Focus::Editor if self.log_active() && !self.git.panel.docked => Some(Listed::Log),
             Focus::Editor
@@ -107,7 +120,8 @@ impl App {
                     .is_some_and(|doc| !doc.shows_text() && !doc.terminal)
                     && !self.vim_applies()
                     && !self.diff_active()
-                    && !self.combined_active() =>
+                    && !self.combined_active()
+                    && !self.canvas_focused() =>
             {
                 Some(Listed::View)
             }
@@ -218,12 +232,15 @@ impl App {
             false => ModifiersState::empty(),
         };
         match listed {
-            Listed::Tree => self.on_key_tree(&key),
+            Listed::Tree => self.on_key_tree(&key, false),
             Listed::Results => self.results_key(&key),
             Listed::Outline => self.outline_key(&key),
             Listed::Changes => self.commit_list_key(&key),
             Listed::Log => self.log_key(&key),
             Listed::Dialog | Listed::Dock => self.search_list_key(&key),
+            Listed::PageTree => {
+                self.page_key(&key);
+            }
             Listed::View => {
                 let event = crate::app::input::keyboard::EditorKey {
                     key: &key,
@@ -356,7 +373,7 @@ impl App {
 
     /// 大写标记 `name` 设在了当前文档的位置 `pos`：记下路径与行列，其他文档中的同名标记作废。
     pub(super) fn vim_set_global_mark(&mut self, name: char, pos: usize) {
-        let Some(doc) = self.editor.active() else {
+        let Some(doc) = self.vim_document() else {
             return;
         };
         let (id, path) = (doc.id, doc.path.clone());
@@ -506,7 +523,7 @@ impl App {
 
     /// 返回不在当前文档中的大写标记：名字、路径与行号，供 `:marks` 列出。
     pub(super) fn vim_other_marks(&self) -> Vec<(char, String)> {
-        let current = self.editor.active().and_then(|doc| doc.path.as_ref());
+        let current = self.vim_document().and_then(|doc| doc.path.as_ref());
         (self.state.vim_marks.iter())
             .filter(|mark| Some(&mark.1) != current)
             .map(|(name, path, line, _)| (*name, format!("{}:{}", path.display(), line + 1)))

@@ -97,7 +97,7 @@ impl App {
         if !winc_backend::remote::is_connected(&target) {
             self.notify(
                 NoticeKind::Error,
-                t!("workspace-remote-lost", host = target.as_str()),
+                t!("workspace-remote-lost", host = target.display_name()),
             );
             return;
         }
@@ -107,13 +107,12 @@ impl App {
             self.open_folder(&path);
             return;
         }
-        self.open_path_or_new(&path);
-        self.note_opened_file(&path);
-        if line > 0 {
-            let line = usize::try_from(line - 1).unwrap_or(usize::MAX);
-            let col = usize::try_from(col.saturating_sub(1)).unwrap_or(usize::MAX);
-            self.jump_to(line, col, 0);
-        }
+        let pos = (line > 0).then(|| {
+            let line = i64::try_from(line).unwrap_or(i64::MAX);
+            let col = (col > 0).then(|| usize::try_from(col).unwrap_or(usize::MAX));
+            winc_editor::goto::TargetPos::point(line, col)
+        });
+        self.open_path_or_new(&path, pos);
         self.raise();
     }
 }

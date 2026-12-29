@@ -147,7 +147,7 @@ impl Cx<'_, '_> {
         let mut piece = self.isolated(|cx, out| cx.code_line(line, Some(source), tokens, row, out));
         piece.source = source;
         let piece = Arc::new(piece);
-        self.memo.lines.insert(key, Arc::clone(&piece));
+        self.memo.remember(key, &piece, true);
         piece
     }
 

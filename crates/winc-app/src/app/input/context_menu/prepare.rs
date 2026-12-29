@@ -14,6 +14,8 @@ pub(super) struct Prepared {
     icon_size: (f32, f32),
     enabled: bool,
     checked: bool,
+    /// 是否为不可选中的分组标题（[`MenuEntry::Header`]）。
+    header: bool,
     /// 按住 `⌥` 时代替前一项（[`MenuEntry::Alternate`]）。
     alternate: bool,
     tag: isize,
@@ -35,6 +37,7 @@ impl Prepared {
             modifiers: self.key.1,
             enabled: self.enabled,
             checked: self.checked,
+            header: self.header,
             alternate: self.alternate,
             tag: self.tag,
             submenu: self
@@ -78,6 +81,7 @@ impl App {
                         icon_size: self.menu_icon_size(*command),
                         enabled: *enabled,
                         checked: self.menu_checked(*command),
+                        header: false,
                         alternate: matches!(entry, MenuEntry::Alternate(..)),
                         children: Vec::new(),
                     })
@@ -92,6 +96,7 @@ impl App {
                         icon_size: icon.map_or(MENU_ICON, MenuIcon::size),
                         enabled: true,
                         checked: false,
+                        header: false,
                         alternate: false,
                         tag: 0,
                         children: self.prepare_menu(items, context, numbered),
@@ -101,6 +106,18 @@ impl App {
                     *numbered += commands.len() as isize;
                     None
                 }
+                MenuEntry::Header(title) => Some(Prepared {
+                    label: MenuLabel::plain(title),
+                    key: Default::default(),
+                    icon: None,
+                    icon_size: MENU_ICON,
+                    enabled: false,
+                    checked: false,
+                    header: true,
+                    alternate: false,
+                    tag: 0,
+                    children: Vec::new(),
+                }),
                 MenuEntry::Separator => None,
             })
             .collect()

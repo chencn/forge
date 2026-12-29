@@ -3,8 +3,8 @@
 //! 请求由 [`crate::askpass`] 从后台线程送达，通过表单对话框（[`FormKind::Question`]）答复。操作结束
 //! 时关闭未答复的对话框；用户关闭对话框表示取消，该操作随后的失败不按错误提示。
 
-use std::mem;
 use std::path::Path;
+use std::sync::atomic::Ordering;
 use std::sync::mpsc::Sender;
 
 use winc_i18n::t;
@@ -394,7 +394,7 @@ impl App {
     /// 接受主机密钥必须由用户明确选择。
     pub(in crate::app) fn open_git_question(&mut self, id: u64, question: Question) {
         // 用户已取消过这个操作的询问：之后的询问同样按取消答复，不再弹出。
-        if self.git.branch.declined {
+        if self.git.branch.declined.load(Ordering::Relaxed) {
             return;
         }
         self.open_question(Asker::Git(id), question);
@@ -420,6 +420,12 @@ impl App {
             self.connect_dialog_steps_aside();
             // 同一张卡片换了一页：旧的一页淡出，询问淡入。
             self.turn_card(crate::app::animation::Card::Dialog);
+        }
+        // 克隆的表单让位给询问，克隆继续进行：关闭正在等待的表单会取消它。
+        if let Some(dialog) = &mut self.overlays.form_dialog
+            && matches!(dialog.kind, FormKind::Clone(_))
+        {
+            dialog.running = None;
         }
         self.close_form_dialog();
         let (name, focus) = match &prompt {
@@ -495,7 +501,7 @@ impl App {
         };
         let chosen = self.git.branch.remember.is_some() && dialog.checkout;
         if let Some(flag) = self.git.branch.remember.take() {
-            flag.store(dialog.checkout, std::sync::atomic::Ordering::Relaxed);
+            flag.store(dialog.checkout, Ordering::Relaxed);
         }
         if let Some(login) = login {
             self.keep_remote_password(login, &answer, chosen);
@@ -518,7 +524,7 @@ impl App {
     pub(super) fn decline_git_question(&mut self) {
         self.git.branch.remember = None;
         match self.git.branch.asking.take() {
-            Some((Asker::Git(_), _)) => self.git.branch.declined = true,
+            Some((Asker::Git(_), _)) => self.git.branch.declined.store(true, Ordering::Relaxed),
             Some((Asker::Remote, _)) => self.cancel_remote(),
             None => {}
         }
@@ -552,15 +558,17 @@ impl App {
         }
     }
 
-    /// 报告在仓库 `root` 中的操作失败：用户取消输入时提示已取消，否则显示 `message` 并提供查看
-    /// 完整输出的按钮；因仓库的配置不可信而被拒绝时改为提供信任的按钮。
+    /// 报告第 `id` 个操作在仓库 `root` 中失败：用户取消输入时提示已取消，否则显示 `message` 并
+    /// 提供查看完整输出的按钮，因仓库的配置不可信而被拒绝时改为提供信任的按钮。
     pub(in crate::app) fn report_git_failure(
         &mut self,
+        id: u64,
         root: Option<&Path>,
         what: &str,
         message: String,
     ) {
-        if mem::take(&mut self.git.branch.declined) {
+        let branch = &self.git.branch;
+        if branch.started == id && branch.declined.swap(false, Ordering::Relaxed) {
             self.flash(t!("git-op-canceled", what = what));
         } else {
             let action = self
@@ -572,27 +580,43 @@ impl App {
 
     /// 在只读标签中显示 Git 的输出记录；标签开着时内容实时更新（[`App::refresh_git_output`]）。
     pub(in crate::app) fn show_git_output(&mut self) {
+        self.git.output_ready.store(true, Ordering::Relaxed);
         let (text, written) = winc_editor::git::output_snapshot();
         let shown = if text.is_empty() {
             t!("git-output-empty").to_owned()
         } else {
             text
         };
-        self.editor.show_output(t!("git-output-title"), &shown);
-        self.git.output_shown = written;
+        let id = self.git.output_shown.map(|(id, _)| id);
+        let id = self
+            .editor
+            .show_output_at(id, t!("git-output-title"), &shown);
+        self.git.output_shown = Some((id, written));
         self.set_focus(Focus::Editor);
         self.relayout();
         self.ensure_caret_visible();
         self.request_redraw();
     }
 
-    /// 让 Git 输出的新内容送到本窗口：记录每写入一次就向事件循环发一个事件，窗口关闭后不再发。
+    /// 只通知打开了输出标签的窗口，界面读取记录前的多次写入共用一个事件。
     ///
     /// 测试中没有事件循环，不登记；测试直接调用 [`App::refresh_git_output`]。
     pub(crate) fn watch_git_output(&self) {
         if let Some(proxy) = self.link.proxy.clone() {
-            winc_editor::git::on_output(move || proxy.send_event(UserEvent::GitOutput).is_ok());
+            let ready = std::sync::Arc::downgrade(&self.git.output_ready);
+            winc_editor::git::on_output(move || {
+                ready.upgrade().is_some_and(|ready| {
+                    !ready.swap(false, Ordering::Relaxed)
+                        || proxy.send_event(UserEvent::GitOutput).is_ok()
+                })
+            });
         }
+    }
+
+    /// 输出标签关闭或转为普通文档后停止接收通知。
+    pub(super) fn stop_git_output(&mut self) {
+        self.git.output_ready.store(false, Ordering::Relaxed);
+        self.git.output_shown = None;
     }
 
     /// Git 输出的标签开着时，把新写入的内容接在末尾：命令一开始、输出每到一行都看得到，不用关掉
@@ -600,22 +624,30 @@ impl App {
     ///
     /// 标签没开着时不做事；不抢焦点、不切换标签，正在看的位置不动。
     pub(in crate::app) fn refresh_git_output(&mut self) {
+        let Some((id, previous)) = self.git.output_shown else {
+            return;
+        };
+        self.git.output_ready.store(true, Ordering::Relaxed);
         let title = t!("git-output-title");
         // 标签里是「暂无输出」的说明，或者接不上（最早的内容已被丢弃）：整篇换掉。
-        let (more, text, written) = match winc_editor::git::output_since(self.git.output_shown) {
+        let (more, text, written) = match winc_editor::git::output_since(previous) {
             Some((more, written)) => (Some(more), String::new(), written),
             None => {
                 let (text, written) = winc_editor::git::output_snapshot();
                 (None, text, written)
             }
         };
-        if written == self.git.output_shown {
+        if written == previous {
             return;
         }
-        if !self.editor.refresh_output(title, more.as_deref(), &text) {
+        if !self
+            .editor
+            .refresh_output_at(id, title, more.as_deref(), &text)
+        {
+            self.stop_git_output();
             return;
         }
-        self.git.output_shown = written;
+        self.git.output_shown = Some((id, written));
         self.relayout();
         self.request_redraw();
     }

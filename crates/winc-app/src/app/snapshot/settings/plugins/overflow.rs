@@ -90,6 +90,41 @@ fn a_reload_closes_the_more_menu_and_a_stale_entry_keeps_its_button() {
     assert_eq!(app.folded_plugin_buttons(), [4, 5]);
     app.overlays.context_menu = stale;
     app.run_menu_command(MenuCommand::PluginButton(0));
-    assert_eq!(app.history.commands.first(), Some(&Action::QuickOpen));
+    assert_eq!(app.state.recent_commands(), [Action::QuickOpen.id()]);
+    delete_for_test(&dir).unwrap();
+}
+
+/// 插件工具栏胶囊位于标签栏最右端（预览切换右侧），既不挤掉 Markdown 预览按钮也不与其重叠，
+/// 且整块纳入原生标题栏防误拖区域。
+#[test]
+fn toolbar_capsule_sits_right_of_preview_and_is_excluded_from_titlebar_drag() {
+    let dir = sample_folder("plugin-toolbar-markdown-coexist");
+    let md = dir.join("README.md");
+    std::fs::write(&md, "# Hello\n").unwrap();
+    let plugins = dir.join("plugins");
+    manifest(
+        &plugins,
+        "a",
+        &first_plugin(r#",{"command":"nextTab","where":"toolbar","title":"A4"}"#),
+    );
+    let mut app = app_with(&md, false);
+    app.config.plugins_enabled = Some(true);
+    app.config.plugins_active.insert("a.tools".into(), true);
+    app.state.approve_plugin("a.tools", "1.0.0", &[]);
+    app.receive_plugins(Some(Arc::new(PluginCatalog::load(plugins, &[], || true))));
+    app.relayout();
+
+    let capsule = app.layout.plugin_toolbar;
+    let preview = app.layout.preview;
+    assert!(capsule.w > 0.0 && capsule.h > 0.0);
+    assert!(preview.w > 0.0, "preview buttons must stay visible");
+    assert!(
+        preview.right() < capsule.x,
+        "capsule should sit to the right of preview without overlap"
+    );
+    assert!(
+        app.tab_bar_controls().contains(&capsule),
+        "capsule must be protected from titlebar drag"
+    );
     delete_for_test(&dir).unwrap();
 }

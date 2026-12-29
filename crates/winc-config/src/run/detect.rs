@@ -722,6 +722,8 @@ impl Detector {
                 args: Vec::new(),
                 cwd: cwd_value,
                 env: Vec::new(),
+                depends_on: Vec::new(),
+                depends_order: Default::default(),
             },
             kind,
             working_dir: self.workdir(cwd),

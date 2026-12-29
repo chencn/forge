@@ -37,7 +37,10 @@ pub struct Replacement {
 impl Replacement {
     /// 解析替换文字。`\n` 换成 `line_ending`，`\t` 换成制表符，`\\` 换成单个反斜杠。
     /// 未被转义的反斜杠加一位数字记为分组引用。
-    pub fn new(template: &str, line_ending: &str) -> Self {
+    ///
+    /// `$` 后的数字紧接字母、数字或下划线时，`regex` 中有这个名字的分组则按组名引用，否则只取
+    /// 开头的数字作为组号，写成 `${1}` 的形式。
+    pub fn new(template: &str, line_ending: &str, regex: &Pattern) -> Self {
         let mut text = String::with_capacity(template.len());
         let mut groups = Vec::new();
         let mut chars = template.chars();
@@ -51,6 +54,23 @@ impl Replacement {
                     groups.push((text.len(), usize::from(digit as u8 - b'0')));
                     text.push('\\');
                     text.push(digit);
+                }
+                ('$', Some('$')) => text.push_str("$$"),
+                ('$', Some('0'..='9')) => {
+                    let rest = chars.as_str();
+                    let word = rest.trim_start_matches(|c: char| c.is_alphanumeric() || c == '_');
+                    let word = &rest[..rest.len() - word.len()];
+                    let after = word.trim_start_matches(|c: char| c.is_ascii_digit());
+                    if after.is_empty() || regex.has_group(word) {
+                        text.push('$');
+                        continue;
+                    }
+                    let digits = word.len() - after.len();
+                    text.push_str("${");
+                    text.push_str(&word[..digits]);
+                    text.push('}');
+                    chars = rest[digits..].chars();
+                    continue;
                 }
                 _ => {
                     text.push(c);
@@ -112,9 +132,10 @@ pub struct Matcher {
     pieces: Option<Pieces>,
     /// 在多行文本块上预先查找候选位置的正则（见 [`Self::block_find`]）。
     ///
-    /// `^`、`$` 按行首、行尾匹配，换行识别 `\n`、`\r\n`、`\r`。查询含 `\A`、`\z`（无法放宽），
-    /// 或使用 `Kind::Literal`、跨行查找时为 `None`。查询用到环视、反向引用时，这里是
-    /// `relaxed` 放宽后的版本；调用方给出必含的文字时（见 [`Self::requiring`]），这里只找这段文字。
+    /// `^`、`$` 按行首、行尾匹配，换行识别 `\n`、`\r\n`、`\r`。使用 `Kind::Literal` 或跨行查找时
+    /// 为 `None`，用内联标志关闭按行匹配的查询同样为 `None`。查询用到环视、反向引用时，这里是
+    /// `relaxed` 放宽后的版本。
+    /// 调用方给出必含的文字时（见 [`Self::requiring`]），这里只找这段文字。
     block: Option<Regex>,
     /// 是否有匹配因回溯超出 `fancy-regex` 的上限而放弃：放弃的那一处之后，同一行（跨行查找时为
     /// 整篇文本）不再查找，结果不完整。
@@ -182,6 +203,14 @@ impl Pattern {
             // 其位置更准确。
             Err(fancy) if error.contains("not supported") => Err(fancy.to_string()),
             Err(_) => Err(error),
+        }
+    }
+
+    /// 是否有名为 `name` 的分组。
+    fn has_group(&self, name: &str) -> bool {
+        match self {
+            Pattern::Plain(regex) => regex.capture_names().flatten().any(|group| group == name),
+            Pattern::Fancy(regex) => regex.capture_names().flatten().any(|group| group == name),
         }
     }
 
@@ -327,10 +356,8 @@ impl Matcher {
             let regex = Pattern::new(pattern, !options.case_sensitive, multiline)?;
             let plain = match regex {
                 _ if !required.is_empty() => Some(Cow::Owned(regex::escape(required))),
-                Pattern::Plain(_) if !pattern.contains("\\A") && !pattern.contains("\\z") => {
-                    Some(Cow::Borrowed(pattern))
-                }
-                Pattern::Plain(_) => None,
+                Pattern::Plain(_) if options.regex && disables_line_anchors(pattern) => None,
+                Pattern::Plain(_) => Some(Cow::Borrowed(pattern)),
                 Pattern::Fancy(_) => relaxed(pattern).map(Cow::Owned),
             };
             if !multiline && let Some(plain) = plain {
@@ -370,6 +397,12 @@ impl Matcher {
     /// 是否可以用 [`Self::block_find`] 在整块文本上预先查找候选位置。
     pub fn has_block(&self) -> bool {
         matches!(self.kind, Kind::Literal(_)) || self.block.is_some()
+    }
+
+    /// 字节切片是否含有后面不跟 `\n` 的独立 `\r`（大文件只按 `\n` 分行，含独立 `\r` 的块不能走
+    /// 整块预筛）。
+    pub fn has_lone_cr(bytes: &[u8]) -> bool {
+        memchr::memchr_iter(b'\r', bytes).any(|i| bytes.get(i + 1) != Some(&b'\n'))
     }
 
     /// 在由多行连接成的 `text` 中，返回从字节偏移 `from` 起第一个候选匹配的字节偏移。
@@ -578,14 +611,28 @@ pub fn relaxed(pattern: &str) -> Option<String> {
     Some(out)
 }
 
-/// 是否需要跨行查找：查询含换行符，或正则模式下含 `\n`、`\r`、`\W`（`\W` 也能匹配换行符）。
+/// `pattern` 是否含 `^`、`$` 并用内联标志（如 `(?-m)`）关闭多行或 CRLF 模式。这时 `^`、`$` 在
+/// 整块文本中不按行匹配，不能预先查找候选位置。
+fn disables_line_anchors(pattern: &str) -> bool {
+    pattern.contains(['^', '$'])
+        && pattern.split("(?").skip(1).any(|group| {
+            group
+                .bytes()
+                .take_while(|b| b.is_ascii_alphabetic() || *b == b'-')
+                .skip_while(|&b| b != b'-')
+                .any(|b| matches!(b, b'm' | b'R'))
+        })
+}
+
+/// 是否需要跨行查找：查询含换行符，或正则模式下含 `\n`、`\r`、`\W`（`\W` 也能匹配换行符），
+/// 或含只在整篇文本的开头、结尾匹配的 `\A`、`\z`、`\Z`。
 pub fn is_multiline(query: &str, regex: bool) -> bool {
     if query.contains('\n') {
         return true;
     }
     let mut chars = query.chars();
     while let Some(c) = chars.next() {
-        if regex && c == '\\' && matches!(chars.next(), Some('n' | 'r' | 'W')) {
+        if regex && c == '\\' && matches!(chars.next(), Some('n' | 'r' | 'W' | 'A' | 'z' | 'Z')) {
             return true;
         }
     }
@@ -677,6 +724,9 @@ impl JoinedCursor {
 }
 
 /// 返回 UTF-8 字节串中的字符数（个）。
+///
+/// 不内联：调用方按体积优化时，内联后的循环不会向量化。
+#[inline(never)]
 pub fn count_chars(bytes: &[u8]) -> usize {
     bytes.iter().filter(|&&b| (b as i8) >= -0x40).count()
 }

@@ -19,8 +19,8 @@ use winc_editor::{Command, Document, DocumentId, ModalPattern};
 use winc_i18n::t;
 use winc_vim::{Clipboard, Input, Message, Mode, Place, Prompt, Query, Shared, Vim, VisualKind};
 
-pub(in crate::app) use command::VimFind;
 pub(crate) use command::VimList;
+pub(in crate::app) use command::{VimFind, named_action};
 use host::{Clip, Deferred, DocHost, View, visible_lines};
 use preview::{PreviewView, preview_row};
 use winit::event::KeyEvent;
@@ -47,11 +47,23 @@ fn shared() -> MutexGuard<'static, Shared> {
     shared.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
+/// 生成一份隔离的共享状态：只继承大小写与选项设置，不共享寄存器、历史与宏。
+fn isolated_shared() -> Shared {
+    let current = shared();
+    let mut local = Shared::default();
+    local.ignore_case = current.ignore_case;
+    local.smart_case = current.smart_case;
+    local.options = current.options;
+    local
+}
+
 /// 一个窗口的 Vim 状态；Vim 模式关闭时不存在。
 #[derive(Debug, Default)]
 pub(crate) struct VimState {
     /// 模式、未完成的按键等。
     vim: Vim,
+    /// 插件经 `winc/sendKeys` 回放按键时隔离出的共享状态（寄存器、历史、宏）。
+    sandbox_shared: Option<Box<Shared>>,
     /// 状态所属的文档；切换文档时回到普通模式。
     doc: Option<DocumentId>,
     /// Vim 层最近一次处理或核对之后该文档的选区与版本号；与当前的不同时说明选区或文本被
@@ -152,8 +164,8 @@ fn us_shifted(c: char) -> char {
 /// 时返回 `None`。
 ///
 /// `logical` 是按键产生的键，`plain` 是不计修饰键时产生的键，`physical` 是物理键位。`Ctrl`
-/// 组合按不含修饰键的字符识别；`latin` 为真时（普通与可视模式），产生非 ASCII 字符的键按物理
-/// 键位取美式布局的字符，使非拉丁布局下命令仍然可用。
+/// 组合按不含修饰键的字符识别。`latin` 为真时（普通与可视模式下的命令），产生非 ASCII 字符的键
+/// 按物理键位取美式布局的字符，使非拉丁布局下命令仍然可用。
 pub(crate) fn convert(
     logical: &Key,
     plain: &Key,
@@ -262,6 +274,7 @@ impl App {
             shared.set_mappings(self.vim_mappings());
         }
         self.refresh_vim_key_rows();
+        self.code_keymap_changed(true);
     }
 
     /// 是否高亮 Vim 层最近一次查找的匹配：查找条没有打开，且查找内容仍是该模式。
@@ -361,6 +374,31 @@ impl App {
     pub(crate) fn vim_mode(&self) -> Option<Mode> {
         let state = self.vim.as_ref()?;
         self.vim_applies().then(|| state.vim.mode())
+    }
+
+    /// 返回 Vim 层，Vim 模式关闭或不适用于当前文档时返回 `None`。
+    pub(in crate::app) fn vim_engine(&self) -> Option<&Vim> {
+        let state = self.vim.as_ref()?;
+        self.vim_applies().then_some(&state.vim)
+    }
+
+    #[cfg(test)]
+    pub(in crate::app) fn vim_prompt_active(&self) -> bool {
+        self.vim.as_ref().is_some_and(|s| s.vim.prompt().is_some())
+    }
+
+    /// 是否正在等待用户逐处确认替换。
+    pub(in crate::app) fn vim_confirming(&self) -> bool {
+        self.vim
+            .as_ref()
+            .is_some_and(|s| s.vim.confirming().is_some())
+    }
+
+    pub(in crate::app) fn vim_set_sandboxed(&mut self, on: bool) {
+        if let Some(state) = &mut self.vim {
+            state.vim.set_sandboxed(on);
+            state.sandbox_shared = on.then(|| Box::new(isolated_shared()));
+        }
     }
 
     /// 返回 `editor.cursorStyle` 设定的光标形状；竖线为 `None`。
@@ -508,7 +546,8 @@ impl App {
     /// 在文档 `doc` 上回到普通模式并结束未完成的撤销分组；文档已不存在时只丢弃状态。
     fn vim_leave(&mut self, state: &mut VimState) {
         let view = self.vim_view();
-        let clip = Clip(&mut self.clipboard);
+        let allow_clip = !self.code_sending_keys();
+        let clip = Clip(&mut self.clipboard, allow_clip);
         let documents = &mut self.editor.documents;
         let doc = match &mut state.side {
             Some(held) => Some(&mut held.doc),
@@ -522,6 +561,7 @@ impl App {
                     clip,
                     messages: Vec::new(),
                     pattern: &mut state.pattern,
+                    matched: None,
                     deferred: Vec::new(),
                     preview: None,
                 };
@@ -559,7 +599,8 @@ impl App {
             let head = rope.char_to_byte(doc.selection.head.min(rope.len_chars()));
             Some((doc.revision, head))
         });
-        let clip = Clip(&mut self.clipboard);
+        let allow_clip = !self.code_sending_keys();
+        let clip = Clip(&mut self.clipboard, allow_clip);
         let markdown = &self.preview.markdown;
         let preview = (markdown.layout.as_ref())
             .zip(caret)
@@ -583,10 +624,18 @@ impl App {
             clip,
             messages: Vec::new(),
             pattern: &mut state.pattern,
+            matched: None,
             deferred: Vec::new(),
             preview,
         };
-        let result = f(&mut state.vim, &mut shared(), &mut host);
+        let result = if allow_clip {
+            f(&mut state.vim, &mut shared(), &mut host)
+        } else if let Some(local) = state.sandbox_shared.as_deref_mut() {
+            f(&mut state.vim, local, &mut host)
+        } else {
+            let mut local = isolated_shared();
+            f(&mut state.vim, &mut local, &mut host)
+        };
         state.seen = Some((host.doc.selection, host.doc.revision));
         let goal = host.preview.as_ref().map(|preview| preview.goal.get());
         let (messages, deferred) = (host.messages, host.deferred);
@@ -707,12 +756,13 @@ impl App {
         if escape && self.git.changes.popup.is_some() {
             return false;
         }
+        let literal = (self.vim.as_ref()).is_some_and(|state| state.vim.awaits_text());
         let key = convert(
             &event.logical_key,
             &event.key_without_modifiers(),
             event.physical_key,
             self.pointer.modifiers,
-            mode != Mode::Insert,
+            mode != Mode::Insert && !literal,
         );
         let Some(key) = key else {
             return false;
@@ -757,6 +807,31 @@ impl App {
 
     /// 把按键 `key` 交给 Vim 层，返回是否已处理；不适用于当前文档时返回假。
     pub(in crate::app) fn vim_press(&mut self, key: winc_vim::Key) -> bool {
+        self.vim_press_as(key, true)
+    }
+
+    /// 当前处于 Vim 插入模式时向 Vim 层发送 `Esc` 以退出插入模式。
+    pub(in crate::app) fn vim_escape_insert(&mut self) {
+        if self.vim_mode() == Some(Mode::Insert) {
+            self.vim_press(winc_vim::Key::named(winc_vim::Named::Esc));
+        }
+    }
+
+    /// `Esc` 取消尚未弹出列表的补全查询与签名卡片；Vim 插入模式下不截留该按键，使其继续交给
+    /// Vim 层退出插入模式。返回此次 `Esc` 是否已完整消费。
+    pub(in crate::app) fn dismiss_editor_completion_on_escape(&mut self) -> bool {
+        let in_vim_insert = self.vim_mode() == Some(Mode::Insert);
+        let completion = self.escape_lsp_completion();
+        let signature = if completion && !in_vim_insert {
+            false
+        } else {
+            self.dismiss_lsp_signature()
+        };
+        (completion || signature) && !in_vim_insert
+    }
+
+    /// [`Self::vim_press`] 的实现，`remap` 为真时按键经过用户的映射。
+    fn vim_press_as(&mut self, key: winc_vim::Key, remap: bool) -> bool {
         self.vim_sync();
         if !self.vim_applies() {
             return false;
@@ -764,11 +839,36 @@ impl App {
         let Some(mut state) = self.vim.take() else {
             return false;
         };
+        let was_insert = state.vim.mode() == Mode::Insert;
         let lines = self.vim_document().map_or(0, |doc| doc.text().line_count());
         if let Some(held) = &mut state.side {
-            held.record(key);
+            held.record(key, remap);
         }
-        let result = self.vim_with(&mut state, |vim, shared, host| vim.key(shared, host, key));
+        let result = self.vim_with(&mut state, |vim, shared, host| {
+            if remap {
+                vim.key(shared, host, key)
+            } else {
+                vim.key_unmapped(shared, host, key)
+            }
+        });
+        let left_insert = was_insert && state.vim.mode() != Mode::Insert;
+        let claimed = self.vim_finish(state, lines, result);
+        if left_insert {
+            self.escape_lsp_completion();
+            self.dismiss_lsp_signature();
+            self.dismiss_suggest();
+        }
+        claimed
+    }
+
+    /// Vim 层处理按键之后放回状态 `state` 并应用其结果 `result`：执行期间的提示与动作，打开等待
+    /// 输入的输入条，记下映射超时的时刻。`lines` 是处理之前的行数，返回按键是否已处理。
+    fn vim_finish(
+        &mut self,
+        mut state: Box<VimState>,
+        lines: usize,
+        result: Option<(bool, Vec<Message>, Vec<Deferred>)>,
+    ) -> bool {
         let replay = (result.as_ref())
             .and_then(|(_, messages, _)| self.vim_side_refused(&mut state, messages));
         let prompt = state.vim.prompt();
@@ -788,6 +888,27 @@ impl App {
         }
         self.vim_await_mapping();
         claimed
+    }
+
+    /// 把插件给出的按键 `keys` 一次交给 Vim 层，见 [`Vim::feed`]。末尾没有提交的查找被放弃。
+    pub(in crate::app) fn vim_type(&mut self, keys: &str) {
+        self.vim_sync();
+        if !self.vim_applies() {
+            return;
+        }
+        let Some(mut state) = self.vim.take() else {
+            return;
+        };
+        let lines = self.vim_document().map_or(0, |doc| doc.text().line_count());
+        let keys = winc_vim::notation::parse(keys);
+        let result = self.vim_with(&mut state, |vim, shared, host| {
+            vim.feed(shared, host, &keys);
+            vim.prompt_cancel(host);
+        });
+        self.vim = Some(state);
+        if let Some(((), messages, deferred)) = result {
+            self.vim_after(lines, messages, deferred);
+        }
     }
 
     /// 输入条按下回车：以 `text` 为命令行或查找的模式，执行等待中的命令。
@@ -885,10 +1006,11 @@ impl App {
         self.vim_feed("\"+y");
     }
 
-    /// 依次把按键记法 `keys` 中的按键交给 Vim 层；应用的复制、剪切、粘贴、撤销、重做经此执行。
+    /// 依次把按键记法 `keys` 中的按键交给 Vim 层，不经过用户的映射。应用的复制、剪切、粘贴、
+    /// 撤销、重做经此执行。
     pub(in crate::app) fn vim_feed(&mut self, keys: &str) {
         for key in winc_vim::notation::parse(keys) {
-            self.vim_press(key);
+            self.vim_press_as(key, false);
         }
     }
 
@@ -899,8 +1021,14 @@ impl App {
         // 差异中的滚动、折叠与格式化由差异视图自己管理。
         let in_diff = self.diff_active();
         let in_side = (self.vim.as_ref()).is_some_and(|state| state.side.is_some());
+        let sending = self.code_sending_keys();
         for action in deferred {
             match action {
+                Deferred::Format(..)
+                | Deferred::Set(..)
+                | Deferred::GlobalMark(..)
+                | Deferred::Jump(..)
+                    if sending => {}
                 Deferred::Format(..) | Deferred::Reveal(..) | Deferred::Fold(..) if in_diff => {}
                 // 只读一侧不高亮匹配与复制的范围，大写标记只在该侧的副本中有效。
                 Deferred::Highlight(_) | Deferred::Yanked(..) | Deferred::GlobalMark(..)
@@ -967,7 +1095,6 @@ impl App {
 
     /// 返回提示 `message` 的文案。
     fn vim_message(&self, message: &Message) -> String {
-        let count = |count: &usize| count.to_string();
         match message {
             Message::Unsupported => t!("editor-vim-unsupported").to_owned(),
             Message::TooLarge => t!("editor-vim-too-large").to_owned(),
@@ -999,20 +1126,16 @@ impl App {
             Message::UnknownOption(name) => t!("editor-vim-unknown-option", name = name.as_str()),
             Message::Substituted { count: done, lines } if *lines > 0 => t!(
                 "editor-vim-substituted-lines",
-                count = count(done),
-                lines = count(lines)
+                count = *done,
+                lines = *lines
             ),
             Message::Substituted { count: done, .. } => {
-                t!("editor-vim-substituted", count = count(done))
+                t!("editor-vim-substituted", count = *done)
             }
             Message::Matched {
                 count: found,
                 lines,
-            } => t!(
-                "editor-vim-matched",
-                count = count(found),
-                lines = count(lines)
-            ),
+            } => t!("editor-vim-matched", count = *found, lines = *lines),
             Message::LineDelta(delta) if *delta > 0 => {
                 t!("editor-vim-more-lines", count = delta.to_string())
             }
@@ -1040,6 +1163,7 @@ impl App {
         self.bars.search.case_sensitive = !query.ignore_case;
         self.bars.search.whole_word = false;
         self.bars.find.input.set_text(&query.regex);
+        self.bars.find.filter_key = None;
     }
 
     /// 格式化第 `first` 至 `last` 行：复用格式化选区，之后选区收回为光标。
@@ -1138,6 +1262,22 @@ impl App {
         }
     }
 
+    /// 插入模式中的输入不经按键到达（输入法、粘贴）时，把对应的按键 `keys` 加入进行中的宏记录。
+    pub(in crate::app) fn vim_record(&mut self, keys: impl IntoIterator<Item = winc_vim::Key>) {
+        if self.vim_mode() == Some(Mode::Insert)
+            && let Some(state) = &mut self.vim
+        {
+            state.vim.record_keys(keys);
+        }
+    }
+
+    /// 把插入模式中的粘贴加入进行中的宏记录：回放时原样粘贴当时的剪贴板内容，与普通模式的粘贴
+    /// 相同。`whole_line` 为真时粘贴在当前行上方，光标回到原来的字符处继续插入。
+    pub(in crate::app) fn vim_record_paste(&mut self, whole_line: bool) {
+        let keys = if whole_line { "<Esc>\"+Pgi" } else { "<C-r>+" };
+        self.vim_record(winc_vim::notation::parse(keys));
+    }
+
     /// Vim 模式下应用的复制、剪切、粘贴、撤销、重做改由 Vim 层执行时返回对应的按键，并取消
     /// 未完成的按键；插入模式与不适用时返回 `None`，由应用按原样执行。
     pub(in crate::app) fn vim_equivalent(
@@ -1155,6 +1295,7 @@ impl App {
             Action::Copy => "\"+yy",
             Action::Cut if visual => "\"+d",
             Action::Cut => "\"+dd",
+            Action::Paste if visual => "\"+P",
             Action::Paste => "\"+gP",
             Action::Undo => "u",
             Action::Redo => "<C-r>",

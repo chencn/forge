@@ -147,11 +147,12 @@ pub fn drop_folder_label(choice: winc_config::FolderDrop) -> &'static str {
 
 /// 返回文件树「排序方式」设置中选项 `choice` 的名字。
 pub fn tree_sort_order_label(choice: winc_config::TreeSortOrder) -> &'static str {
-    use winc_config::TreeSortOrder::{Modified, Name};
+    use winc_config::TreeSortOrder::{Modified, Name, Type};
 
     match choice {
         Name => t!("settings-tree-sort-order-name"),
         Modified => t!("settings-tree-sort-order-modified"),
+        Type => t!("settings-tree-sort-order-type"),
     }
 }
 

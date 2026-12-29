@@ -218,8 +218,10 @@ impl App {
 
     /// 正在用的一栏的网格放不下一整行的零头（见 [`grid_slack`]）。
     pub(super) fn terminal_slack(&self) -> f32 {
-        let card = self.terminal_group_card_in(self.active_terminal_dock_card());
-        grid_slack(card, self.fonts.terminal_line_height)
+        grid_slack(
+            self.terminal_content_card(),
+            self.fonts.terminal_line_height,
+        )
     }
 
     /// 按各可见栏的网格尺寸启动终端，避免用另一侧面板的尺寸绘制第一屏。
@@ -279,10 +281,21 @@ impl App {
         let from = self.dock_shown(dock).0;
         let selected =
             !self.terminal_in_editor() && self.terminal.group_dock(self.terminal.group_at) == dock;
-        let aux_focus = self.focus_in_docked_search()
-            || (self.focus == Focus::Outline && self.outline_docked());
-        if !open && self.shown_aux_tab_in(dock).is_some() && aux_focus {
+        let aux_focus = match self.shown_aux_tab_in(dock) {
+            Some(crate::app::AuxTab::Result(_)) => self.focus_in_docked_search(),
+            Some(crate::app::AuxTab::Outline) => {
+                self.focus == Focus::Outline && self.outline_docked()
+            }
+            Some(crate::app::AuxTab::Debug | crate::app::AuxTab::Problems) => {
+                self.focus == Focus::Debug
+            }
+            Some(crate::app::AuxTab::Page(_)) | None => false,
+        };
+        if !open && aux_focus {
             self.set_focus(Focus::Editor);
+        }
+        if !open && dock == Dock::Primary {
+            self.blur_dock_page();
         }
         self.terminal.dock_mut(dock).open = open;
         if open {
@@ -321,11 +334,12 @@ impl App {
                 });
     }
 
-    /// 状态栏上的终端按钮和 ⌘J：默认面板开着就收起，收起时就打开（没有标签时开一个）。
+    /// 状态栏上的终端按钮和 ⌘J：默认面板正显示终端时收起，收起或正显示辅助标签（问题、调试等）
+    /// 时切换到终端（没有标签时开一个）。
     ///
     /// 与焦点位置无关，收起时焦点在面板外的留在原处。
     pub(in crate::app) fn click_terminal_button(&mut self) {
-        if self.terminal.primary.open {
+        if self.terminal.primary.open && self.shown_aux_tab_in(Dock::Primary).is_none() {
             self.set_terminal_open(false);
         } else {
             self.open_terminal_panel();
@@ -451,14 +465,28 @@ impl App {
     /// 大小逐渐变化，shell 随尺寸更新重排，与拖动分隔条时相同。默认面板收起时打开并直接最大化。
     /// 最大化后编辑区和另一侧面板不可见，焦点放进目标面板。
     pub(in crate::app) fn toggle_terminal_maximized(&mut self) {
-        let dock = self.terminal_action_dock();
+        self.toggle_terminal_maximized_dock(self.terminal_action_dock());
+    }
+
+    /// 最大化或还原指定面板 `dock`。
+    pub(in crate::app) fn toggle_terminal_maximized_dock(&mut self, dock: Dock) {
         if !self.terminal.dock(dock).open {
-            self.terminal.primary.maximized = true;
-            self.open_terminal_panel();
+            if dock == Dock::Primary {
+                self.terminal.primary.maximized = true;
+                self.open_terminal_panel();
+            } else {
+                self.set_terminal_maximized(dock, true);
+                self.focus_maximized_dock(dock);
+            }
         } else {
             let maximized = !self.terminal.dock(dock).maximized;
             self.set_terminal_maximized(dock, maximized);
-            if maximized && (!self.focus.in_terminal() || self.terminal_in_editor()) {
+            if maximized
+                && (self.shown_aux_tab_in(dock).is_some()
+                    || !self.focus.in_terminal()
+                    || self.terminal_in_editor()
+                    || self.terminal.group_dock(self.terminal.group_at) != dock)
+            {
                 self.focus_maximized_dock(dock);
             }
         }
@@ -474,6 +502,7 @@ impl App {
         match self.shown_aux_tab_in(dock) {
             Some(crate::app::AuxTab::Result(_)) => self.set_focus(Focus::SearchDock),
             Some(crate::app::AuxTab::Outline) => self.set_focus(Focus::Outline),
+            Some(crate::app::AuxTab::Page(_)) => self.set_focus(Focus::DockPage),
             Some(crate::app::AuxTab::Debug | crate::app::AuxTab::Problems) => {
                 self.set_focus(Focus::Debug);
             }
@@ -515,6 +544,7 @@ impl App {
         self.config.terminal_right = Some(!self.terminal_right());
         self.save_config();
         self.terminal_position_changed();
+        self.keep_one_aux_tab();
         self.relayout();
         self.remember_session();
         self.request_redraw();
@@ -533,5 +563,6 @@ impl App {
                     clock,
                 });
         }
+        self.collapse_empty_docks(true);
     }
 }

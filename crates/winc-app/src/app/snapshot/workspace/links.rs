@@ -77,3 +77,40 @@ fn unsaved_text_comes_back_under_the_link() {
     let _ = std::fs::remove_dir_all(&backups);
     remove(&real, &link);
 }
+
+#[test]
+fn launching_with_the_real_path_recovers_one_draft_with_its_marks() {
+    use winc_backend::fs;
+    use winc_editor::backup::Backups;
+
+    let (real, link) = linked_folder("links-launch");
+    let file = link.join("a.txt");
+    fs::write(&file, "a\nb").unwrap();
+    let mut source = Editor::default();
+    source.open_folder(&link).unwrap();
+    source.open(&file);
+    let doc = source.active_mut().unwrap();
+    doc.restore_draft("a\nb\nc", doc.selection, false).unwrap();
+    let backups = Backups::new(&real, Some(&link));
+    backups.snapshot(doc, "", 0).unwrap().write().unwrap();
+    let session = Session {
+        folder: link.clone(),
+        tabs: vec![winc_config::Tab::File(file.clone())],
+        bookmarks: vec![(file.clone(), vec![2])],
+        breakpoints: vec![(file.clone(), vec![2])],
+        ..Session::default()
+    };
+
+    let args = crate::cli::parse([real.join("a.txt").into_os_string()]).unwrap();
+    let mut editor = Editor::default();
+    crate::open_targets(&mut editor, &args);
+    assert!(crate::open_session_folder(&mut editor, &session));
+    crate::app::restore_at_launch(&mut editor, Some(&session), Some(&real));
+    assert_eq!(editor.documents.len(), 1);
+    let doc = editor.active().unwrap();
+    assert_eq!(doc.path.as_ref(), Some(&file));
+    assert!(doc.is_dirty());
+    assert_eq!(doc.bookmark_lines(), [2]);
+    assert_eq!(doc.bookmarks().breakpoints(), [2]);
+    remove(&real, &link);
+}

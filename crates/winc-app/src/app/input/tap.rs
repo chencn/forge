@@ -14,7 +14,7 @@ const DOUBLE_TAP: Duration = Duration::from_millis(500);
 /// 单按修饰键的状态。
 #[derive(Debug, Default)]
 pub(crate) struct Taps {
-    /// 正按着、此后还没有按过别的键的修饰键。
+    /// 正按着、此后还没有按过别的键和鼠标键的修饰键。
     down: Option<Mods>,
     /// 上一次单按的修饰键、松开的时刻及当时正在录入快捷键的命令。
     last: Option<(Mods, Instant, Option<RowId>)>,

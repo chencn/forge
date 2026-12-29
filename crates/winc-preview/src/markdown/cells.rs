@@ -19,7 +19,35 @@ pub struct Cell {
 
 /// 切分表格的一行 `line`（不含换行符），返回这一行的各个单元格。
 pub fn cells(line: &str) -> Vec<Cell> {
-    segments(line)
+    let formulas = super::table_math::formulas(line);
+    cells_with(line, &formulas)
+}
+
+/// 按 GFM 原生规则（不跳过公式中的 `|`）计算一行 `line` 中的单元格数。
+pub fn raw_count(line: &str) -> usize {
+    segments_with(line, &[]).count()
+}
+
+/// 公式是否跨列吞掉了列分隔符：一行跳过公式中的 `|` 时有 `masked` 格，少于表头的 `table_cols`
+/// 列，而按原生规则切分的 `raw` 格恰好等于表头列数。
+///
+/// 两种切分都与表头列数不符的行是单元格少于表头的短行，其中的公式保持有效。
+pub(super) fn formulas_cross_cells(masked: usize, raw: usize, table_cols: usize) -> bool {
+    masked < table_cols && raw == table_cols
+}
+
+/// 切分表头为 `table_cols` 列的表格的一行 `line`，公式跨列吞掉列分隔符时退回原生 GFM 切分。
+pub fn cells_for_cols(line: &str, table_cols: usize) -> Vec<Cell> {
+    let masked = cells(line);
+    if formulas_cross_cells(masked.len(), raw_count(line), table_cols) {
+        return cells_with(line, &[]);
+    }
+    masked
+}
+
+/// 用指定的公式范围切分 `line` 中的各个单元格。
+fn cells_with(line: &str, formulas: &[Range<usize>]) -> Vec<Cell> {
+    segments_with(line, formulas)
         .map(|segment| {
             let (start, end) = (segment.start, segment.end);
             let inner = &line[start..end];
@@ -37,7 +65,7 @@ pub fn cells(line: &str) -> Vec<Cell> {
 
 /// 是否为表头下面那一行（`|---|:--:|`）。
 pub fn is_delimiter(line: &str) -> bool {
-    let mut segments = segments(line).peekable();
+    let mut segments = segments_with(line, &[]).peekable();
     segments.peek().is_some()
         && segments.all(|segment| {
             let t = line[segment].trim();
@@ -75,6 +103,12 @@ fn quote_prefix(line: &str) -> usize {
     strip_quote_prefix(line, usize::MAX).0
 }
 
+/// 返回行首的引用前缀和其后的缩进，新行以此开头时留在同一引用或列表项中。
+fn row_prefix(line: &str) -> &str {
+    let rest = line[quote_prefix(line)..].trim_start();
+    &line[..line.len() - rest.len()]
+}
+
 /// 剥离行首引用前缀后该行是否为空白行。
 pub fn is_blank(line: &str) -> bool {
     line[quote_prefix(line)..].trim().is_empty()
@@ -82,11 +116,13 @@ pub fn is_blank(line: &str) -> bool {
 
 /// 依次返回 `line` 中各单元格两个 `|` 之间的范围（字节偏移）。
 ///
-/// 开头没有 `|` 时第一格从左侧空白之后起，末尾没有 `|` 时最后一格到右侧空白之前止。行内公式
+/// 开头没有 `|` 时第一格从左侧空白之后起，末尾没有 `|` 时最后一格到右侧空白之前止。`formulas`
 /// 中的 `|` 不分隔单元格（见 [`super::table_math`]）。
-fn segments(line: &str) -> impl Iterator<Item = Range<usize>> + '_ {
-    let formulas = super::table_math::formulas(line);
-    let mut math = formulas.into_iter().peekable();
+fn segments_with<'a>(
+    line: &'a str,
+    formulas: &'a [Range<usize>],
+) -> impl Iterator<Item = Range<usize>> + 'a {
+    let mut math = formulas.iter().peekable();
     let bytes = line.as_bytes();
     let prefix = quote_prefix(line);
     let lead = prefix + (line[prefix..].len() - line[prefix..].trim_start().len());
@@ -107,7 +143,7 @@ fn segments(line: &str) -> impl Iterator<Item = Range<usize>> + '_ {
             escaped = b == b'\\' && !escaped;
         }
         start = None;
-        (!piped || from != trail).then(|| from..trail.max(from))
+        (!piped || from != trail || from == lead + 1).then(|| from..trail.max(from))
     })
 }
 
@@ -140,23 +176,19 @@ pub struct Target {
 pub fn step(text: &str, caret: usize, step: Step) -> Option<Target> {
     // 各行：起点、单元格、原文切片；跳过表头下面那一行和末尾的空行。
     let mut rows: Vec<(usize, Vec<Cell>, &str)> = Vec::new();
-    let mut table_cols = 0;
-    let mut quote = "";
+    let delimiter = text.split('\n').nth(1).filter(|line| is_delimiter(line))?;
+    let table_cols = raw_count(delimiter);
     let mut here = None;
     let mut start = 0;
-    for line in text.split('\n') {
+    for (i, line) in text.split('\n').enumerate() {
         let end = start + line.len();
         let on_line = (start..=end).contains(&caret);
-        if is_delimiter(line) {
-            table_cols = table_cols.max(cells(line).len());
-            if quote.is_empty() {
-                quote = &line[..quote_prefix(line)];
-            }
+        if i == 1 {
             if on_line {
                 return None;
             }
         } else if !is_blank(line) {
-            let cells = cells(line);
+            let cells = cells_for_cols(line, table_cols);
             if on_line {
                 let col = cells
                     .iter()
@@ -182,7 +214,7 @@ pub fn step(text: &str, caret: usize, step: Step) -> Option<Target> {
         Step::Next if col + 1 < cols => return Some(pad_row(&rows[row], cols, col + 1)),
         Step::Next => match next_row {
             Some(r) => at(r, 0),
-            None => return Some(append(text, &rows[row], cols, quote, 0)),
+            None => return Some(append(&rows[row], cols, delimiter, 0)),
         },
         Step::Previous if col > 0 => at(row, col - 1),
         Step::Previous if row > 0 => at(row - 1, rows[row - 1].1.len() - 1),
@@ -191,7 +223,7 @@ pub fn step(text: &str, caret: usize, step: Step) -> Option<Target> {
             Some(r) if col < rows[r].1.len() => at(r, col),
             Some(r) if col < cols => return Some(pad_row(&rows[r], cols, col)),
             Some(r) => at(r, col),
-            None => return Some(append(text, &rows[row], cols, quote, col)),
+            None => return Some(append(&rows[row], cols, delimiter, col)),
         },
     };
     Some(Target {
@@ -226,18 +258,21 @@ fn pad_row(
 
 /// 在最后一行 `last` 之后添加一行 `cols` 列的空行，并返回光标移到第 `col` 格的 `Target`。
 fn append(
-    text: &str,
-    (offset, cells, _): &(usize, Vec<Cell>, &str),
+    (offset, cells, line): &(usize, Vec<Cell>, &str),
     cols: usize,
-    quote: &str,
+    delimiter: &str,
     col: usize,
 ) -> Target {
     let cols = cols.max(cells.len()).max(1);
-    let end = cells.last().map_or(*offset, |c| offset + c.segment.end + 1);
-    let end = text[*offset..]
-        .find('\n')
-        .map_or(text.len(), |i| offset + i)
-        .max(end.min(text.len()));
+    let quote = row_prefix(delimiter);
+    // 只有表头时，首行正文插在分隔行之后。
+    let (offset, line) = if *offset == 0 {
+        (line.len() + 1, delimiter)
+    } else {
+        (*offset, *line)
+    };
+    // 插入点在行尾之前，行尾是 `\r\n` 时位于 `\r` 之前。
+    let end = offset + line.trim_end_matches('\r').len();
     // 新行以 `\n{quote}|` 开头，之后每格是两个空格加一个 `|`：第 `col` 格的内容从 `\n` 起
     // 第 `3 + quote.len() + 3 * col` 个字节处开始。
     let row = format!("\n{quote}|{}", "  |".repeat(cols));
@@ -286,14 +321,17 @@ pub fn change(text: &str, caret: usize, change: Change) -> Option<(String, usize
         .iter()
         .position(|l| is_blank(l))
         .unwrap_or(lines.len());
-    let delim = lines[..end].iter().position(|l| is_delimiter(l))?;
-    let table_cols = cells(lines[delim]).len();
-    let quote = &lines[delim][..quote_prefix(lines[delim])];
+    let delim = 1;
+    if end <= delim || !is_delimiter(lines[delim]) {
+        return None;
+    }
+    let table_cols = raw_count(lines[delim]);
+    let quote = row_prefix(lines[delim]);
     let here = (0..end).find(|&i| (starts[i]..=starts[i] + lines[i].len()).contains(&caret))?;
     if here == delim {
         return None;
     }
-    let row = cells(lines[here]);
+    let row = cells_for_cols(lines[here], table_cols);
     let at = caret - starts[here];
     let col = row
         .iter()
@@ -314,6 +352,10 @@ pub fn change(text: &str, caret: usize, change: Change) -> Option<(String, usize
             };
             let cols = table_cols.max(row.len());
             out.insert(at, format!("{quote}|{}", "  |".repeat(cols)));
+            // 换行符是 `\r\n` 时每行保留 `\r`，新行成为没有换行的末行时补给它的上一行。
+            if lines[0].ends_with('\r') {
+                out[if at < lines.len() { at } else { at - 1 }].push('\r');
+            }
             (at, col, 0)
         }
         Change::DeleteRow => {
@@ -321,6 +363,10 @@ pub fn change(text: &str, caret: usize, change: Change) -> Option<(String, usize
                 return None;
             }
             out.remove(here);
+            // 删除没有换行的末行后，上一行成为末行，它的 `\r` 一并去掉。
+            if here + 1 == lines.len() && out[here - 1].ends_with('\r') {
+                out[here - 1].pop();
+            }
             // 光标留在下一行的同一单元格；删除的是最后一行时移到上一行（跳过分隔行）。
             let line = if here + 1 < end { here } else { here - 1 };
             (if line == delim { 0 } else { line }, col, 0)
@@ -329,7 +375,7 @@ pub fn change(text: &str, caret: usize, change: Change) -> Option<(String, usize
             let new = col + usize::from(change == Change::ColumnRight);
             for (i, line) in out[..end].iter_mut().enumerate() {
                 let fill = if i == delim { "---" } else { "  " };
-                add_column(line, new, fill);
+                add_column(line, new, fill, table_cols);
             }
             (here, new, 0)
         }
@@ -339,15 +385,29 @@ pub fn change(text: &str, caret: usize, change: Change) -> Option<(String, usize
                 return None;
             }
             for line in &mut out[..end] {
-                let Some(cell) = cells(line).into_iter().nth(col) else {
+                let cells = cells_for_cols(line, table_cols);
+                let Some(cell) = cells.get(col) else {
                     continue;
                 };
-                let seg = cell.segment;
+                if cells.len() == 1 {
+                    line.replace_range(row_prefix(line).len()..line.trim_end().len(), "|  |");
+                    continue;
+                }
+                let seg = cell.segment.clone();
+                // 两端没有竖线的两列表格，保留中间的竖线以标明剩下的一列。
+                if cells.len() == 2
+                    && cells[0].segment.start == row_prefix(line).len()
+                    && !line[cells[1].segment.end..].starts_with('|')
+                {
+                    line.replace_range(seg, "");
+                    continue;
+                }
                 // 连同右侧的 `|` 一起删除；最后一个单元格右侧没有 `|` 时删除左侧的 `|`。
                 let range = if line[seg.end..].starts_with('|') {
                     seg.start..seg.end + 1
                 } else {
-                    seg.start.saturating_sub(1)..seg.end
+                    let pipe = usize::from(line[..seg.start].ends_with('|'));
+                    seg.start - pipe..seg.end
                 };
                 line.replace_range(range, "");
             }
@@ -373,14 +433,15 @@ pub fn change(text: &str, caret: usize, change: Change) -> Option<(String, usize
         }
     };
     let start: usize = out[..line].iter().map(|l| l.len() + 1).sum();
-    let cell = cells(&out[line]).into_iter().nth(col)?;
+    let new_cols = raw_count(&out[delim]);
+    let cell = cells_for_cols(&out[line], new_cols).into_iter().nth(col)?;
     let caret = start + cell.content.start + offset.min(cell.content.len());
     Some((out.join("\n"), caret))
 }
 
 /// 在表格的一行 `line` 中插入内容为 `fill` 的单元格，作为第 `col` 个单元格。
-fn add_column(line: &mut String, col: usize, fill: &str) {
-    let row = cells(line);
+fn add_column(line: &mut String, col: usize, fill: &str, table_cols: usize) {
+    let row = cells_for_cols(line, table_cols);
     let Some(last) = row.last() else {
         return;
     };
@@ -394,7 +455,7 @@ fn add_column(line: &mut String, col: usize, fill: &str) {
         None if line[last.segment.end..].starts_with('|') => {
             line.insert_str(last.segment.end + 1, &format!("{fill}|"));
         }
-        None => line.insert_str(last.segment.end, &format!("|{fill}")),
+        None => line.insert_str(last.segment.end, &format!("|{fill}|")),
     }
 }
 
@@ -431,6 +492,17 @@ pub fn from_tsv(text: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn alignment_preserves_a_header_of_dashes() {
+        use crate::markdown::{Align, Block, parse};
+
+        let text = "| - | - |\n|---|---|\n| a | b |";
+        assert!(matches!(parse(text).blocks.first(), Some(Block::Table(..))));
+        let (updated, _) =
+            change(text, text.find('b').unwrap(), Change::Align(Align::Right)).unwrap();
+        assert_eq!(updated, "| - | - |\n|---|---:|\n| a | b |");
+    }
 
     #[test]
     fn blockquote_tables_and_short_row_tab_navigation() {

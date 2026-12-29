@@ -144,6 +144,18 @@ impl App {
         })
     }
 
+    /// 列筛选弹窗是否接收按键和输入法的文字：弹窗打开，并且没有被设置、对话框、快速打开、菜单
+    /// 或标签页切换列表盖住。
+    pub(crate) fn table_filter_takes_input(&self) -> bool {
+        self.preview.table_layout.filter_popover.is_some()
+            && !self.settings.open
+            && !self.overlays.has_dialog()
+            && !self.overlays.picker.open
+            && !self.search_dialog.open
+            && !self.modal_open()
+            && self.tab_switch.list.is_none()
+    }
+
     /// 返回当前活动文档与工作表上打开的筛选弹窗列号；若弹窗已过期（切换了标签或工作表），
     /// 自动关闭并返回 `None`。
     fn active_table_filter_column(&mut self) -> Option<usize> {

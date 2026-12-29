@@ -179,9 +179,11 @@ impl App {
             let c0 = (length * splits[0])
                 .round()
                 .clamp(min, (length - 2.0 * min).max(min));
+            // 上界不小于下界，三等分的舍入误差不会使两者颠倒。
+            let low = (c0 + min).min(length);
             let c1 = (length * splits[1])
                 .round()
-                .clamp((c0 + min).min(length), (length - min).max(c0));
+                .clamp(low, (length - min).max(low));
             let cuts = [0.0, c0, c1, length];
             let panes = std::array::from_fn(|i| {
                 Rect::new(
@@ -292,7 +294,17 @@ impl App {
             return;
         }
         let min_frac = (MIN_PANE / length).min(0.28);
-        let target = ((pos - origin) / length).clamp(min_frac, 1.0 - min_frac);
+        let mut target = ((pos - origin) / length).clamp(min_frac, 1.0 - min_frac);
+        // 纵向布局只在展开的子栏之间分配高度，指针的比例换算为三栏总高中的比例。
+        if !parts.wide {
+            let [first, second] = self.debug.panel.splits;
+            let collapsed = self.debug.panel.collapsed;
+            if index == 0 && collapsed[2] {
+                target *= second;
+            } else if index == 1 && collapsed[0] {
+                target = first + target * (1.0 - first);
+            }
+        }
         if index == 0 {
             let max = (self.debug.panel.splits[1] - min_frac).max(min_frac);
             self.debug.panel.splits[0] = target.min(max);
@@ -453,7 +465,7 @@ impl App {
                     None => format!("{} = {value}", node.name),
                 });
             }
-            DebugHit::CopyVariable(_) => return Some(t!("common-copy").to_owned()),
+            DebugHit::CopyVariable(_) => return Some(Action::Copy.title().to_owned()),
             DebugHit::CopyOutput => return Some(t!("debug-copy-output").to_owned()),
             DebugHit::ClearOutput => return Some(t!("debug-clear-output").to_owned()),
             DebugHit::Choose

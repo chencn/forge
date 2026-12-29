@@ -32,16 +32,22 @@ pub(in crate::app) struct Transfers {
 }
 
 /// 比较标签中复制、撤销或重做的一步，据此找到被修改的文档。
-#[derive(Clone, Copy)]
 struct CopyStep {
     /// 比较标签。
     tab: DocumentId,
+    /// 记录比较的两侧，刷新同一个标签不能把历史带到另一对文件。
+    paths: [PathBuf; 2],
     /// 被修改的文档。
     document: DocumentId,
-    /// 这一步完成后文档的版本号；文档之后另有修改时不再经比较标签撤销或重做。
-    revision: u64,
-    /// 这一步开始前文档的版本号；与前一步的 `revision` 相同时两步之间没有其他修改。
-    base: u64,
+    /// 复制前后的文档版本；只有连续步骤才可随撤销、重做重新衔接。
+    before: u64,
+    after: u64,
+}
+
+impl CopyStep {
+    fn belongs_to(&self, tab: DocumentId, paths: &[PathBuf; 2]) -> bool {
+        self.tab == tab && &self.paths == paths
+    }
 }
 
 /// 等待目标文档读入时保留的复制操作。
@@ -66,6 +72,8 @@ struct Transfer {
 
 /// 后台比较好的两个文件。
 pub(crate) struct PairRediffed {
+    /// 开始比较时差异标签的版本。
+    tab_revision: u64,
     /// 比较标签。
     id: DocumentId,
     /// 开始比较时视图记录的两侧版本；视图在此期间换过内容时丢弃结果。
@@ -98,10 +106,46 @@ impl App {
                 tabs.push((tab.id, side));
             }
         }
+        self.read_closed_side(doc, path.clone(), tabs);
+    }
+
+    /// 文件关闭后，右侧跟随它的各个差异不再对应编辑器中的版本。
+    ///
+    /// 差异显示的不是磁盘上的内容（放弃了未保存的修改、保存后没有再同步）时重新读取右侧。
+    pub(in crate::app) fn refresh_closed_diffs(&mut self, closed: &[Document]) {
+        let mut combined = closed.iter().any(Document::is_dirty);
+        for doc in closed {
+            let Some(path) = doc.path.as_ref() else {
+                continue;
+            };
+            combined |= self.leave_closed_sections(doc, path);
+            let mut stale = Vec::new();
+            for tab in &mut self.editor.documents {
+                let Some(view) = tab.diff.as_deref_mut().filter(|view| {
+                    view.file_pair.is_none() && view.new.path.as_ref() == Some(path)
+                }) else {
+                    continue;
+                };
+                if leave_closed(view, doc) {
+                    stale.push(tab.id);
+                }
+            }
+            stale.retain(|&id| !self.refetch_diff_tab(id));
+            let tabs = stale.into_iter().map(|id| (id, RIGHT)).collect();
+            self.read_closed_side(doc, path.clone(), tabs);
+        }
+        // 正换进标签的段由它自己的流程放回，此时不增减各段。
+        if combined && self.combined_tab().is_some_and(|tab| tab.inside.is_none()) {
+            self.refresh_combined();
+        }
+    }
+
+    /// 在后台读取已关闭的文档 `doc` 在磁盘上的内容，交给 `tabs` 中各比较标签的一侧。
+    fn read_closed_side(&mut self, doc: &Document, path: PathBuf, tabs: Vec<(DocumentId, usize)>) {
         if tabs.is_empty() {
             return;
         }
-        let path = path.clone();
+        let version = (doc.id, doc.revision);
         let encoding = doc.encoding;
         let sender = self.disk.compares.closed.0.clone();
         self.spawn_then(UserEvent::FilesCompared, move || {
@@ -132,13 +176,18 @@ impl App {
                 else {
                     continue;
                 };
-                let Some(pair) = &mut view.file_pair else {
-                    continue;
-                };
-                if pair.paths[side] != done.path || pair.versions[side] != Some(done.version) {
-                    continue;
+                match &mut view.file_pair {
+                    Some(pair)
+                        if pair.paths[side] == done.path
+                            && pair.versions[side] == Some(done.version) =>
+                    {
+                        pair.versions[side] = None;
+                    }
+                    None if view.new.path.as_ref() == Some(&done.path) && view.source.is_none() => {
+                        view.new.title = worktree_title(false).to_owned();
+                    }
+                    _ => continue,
                 }
-                pair.versions[side] = None;
                 if view.editing == Some(side) {
                     view.editing = None;
                 }
@@ -208,6 +257,7 @@ impl App {
         });
         let base = pair.versions;
         let id = self.editor.documents[index].id;
+        let tab_revision = self.editor.documents[index].revision;
         let lines = texts[LEFT].len_lines() + texts[RIGHT].len_lines();
         let Some(proxy) = (self.link.proxy.clone()).filter(|_| !now && lines > REDIFF_IN_PLACE)
         else {
@@ -223,6 +273,7 @@ impl App {
         background::spawn(move || {
             let compared = Compared::new_with(&texts[LEFT], &texts[RIGHT], indent_heuristic);
             let _ = sender.send(PairRediffed {
+                tab_revision,
                 id,
                 base,
                 sides: updates,
@@ -236,8 +287,9 @@ impl App {
     pub(super) fn poll_pair_rediffs(&mut self) {
         while let Ok(done) = self.diff.rediff.pairs.1.try_recv() {
             self.diff.rediff.running.remove(&done.id);
-            let Some(view) =
-                (self.editor.document_mut(done.id)).and_then(|d| d.diff.as_deref_mut())
+            let Some(view) = (self.editor.document_mut(done.id))
+                .filter(|doc| doc.revision == done.tab_revision)
+                .and_then(|d| d.diff.as_deref_mut())
             else {
                 continue;
             };
@@ -405,8 +457,8 @@ impl App {
             return;
         }
         let doc = &mut self.editor.documents[destination];
+        let before = doc.revision;
         let inserted = with_line_ending(&transfer.inserted, doc.line_ending.as_str());
-        let base = doc.revision;
         if let Err(reason) = replace_lines(doc, transfer.lines, inserted.into_owned()) {
             if transfer.opened && !self.editor.has_tab(transfer.destination) {
                 self.close_documents(&[transfer.destination]);
@@ -417,13 +469,16 @@ impl App {
         let step = CopyStep {
             tab: transfer.tab,
             document: transfer.destination,
-            revision: doc.revision,
-            base,
+            before,
+            after: doc.revision,
+            paths: transfer.paths,
         };
         let pos = doc.selection.head.min(doc.text().end_pos());
         let transfers = &mut self.disk.compares.transfers;
+        transfers
+            .redo
+            .retain(|s| !s.belongs_to(step.tab, &step.paths));
         transfers.undo.push(step);
-        transfers.redo.retain(|s| s.tab != step.tab);
         self.sync_file_pair(index, true);
         if let Some(view) = self.editor.documents[index].diff.as_deref_mut() {
             view.editing = None;
@@ -442,7 +497,15 @@ impl App {
     /// 只作用于从这个标签复制过的文档，且该文档在那一步之后没有其他修改；有修改时提示到文件的
     /// 标签中撤销，不撤销别处的编辑。
     pub(in crate::app) fn step_file_copy(&mut self, redo: bool) {
-        let Some(tab) = self.editor.active().map(|d| d.id) else {
+        let Some(active) = self.editor.active() else {
+            return;
+        };
+        let tab = active.id;
+        let Some(pair) = active
+            .diff
+            .as_deref()
+            .and_then(|view| view.file_pair.as_ref())
+        else {
             return;
         };
         let transfers = &mut self.disk.compares.transfers;
@@ -451,63 +514,82 @@ impl App {
         } else {
             &mut transfers.undo
         };
-        let Some(at) = steps.iter().rposition(|s| s.tab == tab) else {
+        let Some(at) = steps.iter().rposition(|s| s.belongs_to(tab, &pair.paths)) else {
             return;
         };
-        let step = steps.remove(at);
+        let step = &steps[at];
         let Some(index) = self.editor.index_of(step.document) else {
+            steps.remove(at);
             return;
         };
-        if self.editor.documents[index].revision != step.revision {
+        let expected = if redo { step.before } else { step.after };
+        if self.editor.documents[index].revision != expected {
             // 之后的各步都建立在这一步之上，一并作废。
-            steps.retain(|s| s.tab != tab);
+            steps.retain(|s| !s.belongs_to(tab, &pair.paths));
             self.flash(t!("editor-compare-copy-edited"));
             return;
         }
         let (page, tab_width) = (self.page_lines(), self.editor.active_tab_width());
         let doc = &mut self.editor.documents[index];
-        let before = doc.revision;
         let command = if redo { Command::Redo } else { Command::Undo };
         doc.execute(command, page, tab_width);
-        let after = doc.revision;
-        let transfers = &mut self.disk.compares.transfers;
-        if after == before {
-            let steps = if redo {
-                &mut transfers.redo
-            } else {
-                &mut transfers.undo
-            };
-            steps.insert(at, step);
+        let revision = doc.revision;
+        if revision == expected {
             return;
         }
-        // 撤销、重做同样使版本号增加：前一步与这一步之间没有其他修改时，文档已回到前一步完成后
-        // 的内容，前一步改用当前的版本号，以便连续撤销或重做。
-        let remaining = if redo {
-            &mut transfers.redo
+        let transfers = &mut self.disk.compares.transfers;
+        let mut step = if redo {
+            transfers.redo.remove(at)
         } else {
-            &mut transfers.undo
+            transfers.undo.remove(at)
         };
-        if let Some(prev) = remaining
-            .iter_mut()
-            .rfind(|s| s.tab == tab && s.document == step.document)
-            .filter(|s| s.revision == step.base)
-        {
-            prev.revision = after;
+        if redo {
+            if let Some(next) = transfers
+                .redo
+                .iter_mut()
+                .rfind(|s| s.document == step.document)
+                && next.before == step.after
+            {
+                next.before = revision;
+            }
+            step.after = revision;
+            transfers.undo.push(step);
+        } else {
+            if let Some(previous) = transfers
+                .undo
+                .iter_mut()
+                .rfind(|s| s.document == step.document)
+                && previous.after == step.before
+            {
+                previous.after = revision;
+            }
+            step.before = revision;
+            transfers.redo.push(step);
         }
-        let done = CopyStep {
-            revision: after,
-            base: before,
-            ..step
-        };
-        (if redo {
-            &mut transfers.undo
-        } else {
-            &mut transfers.redo
-        })
-        .push(done);
         self.sync_file_pair_now(tab);
         self.clamp_scroll();
         self.request_redraw();
+    }
+
+    /// `from`（文件或目录）移到 `to` 之后，更新等待中的复制和复制记录中的路径，与
+    /// [`FilePair::paths`] 保持相同。
+    pub(in crate::app) fn file_copies_moved(&mut self, from: &Path, to: &Path) {
+        let transfers = &self.disk.compares.transfers;
+        if transfers.pending.is_none() && transfers.undo.is_empty() && transfers.redo.is_empty() {
+            return;
+        }
+        let (from, to) = (
+            self.editor.document_path(from),
+            self.editor.document_path(to),
+        );
+        let transfers = &mut self.disk.compares.transfers;
+        let steps = transfers.undo.iter_mut().chain(&mut transfers.redo);
+        let pending = transfers.pending.iter_mut().map(|t| &mut t.paths);
+        for path in steps.map(|step| &mut step.paths).chain(pending).flatten() {
+            if let Some(moved) = winc_editor::rebase(path, &from, &to) {
+                *path = moved;
+            }
+        }
     }
 
     /// 立即同步比较标签 `tab`，并清掉按旧内容记下的点击区域。
@@ -517,6 +599,15 @@ impl App {
             self.hits.diff.clear();
         }
     }
+}
+
+/// 使差异 `view` 的右侧不再跟随已关闭的文档 `doc`，返回它显示的是否不是磁盘上的内容。
+pub(in crate::app) fn leave_closed(view: &mut DiffView, doc: &Document) -> bool {
+    let Some(shown) = view.source.take() else {
+        return false;
+    };
+    view.editing = None;
+    doc.is_dirty() || view.new.title == worktree_title(true) || shown != doc.revision
 }
 
 /// 在界面线程上换上各侧的新内容并重新比较；内容与显示的相同时只记下版本。
@@ -542,7 +633,7 @@ fn update_in_place(view: &mut DiffView, updates: [SideUpdate; 2]) {
 /// 把 `text` 中的换行（`\r\n`、单独的 `\r` 或 `\n`）统一为 `ending`；已经一致时借用原文。
 ///
 /// 两个文件的换行风格可以不同，复制过去的行沿用目标文件的风格。
-fn with_line_ending<'a>(text: &'a str, ending: &str) -> Cow<'a, str> {
+pub(in crate::app) fn with_line_ending<'a>(text: &'a str, ending: &str) -> Cow<'a, str> {
     let unified = if text.contains('\r') {
         Cow::Owned(text.replace("\r\n", "\n").replace('\r', "\n"))
     } else {

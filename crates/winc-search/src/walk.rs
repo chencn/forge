@@ -14,9 +14,9 @@ use crate::exclude::{excluded, rules_for};
 
 /// 返回遍历工作区目录的配置，快速打开的文件索引和全局搜索共用，两者看到的文件相同。
 ///
-/// 遵守各级 `.gitignore`、`.ignore` 和全局的忽略规则，不进入指向目录的符号链接，跳过 `dir`
-/// 所在的根目录排除的条目（[`rules_for`]）；指向文件的符号链接是否收录由 [`is_listed_file`]
-/// 判断。
+/// 遵守各级 `.gitignore`、`.ignore` 和全局的忽略规则，跟随符号链接（含指向目录的链接，由
+/// `ignore` 自动检测并跳过成环路径），跳过 `dir` 所在的根目录排除的条目（[`rules_for`]）；
+/// 指向文件的符号链接是否收录由 [`is_listed_file`] 判断。
 ///
 /// 在版本库内时 `.gitignore` 只到版本库的根目录为止，与 Git 相同，上级目录的规则不影响版本库。
 /// 不在版本库内时 `.gitignore` 同样生效：下载的源码包也不会列出 `node_modules` 这类目录。
@@ -24,6 +24,7 @@ pub fn walker(dir: &Path) -> WalkBuilder {
     let mut builder = WalkBuilder::new(dir);
     // `hidden(false)` 关闭 `ignore` 对以 `.` 开头的名字的过滤：`.github`、`.editorconfig`
     // 仍然收录，只有排除的条目由 `filter_entry` 跳过。
+    let root = dir.to_path_buf();
     let (_, rules) = rules_for(dir);
     builder
         .hidden(false)
@@ -33,10 +34,11 @@ pub fn walker(dir: &Path) -> WalkBuilder {
         .git_global(true)
         .git_exclude(true)
         .require_git(in_repository(dir))
-        .follow_links(false)
+        .follow_links(true)
         .filter_entry(move |entry| {
             let dir = entry.file_type().is_some_and(|kind| kind.is_dir());
             !rules.excludes(entry.path(), dir)
+                && !(dir && entry.path_is_symlink() && is_symlink_cycle(&root, entry.path()))
         });
     builder
 }
@@ -102,11 +104,12 @@ fn repositories_within(dir: &Path, layers: Option<usize>, cancel: &AtomicBool) -
             let parent = root.join(&rel);
             let (_, rules) = rules_for(&parent);
             for entry in entries.flatten() {
-                // 指向目录的符号链接不进入，与遍历相同。
-                let Some(name) = entry.name.to_str().filter(|_| entry.kind.is_dir()) else {
+                let Some(name) = entry.name.to_str() else {
                     continue;
                 };
-                if rules.excludes_child(&parent, name, true) {
+                let is_dir = entry.kind.is_dir()
+                    || entry.kind.is_symlink() && is_listed_dir(entry.kind, &root, &entry.path());
+                if !is_dir || rules.excludes_child(&parent, name, true) {
                     continue;
                 }
                 let child = match rel.is_empty() {
@@ -134,11 +137,49 @@ fn repositories_within(dir: &Path, layers: Option<usize>, cancel: &AtomicBool) -
 
 /// 判断类型为 `kind` 的目录项 `path` 是否作为文件收录：普通文件，或指向普通文件的符号链接。
 ///
-/// 只有符号链接才多做一次 stat。指向目录的符号链接不收录、不进入，避免链接成环时无限遍历，
-/// 以及同一棵目录被重复收录。
+/// 只有符号链接才多做一次 stat。
 pub fn is_listed_file(kind: impl Into<winc_backend::fs::Kind>, path: &Path) -> bool {
     let kind = kind.into();
     kind.is_file() || kind.is_symlink() && winc_backend::fs::is_file(path)
+}
+
+/// 判断类型为 `kind` 的目录项 `path` 是否作为目录进入：普通目录，或指向目录且不构成环的符号链接。
+///
+/// 只有符号链接才做一次 stat 和规范路径比较；指向 `root` 到 `path` 父目录之间任一祖先目录的
+/// 链接视为成环，不进入。
+pub fn is_listed_dir(kind: impl Into<winc_backend::fs::Kind>, root: &Path, path: &Path) -> bool {
+    let kind = kind.into();
+    kind.is_dir()
+        || kind.is_symlink() && winc_backend::fs::is_dir(path) && !is_symlink_cycle(root, path)
+}
+
+/// 判断符号链接目录 `path` 是否指向 `path` 任一祖先目录（含 `root` 及其之上的目录，构成环）。
+///
+/// 若任一祖先目录的规范路径以 `path` 的目标规范路径为前缀（`real.starts_with(&target)`），说明
+/// 目标目录包含了当前路径，继续进入必然成环（包括指向 `root` 父级目录或 `/` 的上跳链接）。
+/// `path` 本身就是 `root` 时不成环；无法解析 `path` 的规范路径时返回 `true`，由调用方跳过。
+#[allow(
+    clippy::disallowed_methods,
+    reason = "只用于内部比较两个规范路径是否构成包含关系，不对外返回路径；本 crate 不依赖 winc-config"
+)]
+fn is_symlink_cycle(root: &Path, path: &Path) -> bool {
+    if path == root {
+        return false;
+    }
+    let Ok(target) = std::fs::canonicalize(path) else {
+        return true;
+    };
+    let mut current = path.parent();
+    while let Some(ancestor) = current {
+        if std::fs::canonicalize(ancestor).is_ok_and(|real| real.starts_with(&target)) {
+            return true;
+        }
+        if ancestor == root {
+            break;
+        }
+        current = ancestor.parent();
+    }
+    false
 }
 
 /// 一个变化了的路径现在的样子，见 [`probe`]。
@@ -172,8 +213,12 @@ pub fn probe(
     layers: Option<usize>,
     cancel: &AtomicBool,
 ) -> Vec<Probe> {
-    // 各目录下收录的名字，同一目录里的多个变化只列一次。
-    let mut listed: HashMap<&str, HashSet<String>> = HashMap::new();
+    // 同一目录只列一次，只检查本批变化中出现过的名字。
+    let wanted: HashSet<_> = paths
+        .iter()
+        .filter_map(|rel| rel.rsplit('/').next())
+        .collect();
+    let mut listed = HashMap::new();
     // 上一个收录的目录：路径排好了序，其下的路径紧随其后。
     let mut gathered: Option<&str> = None;
     let mut found = Vec::with_capacity(paths.len());
@@ -199,18 +244,19 @@ pub fn probe(
         };
         let (parent, name) = rel.rsplit_once('/').unwrap_or(("", rel));
         let kind = metadata.kind;
+        let is_dir = is_listed_dir(kind, root, &path);
         let allowed = rel.is_empty()
             || listed
                 .entry(parent)
-                .or_insert_with(|| listed_names(&root.join(parent)))
+                .or_insert_with(|| listed_names(&root.join(parent), &wanted))
                 .contains(name)
             // 被上级忽略的版本库按自身的规则收录（见 [`nested_repositories`]），排除的除外。
-            || kind.is_dir() && !excluded(&path, true) && is_repository(&path);
+            || is_dir && !excluded(&path, true) && is_repository(&path);
         found.push(if !allowed {
             Probe::Unlisted
         } else if is_listed_file(kind, &path) {
             Probe::File
-        } else if kind.is_dir() {
+        } else if is_dir {
             let (mut files, mut dirs) = (Vec::new(), Vec::new());
             gather(root, rel, layers, (&mut files, &mut dirs), cancel);
             gathered = Some(rel);
@@ -222,15 +268,32 @@ pub fn probe(
     found
 }
 
-/// 返回目录 `dir` 下收录的直接子项的名字。
-fn listed_names(dir: &Path) -> HashSet<String> {
-    walker(dir)
-        .max_depth(Some(1))
-        .build()
-        .flatten()
-        .filter(|entry| entry.depth() == 1)
-        .map(|entry| entry.file_name().to_string_lossy().into_owned())
-        .collect()
+/// 按目录项的实际大小写核对名字，再对命中的项应用遍历时的排除和忽略规则。
+fn listed_names<'a>(dir: &Path, wanted: &HashSet<&'a str>) -> HashSet<&'a str> {
+    let mut found = HashSet::new();
+    let Ok(entries) = winc_backend::fs::read_dir(dir) else {
+        return found;
+    };
+    let (_, rules) = rules_for(dir);
+    let mut matcher = walker(dir).build_matchers().pop();
+    for entry in entries.flatten() {
+        let Some(&name) = entry.name.to_str().and_then(|name| wanted.get(name)) else {
+            continue;
+        };
+        let is_dir = entry.kind.is_dir()
+            || entry.kind.is_symlink() && is_listed_dir(entry.kind, dir, &entry.path());
+        if !rules.excludes_child(dir, name, is_dir)
+            && !matcher
+                .as_mut()
+                .is_some_and(|m| m.matched(name, is_dir).is_ignore())
+        {
+            found.insert(name);
+            if found.len() == wanted.len() {
+                break;
+            }
+        }
+    }
+    found
 }
 
 /// 收录 `dir`（相对路径，空串是根目录）下面的文件和遍历过的目录，最多到第 `layers` 层（为
@@ -265,6 +328,35 @@ pub fn gather(
     for nested in repositories_within(&base, within, cancel) {
         walk_into(root, &nested, None, (files, dirs), cancel);
     }
+}
+
+/// 把 [`gather`] 从根目录收齐的 `files`、`dirs` 截到前几层：文件超过 `limit` 个时只留浅层，
+/// 整层整层地留，返回留下的层数（从 1 起）。没有截断时返回 `None`。
+///
+/// 第 1 层自己就超过 `limit` 时也整层留下。规则与快速打开在本机按层遍历时相同，留下的目录都是
+/// 遍历过的，其中的文件都在 `files` 中。
+pub(crate) fn cut_layers(
+    files: &mut Vec<String>,
+    dirs: &mut Vec<String>,
+    limit: usize,
+) -> Option<usize> {
+    let depth = |path: &str| path.matches('/').count() + 1;
+    let mut counts: Vec<usize> = Vec::new();
+    for file in files.iter() {
+        let layer = depth(file);
+        if counts.len() < layer {
+            counts.resize(layer, 0);
+        }
+        counts[layer - 1] += 1;
+    }
+    let mut total = 0;
+    let layers = (1..=counts.len()).find(|&layer| {
+        total += counts[layer - 1];
+        layer > 1 && total > limit
+    })? - 1;
+    files.retain(|file| depth(file) <= layers);
+    dirs.retain(|dir| depth(dir) < layers);
+    Some(layers)
 }
 
 /// 按 `base` 自身的忽略规则收录它和它下面 `within` 层以内（为 `None` 时不限）的内容，路径相对于
@@ -330,6 +422,7 @@ pub fn descend(path: &Path, dirs: usize, entries: usize) -> (Vec<PathBuf>, bool)
     }
 
     let mut walk = walker(path);
+    walk.follow_links(false);
     walk.sort_by_file_name(|a, b| a.cmp(b));
     let (mut found, mut seen) = (Vec::new(), 0);
     for item in walk.build().filter_map(Result::ok) {
@@ -351,7 +444,7 @@ pub const DEPENDENCY_FOLDERS: [&str; 5] = ["node_modules", ".venv", "venv", "ven
 const DEPENDENCY_DEPTH: usize = 2;
 
 /// 返回 `dir` 下两层以内（如 `frontend/node_modules`）的依赖目录，按路径排序；不进依赖目录和不
-/// 列出的目录（[`rules_for`]）里找，不跟随符号链接。
+/// 列出的目录（[`rules_for`]）里找，跟随不成环的目录符号链接。
 pub fn dependency_folders(dir: &Path) -> Vec<PathBuf> {
     let mut found = Vec::new();
     let mut level = vec![dir.to_path_buf()];
@@ -362,8 +455,11 @@ pub fn dependency_folders(dir: &Path) -> Vec<PathBuf> {
                 .into_iter()
                 .flatten()
                 .flatten();
-            for entry in entries.filter(|entry| entry.kind.is_dir()) {
+            for entry in entries {
                 let path = entry.path();
+                if !is_listed_dir(entry.kind, dir, &path) {
+                    continue;
+                }
                 let name = path.file_name().map(|n| n.to_string_lossy().into_owned());
                 match name.as_deref() {
                     Some(name) if DEPENDENCY_FOLDERS.contains(&name) => found.push(path),

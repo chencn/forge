@@ -1,6 +1,6 @@
 //! 最近的提示：在快速打开面板中列出本窗口显示过的提示，键入文字按消息筛选。
 //!
-//! 结果列表的各行是 [`Notices::history`] 中的下标，较新的在前。选中后执行该提示的按钮；
+//! 结果列表的各行保留提示的编号，不随历史队列的插入而移动。选中后执行该提示的按钮；
 //! 没有按钮时复制消息。打开列表即清除状态栏上错过提示的提醒。
 
 use std::time::Instant;
@@ -15,20 +15,9 @@ impl App {
     pub(in crate::app) fn open_notice_history(&mut self) {
         self.finish_name_input();
         let picker = &mut self.overlays.picker;
-        picker.places = None;
+        picker.mode = crate::app::workspace::picker::PickerMode::Notices;
         picker.log_choices = None;
-        picker.branch_rows = None;
-        picker.location_rows = None;
-        picker.folders = false;
-        picker.vim_list = None;
-        picker.remote = None;
-        picker.languages = false;
-        picker.wsl_distros = false;
         picker.tab_windows = None;
-        picker.snippets = false;
-        picker.python = None;
-        picker.notices = true;
-        picker.recent_files = false;
         picker.open = true;
         picker.doc = self.editor.active().map(|d| d.id);
         picker.input.set_text("");
@@ -45,28 +34,38 @@ impl App {
         let needle = needle(self.overlays.picker.input.text());
         let history = self.notices.history();
         self.overlays.picker.hits = if needle.is_empty() {
-            (0..history.len()).collect()
+            history.iter().map(|logged| logged.id).collect()
         } else {
-            let mut ranked: Vec<(u32, usize)> = (history.iter().enumerate())
-                .filter_map(|(i, logged)| Some((rate(&needle, &logged.text)?, i)))
+            let mut ranked: Vec<_> = history
+                .iter()
+                .filter_map(|logged| {
+                    Some((rate(&needle, &logged.text)?, std::cmp::Reverse(logged.id)))
+                })
                 .collect();
             ranked.sort_unstable();
-            ranked.into_iter().map(|(_, i)| i).collect()
+            ranked.into_iter().map(|(_, id)| id.0).collect()
         };
     }
 
-    /// 第 `row` 行（`Picker::hits` 中的下标）的消息中命中查询的字符下标，绘制时标出。
+    /// 返回列表第 `row` 行绑定的提示；已被历史淘汰时不改用别的提示。
+    pub(crate) fn notice_history_row(&self, row: usize) -> Option<&Logged> {
+        let id = *self.overlays.picker.hits.get(row)?;
+        self.notices.history().iter().find(|logged| logged.id == id)
+    }
+
+    /// 查找命中的字符下标，绘制时标出。
     pub(crate) fn notice_history_matched(&self, row: usize) -> Vec<usize> {
         let needle = needle(self.overlays.picker.input.text());
-        (self.overlays.picker.hits.get(row))
-            .and_then(|&i| self.notices.history().get(i))
+        self.notice_history_row(row)
             .map_or_else(Vec::new, |logged| matched(&needle, &logged.text))
     }
 
     /// 执行选中的提示上的按钮；没有按钮时复制消息。
     pub(in crate::app) fn notice_history_accept(&mut self) {
-        let hit = self.overlays.picker.hits.get(self.overlays.picker.selected);
-        let Some(logged) = hit.and_then(|&i| self.notices.history().get(i)).cloned() else {
+        let Some(logged) = self
+            .notice_history_row(self.overlays.picker.selected)
+            .cloned()
+        else {
             return;
         };
         self.close_picker();

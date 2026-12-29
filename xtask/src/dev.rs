@@ -60,8 +60,11 @@ const LAYERS: &[(&str, &[&str])] = &[
             "winc-preview",
             "winc-search",
             "winc-syntax",
+            // 本机的目录与服务进程用同一个函数递归监视。
+            "winc-watch",
         ],
     ),
+    ("winc-lsp", &["winc-watch"]),
     // `winc-typeset` 用 `winc-core` 判断哪些文字需要整形，与编辑区相同。
     (
         "winc-typeset",

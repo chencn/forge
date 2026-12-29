@@ -11,8 +11,8 @@ use std::sync::{Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use super::*;
-use crate::app::plugins::secrets::{DOTS, SecretState, SecretsDone, note_secret_change};
-use crate::credentials;
+use crate::app::plugins::secrets::{DOTS, SecretState};
+use crate::credentials::{self, AppSecret};
 
 /// 读取令牌的环境变量，按先后顺序。
 const ENV_NAMES: [&str; 2] = ["GH_TOKEN", "GITHUB_TOKEN"];
@@ -102,7 +102,7 @@ pub(crate) fn current() -> Option<Token> {
     let token = resolve(
         |name| std::env::var(name).ok(),
         gh_auth_token,
-        credentials::find_github_token,
+        || credentials::find_app_secret(AppSecret::GithubToken),
     );
     let mut cache = CACHE.lock().unwrap_or_else(PoisonError::into_inner);
     if cache.generation == generation {
@@ -112,7 +112,7 @@ pub(crate) fn current() -> Option<Token> {
 }
 
 /// 丢弃缓存的令牌，下次请求时重新查找。在凭据线程写入或删除令牌之后调用。
-fn forget_cached() {
+pub(in crate::app::plugins) fn forget_cached() {
     let mut cache = CACHE.lock().unwrap_or_else(PoisonError::into_inner);
     cache.token = None;
     cache.generation += 1;
@@ -162,51 +162,30 @@ fn gh_auth_token() -> Option<String> {
 }
 
 impl App {
-    /// 返回保存在系统凭据存储中的 GitHub 令牌的状态。
-    pub(crate) fn github_token_state(&self) -> SecretState {
-        self.plugin_runtime.secrets.github_state()
-    }
-
     /// 插件页中「GitHub 令牌」一项显示的文字：已保存时为固定的圆点，否则为空。
     pub(crate) fn github_token_text(&self) -> String {
-        let set = self.github_token_state() == SecretState::Set;
+        let set = self.app_secret_state(AppSecret::GithubToken) == SecretState::Set;
         if set { DOTS } else { "" }.to_owned()
     }
 
     /// 「GitHub 令牌」一项为空时显示的提示文字。
     pub(crate) fn github_token_placeholder(&self) -> &'static str {
         let editing = matches!(&self.settings.editing, Some((s, _)) if *s == Setting::GithubToken);
-        match self.github_token_state() {
+        match self.app_secret_state(AppSecret::GithubToken) {
             SecretState::Unavailable => t!("settings-plugin-secret-unavailable"),
             SecretState::Set if editing => DOTS,
             _ => t!("settings-plugin-secret-not-set"),
         }
     }
 
-    /// 设置项 `row` 是否可以编辑：插件设置按插件的状态，系统凭据存储不可用时「GitHub 令牌」
-    /// 不可编辑，其余设置项总是可以。
+    /// 设置项 `row` 是否可以编辑：插件设置按插件的状态，系统凭据存储不可用时「GitHub 令牌」和
+    /// 模型服务的密钥不可编辑，其余设置项总是可以。
     pub(crate) fn setting_editable(&self, row: Setting) -> bool {
-        match row {
-            Setting::PluginValue(..) => self.plugin_value_editable(row),
-            Setting::GithubToken => self.github_token_state() != SecretState::Unavailable,
-            _ => true,
+        if matches!(row, Setting::PluginValue(..)) {
+            return self.plugin_value_editable(row);
         }
-    }
-
-    /// 在凭据线程中查找是否已保存 GitHub 令牌，已经查到时使用缓存。
-    pub(in crate::app) fn look_up_github_token(&mut self) {
-        if self.plugin_runtime.secrets.start_github_lookup() {
-            self.query_github_token();
-        }
-    }
-
-    /// 在凭据线程中查找是否已保存 GitHub 令牌。
-    pub(in crate::app) fn query_github_token(&mut self) {
-        self.credential_task(|| {
-            let available = credentials::available();
-            let stored = available && credentials::find_github_token().is_some();
-            SecretsDone::github(available, stored, false)
-        });
+        AppSecret::of(row)
+            .is_none_or(|secret| self.app_secret_state(secret) != SecretState::Unavailable)
     }
 
     /// 提交「GitHub 令牌」的输入：留空表示不修改，否则在凭据线程中保存，输入的内容整体替换已
@@ -228,52 +207,6 @@ impl App {
             return;
         }
         self.settings_cancel_field();
-        self.plugin_runtime.secrets.mark_github(true);
-        self.credential_task(move || {
-            let saved = credentials::save_github_token(&text);
-            forget_cached();
-            note_secret_change();
-            let stored = saved || credentials::find_github_token().is_some();
-            SecretsDone::github(credentials::available(), stored, !saved)
-        });
-        self.github_token_changed();
-    }
-
-    /// 在凭据线程中删除已保存的 GitHub 令牌。
-    pub(in crate::app) fn clear_github_token(&mut self) {
-        self.settings_cancel_field();
-        self.plugin_runtime.secrets.mark_github(false);
-        self.credential_task(|| {
-            credentials::forget_github_token();
-            forget_cached();
-            note_secret_change();
-            SecretsDone::github(credentials::available(), false, false)
-        });
-        self.github_token_changed();
-    }
-
-    /// 凭据线程送回 GitHub 令牌的读写结果之后：写入失败时提示，并更新界面。
-    pub(in crate::app) fn github_token_done(&mut self, failed: bool) {
-        if failed {
-            let title = t!("settings-plugin-github-token");
-            let message = t!("settings-plugin-secret-save-failed", title = title);
-            self.notify(NoticeKind::Error, message);
-        }
-        self.github_token_changed();
-    }
-
-    /// 令牌是否已保存的状态变化后，更新「清除」链接和界面。
-    fn github_token_changed(&mut self) {
-        if self.settings.open {
-            let set = self.github_token_state() == SecretState::Set;
-            let changed = &mut self.settings.changed;
-            changed.retain(|&setting| setting != Setting::GithubToken);
-            if set {
-                changed.push(Setting::GithubToken);
-            }
-            self.settings.cache = None;
-            self.settings.scroll_base = None;
-        }
-        self.request_redraw();
+        self.save_app_secret(AppSecret::GithubToken, text);
     }
 }

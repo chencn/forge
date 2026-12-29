@@ -428,7 +428,7 @@ fn draw_header(
         t!("git-log-loading-target", count = count)
     } else if view.stale && !quiet {
         t!("git-log-refreshing").to_owned()
-    } else if app.git.log.loading(view) && count == 0 {
+    } else if view.is_loading() && count == 0 {
         if quiet {
             String::new()
         } else {
@@ -590,8 +590,8 @@ fn draw_rail(
 fn file_chip(app: &App, frame: &mut Frame<'_>, query: &LogQuery) -> Option<(String, f32)> {
     let path = query.path.as_ref()?;
     let root = app.git.root.as_deref();
-    let shown = root.and_then(|r| path.strip_prefix(r).ok()).unwrap_or(path);
-    let text = t!("git-log-filter-file", path = shown.to_string_lossy());
+    let shown = winc_editor::display_path(path, root);
+    let text = t!("git-log-filter-file", path = shown);
     let w = frame
         .measure(Font::ui(app.fonts.ui_small), &text)
         .min(320.0)
@@ -811,8 +811,8 @@ fn draw_list(
         let (title, detail) = match &view.error {
             Some(e) => (t!("git-log-error"), Some(e.as_str())),
             // 开始读取时保持空白，超过 `LOADING_DELAY`（300 ms）仍未返回才显示提示。
-            None if app.git.log.loading(view) && app.log_list_quiet() => return,
-            None if app.git.log.loading(view) => (t!("git-log-loading-commits"), None),
+            None if view.is_loading() && app.log_list_quiet() => return,
+            None if view.is_loading() => (t!("git-log-loading-commits"), None),
             None if view.query.filtered() => (
                 t!("git-log-no-matches"),
                 Some(t!("git-log-no-matches-detail")),
@@ -954,10 +954,19 @@ fn draw_list(
                     | LogTarget::RefsMore(r)
             ) if r == i
         );
+        let merged_into_head = view
+            .unmerged
+            .as_ref()
+            .is_some_and(|set| !set.contains(&commit.oid));
+        let merged_fill = merged_into_head.then(|| p.text.alpha(0.055));
+        if let Some(color) = merged_fill {
+            frame.rect_clipped(row, 0.0, color, list);
+        }
         let fill = row_color(p, selected, focused, hovered);
         if let Some(color) = fill {
             frame.rect_clipped(band, row_radii(i, selected, is_selected), color, list);
         }
+        let fill = fill.or(merged_fill);
 
         if let Some(root) = commit.repository.as_deref() {
             let color = p.git_lane(app.log_repository_color(root));
@@ -995,7 +1004,11 @@ fn draw_list(
         let full = frame.measure(Font::ui(app.fonts.ui), &commit.subject);
         let refs = badges(p, commit, compact_remote);
         let merge = commit.parents.len() > 1;
-        let color = if merge { p.text_muted } else { p.text };
+        let color = if merge || (merged_into_head && !selected) {
+            p.text_muted
+        } else {
+            p.text
+        };
 
         let (fitted, badges_x, end, row_end) = if refs_col {
             let col_pad = 8.0;

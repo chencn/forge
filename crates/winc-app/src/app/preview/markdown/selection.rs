@@ -127,7 +127,9 @@ impl App {
                 && let Some(rope) = doc.text().rope()
             {
                 let pos = rope.byte_to_char(source.min(rope.len_bytes()));
-                if !(doc.selection.from()..=doc.selection.to()).contains(&pos) {
+                let inside =
+                    (doc.selections().0.iter()).any(|s| (s.from()..=s.to()).contains(&pos));
+                if !inside {
                     doc.selection = winc_core::Selection::point(pos);
                     doc.goal_cell = None;
                 }

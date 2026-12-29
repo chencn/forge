@@ -77,12 +77,12 @@ pub(super) struct Original {
     /// 扫描到的内容中的换行数（`\n` 的个数）。
     pub(super) newlines: u64,
     /// 检查点，行号和字符偏移均升序。
-    pub(super) checkpoints: Vec<Checkpoint>,
+    pub(super) checkpoints: Arc<Vec<Checkpoint>>,
     /// 超长行内部的位置记录，字符偏移升序；`line` 是所在行的行号。
     ///
     /// 检查点只设在行首，按字符位置查找时最多要从行首读到目标。超长行可达数 MB，
     /// 因此在行内每隔一个读取块（[`CHUNK`]）另记一处，查找时最多读一个读取块。
-    pub(super) marks: Vec<Checkpoint>,
+    pub(super) marks: Arc<Vec<Checkpoint>>,
     /// 内容是否全部是合法的 UTF-8。
     pub(super) utf8: bool,
     /// 内容中第一个换行是否为 `\r\n`。
@@ -99,7 +99,7 @@ pub(super) struct Original {
     ///
     /// 发现外部修改时文件已经改变，`Original` 里只剩当时的行索引。`grow` 用这份记录确认
     /// 原有的末尾没有变动；重新读取文件得到的已是修改后的内容，无法用于比较。
-    pub(super) tail: Vec<u8>,
+    pub(super) tail: Arc<Vec<u8>>,
     /// 最近换算过的字符位置：字符偏移到（字节偏移，所在行号），见 [`MEMO_CAP`]。
     ///
     /// 原文的内容不变，这些位置就一直有效：末尾追加的内容不改变已有字符的位置。
@@ -202,13 +202,13 @@ impl Original {
             len: metadata.len.saturating_sub(base),
             chars: 0,
             newlines: 0,
-            checkpoints: Vec::new(),
-            marks: Vec::new(),
+            checkpoints: Arc::default(),
+            marks: Arc::default(),
             utf8: true,
             crlf: false,
             longest_line: 0,
             head: Vec::new(),
-            tail: Vec::new(),
+            tail: Arc::default(),
             memo: Mutex::default(),
         };
         original.index(workers, progress)?;
@@ -239,7 +239,8 @@ impl Original {
         .collect::<io::Result<Vec<_>>>()?;
 
         let total: usize = segments.iter().map(|s| s.checkpoints.len()).sum();
-        self.checkpoints = Vec::with_capacity(total);
+        let mut checkpoints = Vec::with_capacity(total);
+        let mut marks = Vec::new();
         let (mut line, mut char) = (0, 0);
 
         for segment in &segments {
@@ -248,15 +249,16 @@ impl Original {
                 byte: c.byte,
                 char: char + c.char,
             };
-            self.checkpoints
-                .extend(segment.checkpoints.iter().map(shift));
-            self.marks.extend(segment.marks.iter().map(shift));
+            checkpoints.extend(segment.checkpoints.iter().map(shift));
+            marks.extend(segment.marks.iter().map(shift));
             line += segment.newlines;
             char += segment.chars;
             self.utf8 &= segment.utf8;
             self.longest_line = self.longest_line.max(segment.longest_line);
         }
 
+        self.checkpoints = Arc::new(checkpoints);
+        self.marks = Arc::new(marks);
         self.crlf = segments.iter().find_map(|s| s.first_crlf).unwrap_or(false);
         self.len = segments.last().map_or(0, |s| s.end);
         // 记录内容开头和末尾的最多 4 KiB，供 `grow` 与文件当前的内容比较。
@@ -271,7 +273,7 @@ impl Original {
             .read_full(self.base + self.len - check as u64, &mut tail)
             .is_ok()
         {
-            self.tail = tail;
+            self.tail = Arc::new(tail);
         }
         self.newlines = line;
         self.chars = char;
@@ -424,9 +426,11 @@ fn segment_bounds(file: &Handle, base: u64, len: u64, count: u64) -> io::Result<
             at += n as u64;
         }
 
-        if at < len && at > last {
-            bounds.push(at);
+        // 其后没有换行，后面的等分点也找不到。
+        if at >= len {
+            break;
         }
+        bounds.push(at);
     }
 
     bounds.push(len);

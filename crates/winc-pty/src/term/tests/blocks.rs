@@ -72,6 +72,18 @@ fn a_command_line_without_the_nonce_is_not_kept() {
 }
 
 #[test]
+fn a_long_command_cannot_be_rerun_with_a_shortened_filename() {
+    let mut t = term(30, 4);
+    let arg = "x".repeat(64 * 1024 - "echo  > result".len());
+    let cmd = format!("echo {arg} > result.bak");
+    feed(
+        &mut t,
+        &format!("\x1b]133;A\x07$ \x1b]133;C;nonce={NONCE};cmdline={cmd}\x07"),
+    );
+    assert!(t.take_blocks().unwrap()[0].text.is_empty());
+}
+
+#[test]
 fn an_endless_osc_is_cut_off_instead_of_buffered() {
     // 拆在两段之间的 OSC 仍然识别。
     let mut t = term(20, 3);

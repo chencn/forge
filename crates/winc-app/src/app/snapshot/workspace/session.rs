@@ -560,6 +560,61 @@ fn a_file_opened_while_tabs_are_restored_stays_current() {
 }
 
 #[test]
+fn startup_prunes_missing_recents_but_keeps_the_session_and_remote_paths() {
+    let dir = sample_folder("prune-recents");
+    let gone = dir.join("gone");
+    let file = dir.join("a.txt");
+    let target = winc_backend::Target::new("host").unwrap();
+    let remote = winc_backend::virtual_path(&target, b"/project");
+    let mut app = blank_app(false);
+    app.state.recent = vec![gone.clone(), remote.clone(), dir.clone()];
+    app.state.recent_files = vec![gone.join("a.txt"), file.clone()];
+    app.state.set_session(Session {
+        folder: gone.clone(),
+        tabs: vec![Tab::File(gone.join("a.txt"))],
+        ..Session::default()
+    });
+    app.state.set_recent_alias(&gone, "Project");
+    app.open_recent_folders();
+    app.check_recent_paths();
+
+    assert_eq!(app.state.recent, [remote, dir]);
+    assert_eq!(app.state.recent_files, [file]);
+    assert_eq!(app.overlays.picker.hits, [0, 1, 2]);
+    assert_eq!(app.state.session_for(&gone).unwrap().tabs.len(), 1);
+    assert_eq!(app.state.recent_alias(&gone), Some("Project"));
+}
+
+#[test]
+fn workspace_recent_files_survive_closing_tabs_and_restarting() {
+    let dir = search_folder("persist-recent-files");
+    let first = dir.join("src/main.rs");
+    let second = dir.join("Cargo.toml");
+    let mut app = app_with(&dir, false);
+    app.open_path(&first);
+    app.open_path(&second);
+    let first_index = app
+        .editor
+        .documents
+        .iter()
+        .position(|doc| doc.path.as_deref() == Some(first.as_path()))
+        .unwrap();
+    app.close_tab(first_index);
+    app.remember_session();
+
+    let saved = app.state.session_for(&dir).unwrap().clone();
+    assert_eq!(saved.recent_files, vec![second.clone(), first.clone()]);
+
+    let mut restarted = app_with(&dir, false);
+    let stored = saved.clone();
+    restarted.update_state(move |state| state.set_session(stored));
+    restarted.restore_launch_group();
+    assert_eq!(restarted.history.files, vec![second, first]);
+
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
 fn switching_folders_recovers_file_edits_and_untitled_drafts() {
     let a = search_folder("switch-hot-exit-a");
     let b = sample_folder("switch-hot-exit-b");

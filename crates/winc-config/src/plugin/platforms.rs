@@ -127,4 +127,9 @@ impl Platforms {
     pub fn union(self, other: Self) -> Self {
         Self(self.0 | other.0)
     }
+
+    /// 返回两个集合的交集。
+    pub fn intersect(self, other: Self) -> Self {
+        Self(self.0 & other.0)
+    }
 }

@@ -102,6 +102,8 @@ pub(crate) struct PaneUi {
     pub drop: Option<(TabDrop, Rect)>,
     /// 鼠标所在的前台以外的窗格：`App::pointer` 的悬停按这个窗格判断。
     pub hover: Option<PaneId>,
+    /// 本帧进入绘制前预计算的后台窗格悬停状态（避免绘制帧内借用字体系统）。
+    background_hover: Option<(PaneId, Hover)>,
     /// 正在画前台以外的窗格：当前标签画得淡一些。
     pub drawing_background: bool,
     /// 这一次从系统拖进来的文件拆出的窗格：同一次拖进来的其余文件也开在这里。
@@ -329,6 +331,7 @@ impl App {
             None => ParkedPane::new(pane),
         };
         self.exchange_pane_ui(&mut parked);
+        self.select_document_pane();
         parked.id = old;
         parked.controls = controls;
         self.panes.parked.push(parked);
@@ -429,6 +432,12 @@ impl App {
         self.caches
             .brace_cache
             .retain(|pane, _| alive.contains(pane));
+        self.caches
+            .word_cache
+            .retain(|pane, _| alive.contains(pane));
+        self.caches
+            .ruler_cache
+            .retain(|pane, _| alive.contains(pane));
     }
 
     pub(in crate::app) fn showing_background_pane(&self) -> bool {
@@ -453,9 +462,12 @@ impl App {
         let rects = self.panes.rects.iter().find(|r| r.id == pane).copied();
         // 前台窗格的平滑滚动留到换回来以后继续走。
         let glide = self.scroll.glide.take();
+        // 折叠动画同样留给前台窗格。
+        let fold_motion = self.motion.fold_motion.take();
         let switched = rects.is_some() && self.switch_pane(pane);
         let Some(rects) = rects.filter(|_| switched) else {
             self.scroll.glide = glide;
+            self.motion.fold_motion = fold_motion;
             return f(self);
         };
         let saved = (self.layout, self.git.merge.geometry());
@@ -481,22 +493,36 @@ impl App {
         self.rotate_terminal_group(terminal.0);
         self.terminal.panel_at = terminal.1;
         self.git.merge.set_geometry(saved.1);
+        self.motion.fold_motion = fold_motion;
         self.sync_wrap();
         self.scroll.glide = glide;
         result
     }
 
+    /// 在进入绘制帧前计算鼠标所在后台窗格的悬停状态。
+    ///
+    /// `hover_at` 中的部分命中测试（如全局搜索对话框）会借用字体系统测量文案宽度，不能在
+    /// `Frame` 持有 `FontSystem` 可变借用的绘制帧内调用。
+    pub(crate) fn prepare_background_hover(&mut self) {
+        let (x, y) = self.pointer.mouse;
+        let under = (!self.tab_dragging())
+            .then(|| self.background_pane_at(x, y))
+            .flatten();
+        self.panes.background_hover = under.map(|pane| {
+            let hover = self.with_pane(pane, |app| app.hover_at(x, y));
+            (pane, hover)
+        });
+    }
+
     /// 依次画各窗格：先画前台以外的，最后画前台的。
     ///
-    /// 悬停和按住拖动的效果只给鼠标所在的窗格：画其他窗格时按它自己的位置重新判断悬停，不画
-    /// 光标；鼠标在其他窗格上时前台窗格不显示悬停。标签栏右端按钮的出现、消失属于前台窗格，
-    /// 其他窗格的直接显示或不显示。
+    /// 悬停和按住拖动的效果只给鼠标所在的窗格：画其他窗格时使用帧前计算好的悬停，不画光标；
+    /// 鼠标在其他窗格上时前台窗格不显示悬停。标签栏右端按钮的出现、消失属于前台窗格，其他窗格
+    /// 的直接显示或不显示。
     pub(crate) fn draw_panes(&mut self, mut draw: impl FnMut(&mut App, bool)) {
         let hover = self.pointer.hover;
         let drag = std::mem::replace(&mut self.pointer.drag, Drag::None);
-        let (x, y) = self.pointer.mouse;
         let mut elsewhere = false;
-        let dragging = self.tab_dragging();
         let fx = &mut self.motion.module_fx;
         let buttons = (
             std::mem::take(&mut fx.preview),
@@ -504,16 +530,15 @@ impl App {
             std::mem::take(&mut fx.run_file),
             fx.preview_mode.take(),
         );
-        let under = self.background_pane_at(x, y);
+        let background_hover = self.panes.background_hover;
         for pane in self.background_panes() {
-            let inside = !dragging && under == Some(pane);
+            let hover_for_pane = background_hover
+                .filter(|&(id, _)| id == pane)
+                .map(|(_, h)| h);
+            let inside = hover_for_pane.is_some();
             self.with_pane(pane, |app| {
                 elsewhere |= inside;
-                app.pointer.hover = if inside {
-                    app.hover_at(x, y)
-                } else {
-                    Hover::None
-                };
+                app.pointer.hover = hover_for_pane.unwrap_or(Hover::None);
                 app.advance_previews();
                 app.draw_background_pane(|app| draw(app, false));
             });
@@ -573,14 +598,19 @@ impl App {
             .collect()
     }
 
-    /// `(x, y)` 是否被浮在窗格上面的提示框、菜单、对话框、设置或 `⌘P` 面板遮住：遮住时点击、
-    /// 滚动和悬停都交给它们。
+    /// `(x, y)` 是否被浮在窗格上面的提示框、菜单、对话框、设置、`⌘P` 面板、取色器或引用弹窗
+    /// 遮住：遮住时点击、滚动和悬停都交给它们。
     pub(in crate::app) fn overlay_covers(&self, x: f32, y: f32) -> bool {
         self.overlays.alert.is_some()
             || self.popup().is_some()
             || self.overlays.has_dialog()
             || self.settings.open
             || (self.overlays.picker.open && self.layout.picker.contains(x, y))
+            || (self.overlays.color_picker.as_ref()).is_some_and(|picker| {
+                let window = self.layout.window;
+                picker.parts(window.w, window.h).panel.contains(x, y)
+            })
+            || (self.git.log.refs_popover.as_ref()).is_some_and(|p| p.rect.contains(x, y))
     }
 
     /// `(x, y)` 所在的前台以外的窗格；被浮层遮住时为 `None`。

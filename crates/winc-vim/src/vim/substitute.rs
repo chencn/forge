@@ -12,7 +12,6 @@ use super::{Failed, Shared, Vim};
 use crate::ex;
 use crate::host::{Host, Message, Query};
 use crate::key::{Code, Key, Named};
-use crate::operator;
 use crate::pattern;
 use crate::text;
 
@@ -507,10 +506,8 @@ fn find_hits<H: Host>(
     let mut hits = Vec::new();
     let mut lines = 0;
     let mut line = first;
+    let mut searched = 0usize;
     while line <= last {
-        if line % 256 == 255 && started.elapsed() > FIND_BUDGET {
-            return None;
-        }
         // 跨行的匹配把之后的行并入当前行：`reach` 是当前行延伸到的末行。
         let mut reach = line;
         let mut from = host.text().line_start(line);
@@ -520,6 +517,10 @@ fn find_hits<H: Host>(
             let limit = host.text().line_end(reach);
             if from > limit {
                 break;
+            }
+            searched += 1;
+            if searched.is_multiple_of(256) && started.elapsed() > FIND_BUDGET {
+                return None;
             }
             let Some(groups) = host.find_groups(query, from) else {
                 break;
@@ -544,7 +545,7 @@ fn find_hits<H: Host>(
                 continue;
             }
             let pieces: Vec<Option<String>> = (groups.iter())
-                .map(|group| group.map(|(a, b)| operator::normalized(text.substring(a, b))))
+                .map(|group| group.map(|(a, b)| text.substring(a, b)))
                 .collect();
             // 最后一行之后的换行符不属于匹配：没有可以并入的行。
             let stop = text.line_end(text::last_line(text)).max(start);

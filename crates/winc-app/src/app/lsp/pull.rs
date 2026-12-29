@@ -229,6 +229,7 @@ impl App {
             hub.bump_diagnostics();
         }
         drop(hub);
+        self.refresh_lsp_actions(pending.doc);
         self.request_redraw();
         true
     }

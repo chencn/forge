@@ -126,9 +126,18 @@ impl PickerParts {
     }
 
     /// 根据位置浮窗（定义、用法、书签）的矩形 `card` 计算各部件的位置：比快速打开面板多一条
-    /// 高 [`PLACES_FOOTER`] 的底栏。
-    pub fn places(card: Rect) -> PickerParts {
-        Self::with_footer(card, PLACES_FOOTER)
+    /// 高 [`PLACES_FOOTER`] 的底栏，列表与底栏之间是高 `preview` 的代码预览（没有时为 0）。
+    pub fn places(card: Rect, preview: f32) -> PickerParts {
+        let mut parts = Self::with_footer(card, PLACES_FOOTER);
+        parts.list.h = (parts.list.h - preview).max(0.0);
+        parts
+    }
+
+    /// 位置浮窗中列表与底栏之间的代码预览，没有预览时高度为 0。
+    pub fn preview(&self) -> Rect {
+        let top = self.list.bottom() + PICKER_PAD;
+        let h = (self.footer.y - top).max(0.0);
+        Rect::new(self.list.x, top, self.list.w, h)
     }
 
     /// 根据分支、位置选择器的矩形 `card` 计算各部件的位置：顶部是内嵌搜索框的一行，下面是高

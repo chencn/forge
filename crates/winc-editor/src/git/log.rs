@@ -159,6 +159,9 @@ pub struct LogView {
     pub stale: bool,
     /// 重取之后先接上了按提交号找到的提交（[`LogView::finish_pinned`]），第一批的其余提交还没到。
     pinned_first: bool,
+    /// 按非当前分支筛选时，该分支可达但尚未合入当前 `HEAD` 的提交号集合；不按分支筛选或仅筛选
+    /// 当前分支时为 `None`。
+    pub unmerged: Option<std::collections::HashSet<String>>,
     /// 最近看过或预取过的提交详情，新的在后面，最多 [`DETAILS_CACHE`] 个；来回选择、用键盘
     /// 上下移动时不必再等后台。
     cache: Vec<Details>,
@@ -496,10 +499,9 @@ impl LogView {
         }
     }
 
-    /// 换成仓库 `root` 的日志，从头取：提交、选中项、详情、比较和筛选条件都清空，筛选只留
-    /// `branches`。后台还在跑的请求就此作废。
-    pub fn restart(&mut self, root: Option<PathBuf>, branches: Vec<String>) {
-        *self = LogView {
+    /// 构造指向新仓库 `root` 的空视图，递增代次计数并沿用仍在运行中的后台请求状态。
+    fn blank_next(&self, root: Option<PathBuf>, branches: Vec<String>) -> LogView {
+        LogView {
             root,
             query: LogQuery {
                 branches,
@@ -509,7 +511,61 @@ impl LogView {
             compare_request: self.compare_request + 1,
             fetch: self.fetch,
             ..LogView::default()
+        }
+    }
+
+    /// 换成仓库 `root` 的日志，从头取：提交、选中项、详情、比较和筛选条件都清空，筛选只留
+    /// `branches`。后台还在跑的请求就此作废。
+    pub fn restart(&mut self, root: Option<PathBuf>, branches: Vec<String>) {
+        *self = self.blank_next(root, branches);
+    }
+
+    /// 切换仓库前若 `allow_cache` 为真且当前日志为可复用的单仓库默认视图，则连同已加载提交
+    /// 一并取出并把当前视图重置到新仓库 `root`；否则仅执行 [`LogView::restart`]。
+    pub fn switch_root(
+        &mut self,
+        root: Option<PathBuf>,
+        branches: Vec<String>,
+        allow_cache: bool,
+    ) -> Option<(PathBuf, LogView)> {
+        let next = self.blank_next(root, branches);
+        let can_cache = allow_cache
+            && self.root.is_some()
+            && self.repositories.is_empty()
+            && self.query == next.query
+            && !self.is_loading()
+            && !self.stale
+            && self.error.is_none()
+            && !self.commits.is_empty()
+            && self.compare.is_none();
+        if !can_cache {
+            *self = next;
+            return None;
+        }
+        let mut prev = std::mem::replace(self, next);
+        prev.fetch = Fetch::Idle;
+        let prev_root = prev.root.clone()?;
+        Some((prev_root, prev))
+    }
+
+    /// 用缓存的日志视图替换当前内容（切换回最近查看过的仓库时使用）。
+    ///
+    /// 递增代次计数以作废旧的后台请求，同时保留正在运行的旧请求槽位（清除 `refetch`），
+    /// 防止旧请求结束时覆写已恢复的视图或误触发重拉。
+    pub fn restore_from(&mut self, mut cached: LogView) {
+        cached.generation = self.generation + 1;
+        cached.compare_request = self.compare_request + 1;
+        cached.fetch = match self.fetch {
+            Fetch::Idle => Fetch::Idle,
+            Fetch::Running {
+                generation, max, ..
+            } => Fetch::Running {
+                generation,
+                max,
+                refetch: false,
+            },
         };
+        *self = cached;
     }
 
     /// 记下包含提交 `oid` 的分支：选中的、之前显示的和缓存里的详情一并更新。

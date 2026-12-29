@@ -40,6 +40,8 @@ fn pairs_are_deleted_and_changed_around_the_cursor() {
         ("a [b c] d", "cs]B", "a {b c} d"),
         ("<p>b <i>c</i></p>", "cst\"", "<p>b \"c\"</p>"),
         ("a (b c) d", "ds)u", "a (b c) d"),
+        ("<div\r\n  a>x</div>", "dst", "x"),
+        ("<div\r\n  a>x</div>", "dstu", "<div\r\n  a>x</div>"),
         ("(a) (b)", "ds)0.", "a b"),
     ] {
         assert_eq!(run(text, (0, 6), keys).0, expected, "{text} {keys}");

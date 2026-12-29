@@ -41,6 +41,45 @@ pub(super) struct Filter {
     primitives: Vec<Primitive>,
 }
 
+impl Filter {
+    pub(super) fn storage(&self) -> usize {
+        let name = |input: &Input| match input {
+            Input::Named(s) => s.capacity(),
+            _ => 0,
+        };
+        size_of::<Self>()
+            + self.primitives.capacity() * size_of::<Primitive>()
+            + self
+                .primitives
+                .iter()
+                .map(|p| {
+                    let extra = match &p.kind {
+                        Kind::Merge(inputs) => {
+                            inputs.capacity() * size_of::<Input>()
+                                + inputs.iter().map(name).sum::<usize>()
+                        }
+                        Kind::ColorMatrix(m) => size_of_val(&**m),
+                        Kind::Transfer(t) => {
+                            size_of_val(&**t)
+                                + t.iter()
+                                    .map(|f| match f {
+                                        Transfer::Table(v) | Transfer::Discrete(v) => {
+                                            v.capacity() * size_of::<f32>()
+                                        }
+                                        _ => 0,
+                                    })
+                                    .sum::<usize>()
+                        }
+                        _ => 0,
+                    };
+                    p.result.as_ref().map_or(0, String::capacity)
+                        + p.inputs.iter().map(name).sum::<usize>()
+                        + extra
+                })
+                .sum::<usize>()
+    }
+}
+
 /// 一个滤镜效果（原语）及其输入输出设置。
 #[derive(Debug)]
 struct Primitive {

@@ -53,6 +53,15 @@ pub(super) struct Screen {
     pub work: Option<(f64, f64)>,
 }
 
+/// 窗口物理坐标换算到显示器物理坐标的倍率。macOS 分别按窗口和显示器的缩放比例换算。
+fn screen_ratio(screen: &Screen, scale: f64) -> f64 {
+    if cfg!(target_os = "macos") {
+        screen.scale / scale
+    } else {
+        1.0
+    }
+}
+
 /// 校验之后的窗口大小和位置。
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(super) struct Placement {
@@ -82,10 +91,12 @@ fn place_with(
     default: impl FnOnce(Option<&Screen>) -> (f64, f64),
     screens: &[Screen],
 ) -> Placement {
-    let margin = VISIBLE_MARGIN * frame.scale;
-    let right = |x: f64| x + frame.width * frame.scale;
     let reachable = |screen: &&Screen, (x, y): (f64, f64)| {
-        let overlap = right(x).min(screen.x + screen.width) - x.max(screen.x);
+        let ratio = screen_ratio(screen, frame.scale);
+        let (x, y) = (x * ratio, y * ratio);
+        let margin = VISIBLE_MARGIN * frame.scale * ratio;
+        let right = x + frame.width * frame.scale * ratio;
+        let overlap = right.min(screen.x + screen.width) - x.max(screen.x);
         overlap >= margin && y >= screen.y && y <= screen.y + screen.height - margin
     };
     let found = frame
@@ -123,10 +134,18 @@ pub(super) fn place_settings(
         let (px, py) = parent.position;
         let (pw, ph) = parent.size;
         let (cx, cy) = (px + pw / 2.0, py + ph / 2.0);
+        let centre = |s: &Screen| {
+            let ratio = screen_ratio(s, parent.scale);
+            (cx * ratio, cy * ratio)
+        };
         let screen = screens
             .iter()
-            .find(|s| cx >= s.x && cx < s.x + s.width && cy >= s.y && cy < s.y + s.height)
+            .find(|s| {
+                let (x, y) = centre(s);
+                x >= s.x && x < s.x + s.width && y >= s.y && y < s.y + s.height
+            })
             .or_else(|| primary(screens));
+        let (cx, cy) = screen.map_or((cx, cy), centre);
         let fitted = fit(default.0, default.1, min, None, screen);
         let s_scale = screen.map_or(parent.scale, |s| s.scale);
         let (w_px, h_px) = (fitted.width * s_scale, fitted.height * s_scale);
@@ -289,8 +308,16 @@ fn work_size(monitor: &winit::monitor::MonitorHandle) -> Option<(f64, f64)> {
     }
 }
 
-/// 当前连接的显示器。
+/// 当前连接的显示器。Wayland 上返回空列表：那里只能得到物理像素的大小和向上取整的缩放比例，
+/// 换算不出逻辑大小，过大的窗口由合成器限制。
 pub(super) fn screens(event_loop: &ActiveEventLoop) -> Vec<Screen> {
+    #[cfg(all(unix, not(target_os = "macos")))]
+    {
+        use winit::platform::wayland::ActiveEventLoopExtWayland;
+        if event_loop.is_wayland() {
+            return Vec::new();
+        }
+    }
     event_loop
         .available_monitors()
         .map(|monitor| {

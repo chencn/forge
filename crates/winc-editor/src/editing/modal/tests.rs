@@ -64,3 +64,38 @@ fn read_only_documents_and_oversized_ranges_are_refused() {
     d.open_line_at(3, 4);
     assert_eq!(text(&d), "abc\n");
 }
+
+#[test]
+fn marks_keep_position_only_when_line_breaks_stay_in_place() {
+    let replace = |d: &mut Document, removed: &str, inserted: &str| {
+        assert!(d.apply_changes(
+            vec![Change {
+                start: 0,
+                removed: removed.to_owned(),
+                inserted: inserted.to_owned(),
+            }],
+            0,
+            0,
+        ));
+    };
+    for (initial, replaced) in [
+        ("AB\nCD", "ab\ncd"),
+        ("AB\r\nCD", "ab\r\ncd"),
+        ("AB\rCD", "ab\rcd"),
+        ("中文\n甲乙", "甲乙\n中文"),
+    ] {
+        let last = initial.chars().count() - 1;
+        let mut d = doc(initial);
+        d.set_modal_mark('a', 1);
+        d.set_modal_mark('b', last);
+        replace(&mut d, initial, replaced);
+        assert_eq!(d.modal_mark('a'), Some(1), "{initial:?}");
+        assert_eq!(d.modal_mark('b'), Some(last), "{initial:?}");
+    }
+    for (initial, replaced, pos) in [("aaaa\nb", "a\nbbbb", 1), ("aa\r\nbb", "a\r\nbbb", 2)] {
+        let mut d = doc(initial);
+        d.set_modal_mark('a', pos);
+        replace(&mut d, initial, replaced);
+        assert_eq!(d.modal_mark('a'), None, "{initial:?} -> {replaced:?}");
+    }
+}

@@ -28,14 +28,16 @@ const SKIP: [&str; 5] = ["PWD", "OLDPWD", "SHLVL", "_", "WINC_RESOLVING_ENVIRONM
 
 /// 返回运行外部程序时使用的环境变量。
 ///
-/// 进程设置了 `TERM`（从命令行启动）时，直接使用继承来的环境；否则运行一次交互式登录 shell，
-/// 取它打印出的环境：nvm、pyenv 这类版本的初始化通常写在 `.zshrc` 里，只有交互式 shell 才会读取。
-/// Windows 上图形程序继承的环境是完整的，同样直接使用。运行 shell 最多等待 [`SHELL_TIMEOUT`]，
-/// 取不到时回退到继承来的环境，并在 `PATH` 之后补上存在的常见安装目录。
+/// 进程从终端启动时（见 [`super::started_from_terminal`]），直接使用继承来的环境，否则运行一次
+/// 交互式登录 shell，取它打印出的环境：nvm、pyenv 这类版本的初始化通常写在 `.zshrc` 里，只有
+/// 交互式 shell 才会读取。
+/// Windows 上使用继承来的环境与系统当前记录的环境变量合并的结果（见
+/// [`winc_backend::local::environment`]）。运行 shell 最多等待 [`SHELL_TIMEOUT`]，取不到时回退到
+/// 继承来的环境，并在 `PATH` 之后补上存在的常见安装目录。
 pub(super) fn resolve() -> Vars {
-    // Windows 上图形程序继承的就是完整环境，没有登录 shell 的概念。
-    if cfg!(not(unix)) || std::env::var_os("TERM").is_some() {
-        return std::env::vars_os().collect();
+    // Windows 上没有登录 shell 的概念。
+    if cfg!(not(unix)) || super::started_from_terminal() {
+        return winc_backend::local::environment();
     }
 
     let shell = std::env::var_os("SHELL")
@@ -71,16 +73,19 @@ fn login_shell(shell: &OsStr, timeout: Duration) -> Result<Vars, String> {
     parse(&output.stdout).ok_or_else(|| "shell 未输出环境变量".to_owned())
 }
 
-/// 返回让 shell 打印环境的脚本，输出由 [`path_in`] 或 [`parse`] 解析。
+/// 返回让 shell 打印环境的脚本，输出由 [`parse`] 或 [`parse_text`] 解析。
+///
+/// 写成 `/usr/bin/env` 而不是 `command env`：各种 shell 都能运行，也不受同名的别名和函数影响。
 pub(crate) fn print_script() -> String {
-    format!("printf '{MARKER}'; command env -0; printf '{MARKER}'")
+    format!("printf '{MARKER}'; /usr/bin/env -0; printf '{MARKER}'")
 }
 
-/// 返回 [`print_script`] 的输出 `output` 中 `PATH` 的值；没有可用的环境时返回 `None`。
-pub(crate) fn path_in(output: &[u8]) -> Option<String> {
-    let vars = parse(output)?;
-    let (_, path) = vars.into_iter().find(|(name, _)| name == "PATH")?;
-    path.into_string().ok()
+/// 同 [`parse`]，变量的名字和值为字符串。
+pub(crate) fn parse_text(output: &[u8]) -> Option<Vec<(String, String)>> {
+    let text = |value: OsString| value.into_string().ok();
+    let vars = parse(output)?.into_iter();
+    vars.map(|(name, value)| Some((text(name)?, text(value)?)))
+        .collect()
 }
 
 /// 返回 `env -0` 输出中两个标记之间的环境变量；缺少标记，或环境中没有 `PATH` 时返回 `None`。

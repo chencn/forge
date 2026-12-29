@@ -12,8 +12,13 @@ impl App {
         let Some(id) = self.terminal.tabs.get(self.terminal.active).map(|t| t.id) else {
             return;
         };
+        self.terminal_input_to(id, &bytes);
+    }
+
+    /// 把字节写给编号为 `id` 的终端里的程序，该终端回到最新的输出。返回是否已写出。
+    pub(in crate::app) fn terminal_input_to(&mut self, id: u16, bytes: &[u8]) -> bool {
         if bytes.is_empty() {
-            return;
+            return false;
         }
         if self
             .terminal
@@ -23,16 +28,18 @@ impl App {
         {
             self.flush_held_terminal_input();
         }
-        if !self.terminal.write_input(id, &bytes) {
-            return;
+        if !self.terminal.write_input(id, bytes) {
+            return false;
         }
-        if let Some(tab) = self.terminal.tabs.get_mut(self.terminal.active) {
+        let t = &mut self.terminal;
+        if let Some(tab) = TerminalPanel::find_in_groups(&mut t.tabs, &mut t.groups, id) {
             tab.typed = true;
             tab.scroll = 0;
             tab.scroll_frac = 0.0;
             tab.jump = None;
         }
         self.request_redraw();
+        true
     }
 
     /// 粘贴到终端（括号粘贴见 [`input::paste`]）。
@@ -219,6 +226,12 @@ impl App {
         {
             return;
         }
+        if event.logical_key == Key::Named(NamedKey::Escape)
+            && self.pointer.modifiers.is_empty()
+            && self.terminal_find_bar().is_some()
+        {
+            return self.close_terminal_find();
+        }
         let Some(tab) = self.terminal.tab() else {
             return;
         };
@@ -249,7 +262,7 @@ impl App {
         }
         if let Some(bytes) = self.encode_terminal_key(event, modes, keyboard) {
             // 输入文字时清除选区，否则 ⌘C 会复制旧内容；方向键和快捷键保留选区。
-            let mods = self.terminal_mods();
+            let mods = self.terminal_key_mods(event);
             let typed = event.text.as_deref().is_some_and(|text| {
                 !text.chars().any(char::is_control)
                     && !mods.ctrl
@@ -309,11 +322,22 @@ impl App {
         }
     }
 
+    /// 返回编码按键 `event` 时使用的修饰键：属于输入的 `Ctrl` 和 `Alt` 不计入，见
+    /// [`App::types_altgr`]。
+    fn terminal_key_mods(&self, event: &KeyEvent) -> Mods {
+        let mut mods = self.terminal_mods();
+        if self.types_altgr(event) {
+            mods.ctrl = false;
+            mods.alt = false;
+        }
+        mods
+    }
+
     /// 把一次按键编码成写给终端的字节；这个键在终端里没有意义时返回 `None`。
     fn encode_terminal_key(&self, event: &KeyEvent, modes: Modes, keyboard: u8) -> Option<Vec<u8>> {
         let m = self.pointer.modifiers;
         let option = m.alt_key();
-        let mods = self.terminal_mods();
+        let mods = self.terminal_key_mods(event);
 
         // 文本框的按键约定只用于主屏上的行编辑：⌘← ⌘→ 到行首行尾，⌘⌫ 删到行首，⌥← ⌥→ 按词
         // 移动。备用屏上的程序和启用了键盘协议的程序自行解释这些键，按修饰键原样编码。

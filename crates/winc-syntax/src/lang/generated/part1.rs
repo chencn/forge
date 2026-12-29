@@ -122,6 +122,20 @@ pub(in crate::lang) static ASTRO: Language = Language {
     ..crate::lang::DEFAULT
 };
 
+/// `autohotkey` 的元数据。
+pub(in crate::lang) static AUTOHOTKEY: Language = Language {
+    id: "autohotkey",
+    name: "AutoHotkey",
+    extensions: &["ahk", "ahk2", "ah2"],
+    limn: Some(limn::lang::ahk),
+    ignore_case: true,
+    line_comments: &[";"],
+    block_comments: &[("/*", "*/")],
+    single_quote_string: true,
+    indent_after: &['{', '(', '['],
+    ..crate::lang::DEFAULT
+};
+
 /// `awk` 的元数据。
 pub(in crate::lang) static AWK: Language = Language {
     id: "awk",
@@ -423,19 +437,5 @@ pub(in crate::lang) static ELM: Language = Language {
     single_quote_string: true,
     triple_quotes: true,
     indent_after: &['=', '(', '[', '{'],
-    ..crate::lang::DEFAULT
-};
-
-/// `erlang` 的元数据。
-pub(in crate::lang) static ERLANG: Language = Language {
-    id: "erlang",
-    name: "Erlang",
-    extensions: &["erl", "hrl", "escript"],
-    file_names: &["rebar.config", "rebar.lock"],
-    interpreters: &["escript"],
-    limn: Some(limn::lang::erlang),
-    line_comments: &["%"],
-    single_quote_string: true,
-    indent_after: &['{', '(', '['],
     ..crate::lang::DEFAULT
 };

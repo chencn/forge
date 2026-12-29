@@ -43,7 +43,7 @@ pub const REMOTE_INSTALL: &str = concat!(
     r#"mv -f "$tmp" "$f" || { rm -f "$tmp"; exit 1; }; shift 2; done; printf %s "$d""#,
 );
 
-/// [`remote_command`] 中代表随机数的记号：辅助进程启动 `ssh` 之前把它换成为这个终端生成的
+/// [`remote_command`] 中代表随机数的记号：辅助进程启动终端之前把它换成为这个终端生成的
 /// 随机数，脚本报告命令行时附带它。
 pub const REMOTE_NONCE: &str = "@WINC_NONCE@";
 
@@ -100,6 +100,14 @@ pub fn remote_command(
     format!(
         "exec sh -c '{REMOTE_START}' winc {dir} {prompt} {python} {shell} {remote_open} {REMOTE_NONCE}"
     )
+}
+
+/// 判断启动命令是否含有 [`remote_command`] 生成的集成脚本和末尾待替换的随机数。
+pub fn is_remote_command(command: &[u8]) -> bool {
+    command.ends_with(REMOTE_NONCE.as_bytes())
+        && command
+            .windows(REMOTE_START.len())
+            .any(|part| part == REMOTE_START.as_bytes())
 }
 
 /// 把 `text` 包在单引号里，其中的单引号写成 `'\''`：各种登录 shell 都按字面处理。

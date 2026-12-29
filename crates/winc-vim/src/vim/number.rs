@@ -216,6 +216,8 @@ impl Vim {
         let base = text.line_start(line);
         let chars: Vec<char> = text.line_content(line).slice().chars().collect();
         let Some(found) = find(&chars, cursor - base) else {
+            // 空行上没有数不算失败，回放中的宏继续执行。
+            self.failed |= !chars.is_empty();
             return;
         };
         let by = command.count.map_or(1, u64::from);

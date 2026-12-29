@@ -127,6 +127,48 @@ fn a_file_changed_after_comparison_is_refreshed_before_copying() {
 }
 
 #[test]
+fn successive_copies_can_be_undone_and_redone_in_the_same_comparison() {
+    let dir = sample_folder("compare-successive-copy-history");
+    let before = "left a\nsame 1\nsame 2\nsame 3\nsame 4\nleft b\n";
+    let after = "right a\nsame 1\nsame 2\nsame 3\nsame 4\nright b\n";
+    let left = dir.join("left.txt");
+    let right = dir.join("right.txt");
+    std::fs::write(&left, before).unwrap();
+    std::fs::write(&right, after).unwrap();
+    let mut app = app_with(&dir, false);
+    app.compare_files(&left, &right);
+    assert_eq!(active_view(&app).hunks.len(), 2);
+    for _ in 0..2 {
+        app.go_to_hunk(0);
+        assert!(app.run_action(Action::DiffCopyToRight));
+    }
+    assert!(active_view(&app).is_identical());
+    let right_index = app
+        .editor
+        .documents
+        .iter()
+        .position(|doc| doc.path.as_ref() == Some(&right))
+        .unwrap();
+    app.editor.documents[right_index].readonly = true;
+    assert!(app.run_action(Action::Undo));
+    assert!(active_view(&app).is_identical());
+    app.editor.documents[right_index].readonly = false;
+    for _ in 0..2 {
+        assert!(app.run_action(Action::Undo));
+    }
+    assert_eq!(active_view(&app).new.text.to_string(), after);
+    app.editor.documents[right_index].readonly = true;
+    assert!(app.run_action(Action::Redo));
+    assert_eq!(active_view(&app).new.text.to_string(), after);
+    app.editor.documents[right_index].readonly = false;
+    for _ in 0..2 {
+        assert!(app.run_action(Action::Redo));
+    }
+    assert!(active_view(&app).is_identical());
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
 fn closing_a_file_without_saving_restores_its_diff_side() {
     use crate::app::SaveChoice;
 
@@ -153,6 +195,48 @@ fn closing_a_file_without_saving_restores_its_diff_side() {
     assert!(app.editor.document(target).is_none());
     assert_eq!(active_view(&app).new.text.to_string(), "right\n");
     assert!(!active_view(&app).is_identical());
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn rejected_undo_does_not_clear_another_file_pairs_history() {
+    let dir = sample_folder("compare-pair-rejected-undo");
+    let original = "right a\nsame 1\nsame 2\nsame 3\nsame 4\nright b\n";
+    let content = "left a\nsame 1\nsame 2\nsame 3\nsame 4\nleft b\n";
+    let paths = ["A", "B"].map(|name| {
+        let sub = dir.join(name);
+        std::fs::create_dir_all(&sub).unwrap();
+        let [left, right] = [sub.join("left.txt"), sub.join("right.txt")];
+        std::fs::write(&left, content).unwrap();
+        std::fs::write(&right, original).unwrap();
+        [left, right]
+    });
+    let [[a_left, a_right], [b_left, b_right]] = paths;
+    let mut app = app_with(&dir, false);
+    let mut copy = |left: &std::path::Path, right: &std::path::Path| {
+        app.compare_files(left, right);
+        assert_eq!(active_view(&app).hunks.len(), 2);
+        app.go_to_hunk(0);
+        assert!(app.run_action(Action::DiffCopyToRight));
+        assert_eq!(active_view(&app).hunks.len(), 1);
+        app.editor.active().unwrap().id
+    };
+    let compare = copy(&a_left, &a_right);
+    assert_eq!(compare, copy(&b_left, &b_right));
+    let at = app
+        .editor
+        .documents
+        .iter()
+        .position(|d| d.path.as_ref() == Some(&b_right))
+        .unwrap();
+    app.activate_tab(at);
+    app.run(Command::Insert("unrelated edit\n".into()));
+    app.activate_tab(app.editor.index_of(compare).unwrap());
+    assert!(app.run_action(Action::Undo));
+    app.compare_files(&a_left, &a_right);
+    assert_eq!(app.editor.active().unwrap().id, compare);
+    assert!(app.run_action(Action::Undo));
+    assert_eq!(active_view(&app).new.text.to_string(), original);
     std::fs::remove_dir_all(dir).unwrap();
 }
 

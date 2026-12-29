@@ -93,6 +93,7 @@ impl Document {
         let Some(kind) = self.preview_kind() else {
             return false;
         };
+        self.plugin_changed();
         if self.previewing() {
             self.picture = None;
             self.rendered = false;
@@ -136,7 +137,7 @@ impl Document {
 
     /// 释放已经解码好的图，返回是否释放了；再次显示时重新解码（[`PictureState::Loading`]）。
     ///
-    /// 用于不在屏幕上的标签：解码后的图片最多约 26 MB（2560 × 2560 RGBA）。
+    /// 用于不在屏幕上的标签：解码后的图片最多约 64 MB（长截图）。
     pub fn release_picture(&mut self) -> bool {
         if !matches!(self.picture, Some(PictureState::Ready(_))) {
             return false;
@@ -192,8 +193,14 @@ impl Document {
     /// 接收后台读好的表格，返回是否采用。
     ///
     /// `revision` 是读取所依据的文档版本；文档已经又变了时丢弃结果并返回 `false`，随后按最新的
-    /// 版本再读（见 [`Document::table_to_load`]）。
-    pub fn set_table(&mut self, revision: u64, result: Result<Table, String>) -> bool {
+    /// 版本再读（见 [`Document::table_to_load`]）。`rows` 是按读取时的条件算好的可见行，显示的
+    /// 工作表或条件已经改变时重新计算。
+    pub fn set_table(
+        &mut self,
+        revision: u64,
+        result: Result<Table, String>,
+        rows: Option<TableRows>,
+    ) -> bool {
         let Some(view) = &mut self.table else {
             return false;
         };
@@ -208,7 +215,14 @@ impl Document {
             }
             Err(reason) => TableState::Failed(reason),
         };
-        view.rebuild_visible_rows();
+        match rows {
+            Some(done)
+                if done.sheet == view.sheet && view.active_filter() == Some(&done.filter) =>
+            {
+                view.show_rows(done.rows);
+            }
+            _ => view.rebuild_visible_rows(),
+        }
         true
     }
 }

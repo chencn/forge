@@ -31,8 +31,8 @@ pub(crate) struct Autosquash {
 pub(in crate::app) enum Loaded {
     /// 编辑提交说明的范围：打开对话框。
     Reword(RebasePlan),
-    /// 删除提交的范围：确认后删除。
-    Drop(RebasePlan),
+    /// 删除提交的范围及要删除的提交号：确认后删除。
+    Drop(RebasePlan, Vec<String>),
     /// 修正（`false`）或压缩（`true`）到此提交的范围：打开提交卡片。
     Into(RebasePlan, bool),
     /// 压缩开头的这么多个提交的范围：打开编辑说明的对话框。
@@ -50,30 +50,43 @@ impl App {
         });
     }
 
-    /// 读取压缩日志里选中的一段提交 `oids`（新的在前）要重新应用的范围，打开编辑说明的对话框；
-    /// 这些提交须是当前分支上连续的一段。
+    /// 读取压缩日志里选中的提交 `oids`（新的在前）要重新应用的范围，打开编辑说明的对话框；
+    /// 支持当前分支线性历史上的连续或非连续提交，非连续提交会自动重排到最早选中提交之后压缩。
     pub(in crate::app) fn start_squash_commits(&mut self, oids: Vec<String>) {
-        let Some(oldest) = oids.last().cloned() else {
+        if oids.is_empty() {
             return;
-        };
+        }
         self.git_operate_then(t!("git-op-rebase-load").into(), move |git, root| {
-            let plan = git.rebase_plan(root, &oldest)?;
-            // 范围从最早的一个开始：选中的提交须正好是开头的那几个。
-            let count = oids.len();
-            let head = plan.commits.get(..count).unwrap_or_default();
-            if head.len() < count || !head.iter().all(|c| oids.contains(&c.oid)) {
-                return Err(t!("git-squash-not-consecutive").to_owned());
-            }
+            let mut plan = load_rewrite_plan(git, root, &oids)?;
+            // 将选中的提交按原时间顺序排到最前面压缩，未选中的中间提交顺延其后保持 pick。
+            let (mut chosen, rest): (Vec<_>, Vec<_>) = plan
+                .commits
+                .into_iter()
+                .partition(|c| oids.contains(&c.oid));
+            let count = chosen.len();
+            chosen.extend(rest);
+            plan.commits = chosen;
             let loaded = Loaded::Squash(plan, count);
             Ok((String::new(), Then::History(Box::new(loaded))))
         });
     }
 
-    /// 读取删除提交 `oid` 要重新应用的范围，确认后删除。
+    /// 读取删除单个提交 `oid` 要重新应用的范围，确认后删除。
     pub(in crate::app) fn start_drop_commit(&mut self, oid: String) {
+        self.start_drop_commits(vec![oid]);
+    }
+
+    /// 读取删除选中的多个提交 `oids`（新的在前）要重新应用的范围，确认后删除。
+    pub(in crate::app) fn start_drop_commits(&mut self, oids: Vec<String>) {
+        if oids.is_empty() {
+            return;
+        }
         self.git_operate_then(t!("git-op-rebase-load").into(), move |git, root| {
-            let plan = git.rebase_plan(root, &oid)?;
-            Ok((String::new(), Then::History(Box::new(Loaded::Drop(plan)))))
+            let plan = load_rewrite_plan(git, root, &oids)?;
+            Ok((
+                String::new(),
+                Then::History(Box::new(Loaded::Drop(plan, oids))),
+            ))
         });
     }
 
@@ -106,10 +119,14 @@ impl App {
         match loaded {
             Loaded::Reword(plan) => self.open_reword_dialog(plan),
             Loaded::Squash(plan, count) => self.open_squash_dialog(plan, count),
-            Loaded::Drop(plan) if plan.base.is_none() && plan.commits.len() == 1 => {
+            Loaded::Drop(plan, oids)
+                if plan.base.is_none() && plan.commits.iter().all(|c| oids.contains(&c.oid)) =>
+            {
                 self.notify(NoticeKind::Warning, t!("git-rebase-all-dropped"));
             }
-            Loaded::Drop(plan) => self.confirm_log(LogConfirmed::DropCommit(Box::new(plan))),
+            Loaded::Drop(plan, oids) => {
+                self.confirm_log(LogConfirmed::DropCommit(Box::new(plan), oids))
+            }
             Loaded::Into(plan, squash) => {
                 let Some(target) = plan.commits.first() else {
                     return;
@@ -143,23 +160,32 @@ impl App {
         });
     }
 
-    /// 删除 `plan` 的第一个提交，之后的提交重新应用。
-    pub(in crate::app) fn drop_commit(&mut self, plan: RebasePlan) {
-        let steps: Vec<RebaseStep> = (plan.commits.into_iter().enumerate())
-            .map(|(i, commit)| RebaseStep {
-                oid: commit.oid,
-                action: if i == 0 {
+    /// 删除 `plan` 中位于 `oids` 内的提交，其余提交按原顺序重新应用。
+    pub(in crate::app) fn drop_commit(&mut self, plan: RebasePlan, oids: Vec<String>) {
+        let steps: Vec<RebaseStep> = plan
+            .commits
+            .into_iter()
+            .map(|commit| {
+                let action = if oids.contains(&commit.oid) {
                     RebaseAction::Drop
                 } else {
                     RebaseAction::Pick
-                },
-                message: None,
+                };
+                RebaseStep {
+                    oid: commit.oid,
+                    action,
+                    message: None,
+                }
             })
             .collect();
-        let Some(first) = steps.first() else {
+        if steps.is_empty() || oids.is_empty() {
             return;
+        }
+        let what = if oids.len() == 1 {
+            t!("git-op-drop-commit", commit = short(&oids[0]))
+        } else {
+            t!("git-op-drop-commits", count = oids.len())
         };
-        let what = t!("git-op-drop-commit", commit = short(&first.oid));
         let base = plan.base;
         self.git_operate_then(what, move |git, root| {
             let stopped = git.interactive_rebase(root, base.as_deref(), &steps)?;
@@ -172,22 +198,55 @@ impl App {
     }
 }
 
+/// 读取改写 `oids`（新的在前）所需的变基范围，并确认所有选中的提交都在当前分支线性历史中。
+fn load_rewrite_plan(
+    git: &winc_editor::git::Git,
+    root: &std::path::Path,
+    oids: &[String],
+) -> Result<RebasePlan, String> {
+    let oldest = oids
+        .last()
+        .ok_or_else(|| t!("git-rewrite-not-on-branch").to_owned())?;
+    let plan = git.rebase_plan(root, oldest)?;
+    if !oids
+        .iter()
+        .all(|oid| plan.commits.iter().any(|c| c.oid == *oid))
+    {
+        return Err(t!("git-rewrite-not-on-branch").to_owned());
+    }
+    Ok(plan)
+}
+
 /// 删除提交的确认框内容：（标题，说明，确认按钮的文字）。
-pub(in crate::app) fn drop_prompt(plan: &RebasePlan) -> (String, String, &'static str) {
-    let subject = plan.commits.first().map_or("", |c| c.subject.as_str());
-    let mut detail = t!("git-drop-commit-confirm-detail").to_owned();
-    let later = plan.commits.len().saturating_sub(1);
+pub(in crate::app) fn drop_prompt(
+    plan: &RebasePlan,
+    oids: &[String],
+) -> (String, String, &'static str) {
+    let multi = oids.len() > 1;
+    let title = if multi {
+        t!("git-drop-commits-confirm", count = oids.len())
+    } else {
+        let subject = plan.commits.first().map_or("", |c| c.subject.as_str());
+        t!("git-drop-commit-confirm", subject = subject)
+    };
+    let mut detail = if multi {
+        t!("git-drop-commits-confirm-detail")
+    } else {
+        t!("git-drop-commit-confirm-detail")
+    }
+    .to_owned();
+    let later = plan.commits.len().saturating_sub(oids.len().max(1));
     if later > 0 {
         detail.push('\n');
         detail.push_str(&t!("git-drop-commit-confirm-later", count = later));
     }
     if plan.pushed > 0 {
         detail.push('\n');
-        detail.push_str(t!("git-drop-commit-confirm-pushed"));
+        detail.push_str(if multi {
+            t!("git-drop-commits-confirm-pushed")
+        } else {
+            t!("git-drop-commit-confirm-pushed")
+        });
     }
-    (
-        t!("git-drop-commit-confirm", subject = subject),
-        detail,
-        t!("git-drop-commit-confirm-button"),
-    )
+    (title, detail, t!("git-drop-commit-confirm-button"))
 }

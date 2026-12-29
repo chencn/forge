@@ -150,24 +150,71 @@ impl KeyCode {
     }
 }
 
+fn is_shortcut_mods(m: ModifiersState) -> bool {
+    let altgr = cfg!(windows) && m.control_key() && m.alt_key();
+    (m.control_key() || m.alt_key() || m.super_key()) && !altgr
+}
+
+fn ctrl_alt_letter(physical: PhysicalKey, m: ModifiersState) -> Option<char> {
+    (m.control_key() && m.alt_key())
+        .then(|| us_char(physical))
+        .flatten()
+        .filter(char::is_ascii_alphabetic)
+}
+
+/// 输入法接管按键（`NamedKey::Process`）时按物理键位取快捷键字符：常规快捷键修饰键取任意美式键位字符，
+/// Windows 的 `Ctrl+Alt` 与 [`base_of`] 一致只取字母键。
+fn ime_shortcut_char(physical: PhysicalKey, m: ModifiersState) -> Option<char> {
+    if is_shortcut_mods(m) {
+        us_char(physical)
+    } else {
+        ctrl_alt_letter(physical, m)
+    }
+}
+
 /// 返回按键不含修饰键时输入的字符 `plain`（小写），快捷键按它识别：按住 Ctrl、Alt 或 ⌘ 时
 /// 按物理键位 `physical` 换成美式键盘上的字符（见 [`latin`]），俄文、希腊文等键盘上 Ctrl+A
 /// 所在的键输入的是「ф」，按住修饰键时仍是 Ctrl+A。
 ///
-/// Windows 上同时按住 Ctrl 和 Alt 时不换：`AltGr` 在那里报告为 Ctrl+Alt，是在输入键上的另一个
-/// 字符。`plain` 不是字符时返回空字符串。
+/// Windows 上同时按住 Ctrl 和 Alt 时只换字母键：其他键上这两个修饰键与 `AltGr` 一样，用来输入
+/// 键上的另一个字符。Windows 与 Linux 上数字键不按 Shift 时输入符号的键盘（如法文键盘），按住
+/// 快捷键修饰键时数字键按数字识别。死键（如美式国际键盘上的 `` ` ``）或无法识别的逻辑键在按住
+/// 快捷键修饰键时同样按物理键位回退。
 pub fn base_of(plain: &Key, physical: PhysicalKey, m: ModifiersState) -> String {
-    let Key::Character(text) = plain else {
-        return String::new();
-    };
-    let text = text.to_lowercase();
-    let altgr = cfg!(windows) && m.control_key() && m.alt_key();
-    let shortcut = (m.control_key() || m.alt_key() || m.super_key()) && !altgr;
-    let mut chars = text.chars();
-    match (chars.next(), chars.next()) {
-        (Some(c), None) if shortcut => latin(c, physical).to_string(),
-        _ => text,
+    let shortcut = is_shortcut_mods(m);
+    match plain {
+        Key::Character(text) => {
+            let text = text.to_lowercase();
+            let mut chars = text.chars();
+            match (chars.next(), chars.next()) {
+                (Some(c), None) if shortcut => digit_key(c, physical)
+                    .unwrap_or_else(|| latin(c, physical))
+                    .to_string(),
+                (Some(c), None) if !c.is_ascii() => {
+                    ctrl_alt_letter(physical, m).unwrap_or(c).to_string()
+                }
+                _ => text,
+            }
+        }
+        Key::Dead(ch) if shortcut => ch
+            .filter(|c| c.is_ascii())
+            .or_else(|| us_char(physical))
+            .map_or_else(String::new, |c| c.to_string()),
+        Key::Unidentified(_) if shortcut => {
+            us_char(physical).map_or_else(String::new, |c| c.to_string())
+        }
+        _ => String::new(),
     }
+}
+
+/// 数字键 `key` 不按 Shift 时输入符号 `c` 的键盘上，返回该键的数字，其他情况返回 `None`。
+///
+/// 不含 `-`：它在这些键盘上就是减号键。macOS 上一律返回 `None`。
+fn digit_key(c: char, key: PhysicalKey) -> Option<char> {
+    if cfg!(target_os = "macos") || !matches!(c, '&' | '"' | '\'' | '(' | '!' | '_') {
+        return None;
+    }
+    us_char(key).filter(char::is_ascii_digit)
 }
 
 /// 返回按住修饰键时键上的字符：键面不是 ASCII 时（俄文、希腊文等键盘，⌃C 所在的键印的是
@@ -305,7 +352,7 @@ impl Stroke {
                 NamedKey::Home => KeyCode::Home,
                 NamedKey::End => KeyCode::End,
                 NamedKey::Insert => KeyCode::Insert,
-                NamedKey::Process if m.control_key() => KeyCode::Char(us_char(physical)?),
+                NamedKey::Process => KeyCode::Char(ime_shortcut_char(physical, m)?),
                 named => {
                     let n = function_key(named)?;
                     KeyCode::F(n)
@@ -313,10 +360,11 @@ impl Stroke {
             },
             _ => {
                 let mut chars = base.chars();
-                let c = chars.next()?;
-                if chars.next().is_some() {
-                    return None;
-                }
+                let c = match (chars.next(), chars.next()) {
+                    (Some(c), None) => c,
+                    (None, None) if is_shortcut_mods(m) => us_char(physical)?,
+                    _ => return None,
+                };
                 match c {
                     ' ' => KeyCode::Space,
                     c if location == KeyLocation::Numpad => KeyCode::Numpad(c),
@@ -786,7 +834,11 @@ pub fn shortcut(action: Action) -> Option<String> {
     // 键盘上的键优先：菜单和提示里写的是按键，鼠标键（如后退键）只在没有按键时写出。
     let table = current();
     let bound = |b: &&Binding| b.action == action;
-    let key = (table.iter().filter(bound)).find(|b| !b.first.key.is_mouse());
+    // 编辑命令在终端中另有专用的键时，写在编辑区中有效的键。
+    let edits = action.group() == Group::Edit;
+    let key = (table.iter().filter(bound))
+        .filter(|b| !b.first.key.is_mouse())
+        .min_by_key(|b| edits && b.when == When::Terminal);
     key.or_else(|| table.iter().find(bound))
         .map(|b| b.label(Os::CURRENT))
 }

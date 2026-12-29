@@ -54,6 +54,8 @@ pub(super) enum Arrival {
     Opened(String, Result<DiffView, String>),
     /// 提交（提交号）的一批比较完了，各段已经由 [`Arrival::Compared`] 交回。
     Batched(String),
+    /// 远端文件现在的大小和修改时间（段的编号，取不到时为 `None`）。
+    Checked(Vec<(u32, Option<FileStamp>)>),
 }
 
 impl Source {
@@ -84,7 +86,9 @@ impl App {
         let Some(root) = self.git.root.clone() else {
             return;
         };
-        if self.combined_commit().is_some_and(|c| c.oid == oid) {
+        // 上次读取失败、没有任何文件的标签重新读取。
+        let filled = self.combined_tab().is_some_and(|t| !t.sections.is_empty());
+        if (self.combined_commit()).is_some_and(|c| c.oid == oid && (c.loading || filled)) {
             if let Some(index) = self.combined_index() {
                 self.activate_tab(index);
             }
@@ -128,13 +132,15 @@ impl App {
         self.request_redraw();
     }
 
-    /// 处理后台交回的提交改动的文件和要单独打开的文件；比较完的段由 `poll_combined` 处理。
+    /// 处理后台交回的提交改动的文件、要单独打开的文件和远端文件的大小、修改时间。比较完的段由
+    /// `poll_combined` 处理。
     pub(super) fn commit_arrived(&mut self, arrivals: Vec<Arrival>) {
         for arrival in arrivals {
             match arrival {
                 Arrival::Files(oid, files) => self.commit_files_arrived(&oid, files),
                 Arrival::Opened(title, view) => self.commit_section_opened(&title, view),
                 Arrival::Batched(oid) => self.commit_batch_done(&oid),
+                Arrival::Checked(stamps) => self.remote_sections_checked(stamps),
                 Arrival::Compared(_) => {}
             }
         }
@@ -309,8 +315,9 @@ impl App {
     fn commit_section_opened(&mut self, title: &str, view: Result<DiffView, String>) {
         match view {
             Ok(view) => {
-                self.editor.show_diff_in(None, title, view, None);
+                let index = self.editor.show_diff_in(None, title, view, None);
                 self.relayout();
+                self.show_first_hunk(index);
                 self.request_redraw();
             }
             Err(e) => self.flash(e),

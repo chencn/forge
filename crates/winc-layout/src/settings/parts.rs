@@ -89,8 +89,6 @@ pub enum SettingsPart {
     Theme(ThemeChoice),
     /// 深色（`true`）或浅色主题列表里的一张缩略图（连同下方的名称）。
     NamedTheme(bool, usize),
-    /// 应用图标的一个款式（连同下方的名称）。
-    AppIcon(winc_config::AppIcon),
 }
 
 impl SettingsLayout {
@@ -157,14 +155,13 @@ impl SettingsLayout {
                 } else if parts.plus.contains(x, y) {
                     Some(SettingsPart::Increase(row.setting))
                 } else {
-                    None
+                    (row.setting.is_font_weight()).then_some(SettingsPart::Field(row.setting))
                 }
             }
             SettingControl::Themes => (0..THEME_CHOICES.len())
                 .find(|&i| theme_segment(row.control, i).contains(x, y))
                 .map(|i| SettingsPart::Theme(THEME_CHOICES[i].0)),
             SettingControl::ThemeList => theme_part(row, themes, x, y),
-            SettingControl::AppIcons => icon_part(row, x, y),
             SettingControl::Product => {
                 let parts = ProductParts::new(row.row);
                 if parts.tagline.contains(x, y) {

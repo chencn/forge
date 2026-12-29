@@ -80,12 +80,12 @@ fn command_hint(name: &str) -> Hint {
 }
 
 impl ConfigFile {
-    /// 按字节偏移返回补全，服务器名取自内置服务器表。
-    pub fn complete(
+    /// 按字节偏移返回补全，语言服务器的名称取自 `servers`。
+    pub fn complete<'a>(
         self,
         text: &str,
         offset: usize,
-        servers: impl Iterator<Item = &'static str>,
+        servers: impl Iterator<Item = &'a str>,
     ) -> Option<Completion> {
         let root = tree::parse(text)?;
         let cursor = cursor(&root, text, offset)?;
@@ -130,6 +130,10 @@ impl ConfigFile {
         };
         let range = cursor.range;
         if let Some((members, skip, colon)) = cursor.object {
+            let own = match path {
+                ["lsp", "servers", program, "settings"] => servers::section(program),
+                _ => None,
+            };
             let mut options = Vec::new();
             let keys = match path {
                 [] if run => &[run::CONFIGURATIONS, run::DEBUG][..],
@@ -157,8 +161,8 @@ impl ConfigFile {
                     &[]
                 }
                 ["lsp", "servers", _] => server_fields,
-                ["lsp", "servers", program, "settings"] => {
-                    options.push((servers::section(program)?, Some(Hint::Object)));
+                ["lsp", "servers", _, "settings"] => {
+                    options.push((own.as_deref()?, Some(Hint::Object)));
                     &[]
                 }
                 _ if command == Some(&[]) => {
@@ -223,9 +227,10 @@ impl ConfigFile {
             ["remote", "hosts", _, field] if hosts::FIELDS.contains(field) => match *field {
                 "forwardPorts" => Hint::Array.choices(),
                 "shell" | "serverDir" => Hint::String.choices(),
+                "watch" => Hint::Bool.choices(),
                 _ => Hint::Object.choices(),
             },
-            ["remote", "hosts", _, "env", _] => Hint::String.choices(),
+            ["remote", "hosts", _, "env", _] | ["terminal", "shells", _] => Hint::String.choices(),
             ["remote", "hosts", _, "forwardPorts", "[]"] => &["{}", "\"\"", "0"],
             ["remote", "hosts", _, "forwardPorts", "[]", "local"] => Hint::Number.choices(),
             ["remote", "hosts", _, "forwardPorts", "[]", "remote"] => &["\"\"", "0"],
@@ -256,9 +261,9 @@ impl ConfigFile {
     }
 }
 
-fn strings(
+fn strings<'a>(
     range: std::ops::Range<usize>,
-    values: impl Iterator<Item = &'static str>,
+    values: impl Iterator<Item = &'a str>,
 ) -> Option<Completion> {
     let items: Vec<_> = values
         .map(|s| CompletionItem {

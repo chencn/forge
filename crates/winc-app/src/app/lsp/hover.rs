@@ -360,8 +360,8 @@ impl App {
         if !hover {
             return None;
         }
-        let range = name_range(self.editor.active()?, at)?;
-        self.request_hover(range.start, Some((range.start, range.end)));
+        let range = name_range(self.editor.active()?, at).filter(|range| range.contains(&at))?;
+        self.request_hover(range.start, Some((range.start, range.end - 1)));
         None
     }
 

@@ -1,8 +1,8 @@
 use std::ops::Range;
 
 use winc_core::{Change, Selection, text::Lines};
-use winc_editor::Document;
 use winc_editor::snippet::{Edit, Stop};
+use winc_editor::{Document, normalize_newlines};
 
 pub(super) struct Fragment {
     pub(super) range: Range<usize>,
@@ -123,6 +123,7 @@ impl Level {
                 };
                 let removed = text.substring(stop.range.start, stop.range.end);
                 let inserted = transform.apply(&value);
+                let inserted = normalize_newlines(&inserted, doc.line_ending.as_str()).into_owned();
                 if removed != inserted {
                     changes.push(Change {
                         start: stop.range.start,

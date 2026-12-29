@@ -275,8 +275,8 @@ impl<K: Copy> Row<K> {
         if let Presence::Leaving(c) = self.presence {
             let started = clock();
             self.width.from *= 1.0 - stage(c.linear(), FADE_OUT, 1.0);
-            self.width.clock = None;
-            self.width.retarget(entry.width, started);
+            self.width.to = entry.width;
+            self.width.clock = started;
             self.presence = started.map_or(Presence::Shown, Presence::Entering);
         } else if (entry.width - self.width.to).abs() >= STILL {
             let started = clock();

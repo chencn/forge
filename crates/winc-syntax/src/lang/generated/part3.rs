@@ -2,6 +2,21 @@
 
 use crate::lang::Language;
 
+/// `liquid` 的元数据。
+pub(in crate::lang) static LIQUID: Language = Language {
+    id: "liquid",
+    name: "Liquid",
+    extensions: &["liquid"],
+    limn: Some(limn::lang::liquid),
+    block_comments: &[("{% comment %}", "{% endcomment %}"), ("<!--", "-->")],
+    names_in_strings: true,
+    name_chars: &['-'],
+    indent_after: &['{'],
+    tag_indent: true,
+    indent_unit: "  ",
+    ..crate::lang::DEFAULT
+};
+
 /// `llvm` 的元数据。
 pub(in crate::lang) static LLVM: Language = Language {
     id: "llvm",
@@ -419,6 +434,23 @@ pub(in crate::lang) static PYTHON: Language = Language {
     ..crate::lang::DEFAULT
 };
 
+/// `qml` 的元数据。
+pub(in crate::lang) static QML: Language = Language {
+    id: "qml",
+    name: "QML",
+    extensions: &["qml", "qmltypes", "qmlproject"],
+    interpreters: &["qml", "qmlscene"],
+    limn: Some(limn::lang::qml),
+    capitalized_types: true,
+    line_comments: &["//"],
+    block_comments: &[("/*", "*/")],
+    single_quote_string: true,
+    backtick_string: true,
+    name_chars: &['$'],
+    indent_after: &['{', '(', '['],
+    ..crate::lang::DEFAULT
+};
+
 /// `r` 的元数据。
 pub(in crate::lang) static R: Language = Language {
     id: "r",
@@ -445,53 +477,5 @@ pub(in crate::lang) static RESTRUCTUREDTEXT: Language = Language {
     cjk_pairs: true,
     surround: &['*', '`'],
     indent_unit: "   ",
-    ..crate::lang::DEFAULT
-};
-
-/// `ruby` 的元数据。
-pub(in crate::lang) static RUBY: Language = Language {
-    id: "ruby",
-    name: "Ruby",
-    extensions: &["rb", "rake", "gemspec", "rbi", "podspec", "jbuilder"],
-    file_names: &[
-        "config.ru",
-        "Gemfile",
-        "Rakefile",
-        "Podfile",
-        "Vagrantfile",
-        "Brewfile",
-        "Fastfile",
-        "Appfile",
-        "Guardfile",
-        "Capfile",
-        "Dangerfile",
-        "Steepfile",
-    ],
-    interpreters: &["ruby", "jruby"],
-    limn: Some(limn::lang::rb),
-    capitalized_types: true,
-    line_comments: &["#"],
-    block_comments: &[("=begin", "=end")],
-    single_quote_string: true,
-    backtick_string: true,
-    name_sigils: &['@', '$'],
-    name_suffixes: &['?', '!'],
-    indent_after: &['{', '(', '['],
-    indent_unit: "  ",
-    ..crate::lang::DEFAULT
-};
-
-/// `rust` 的元数据。
-pub(in crate::lang) static RUST: Language = Language {
-    id: "rust",
-    name: "Rust",
-    extensions: &["rs"],
-    limn: Some(limn::lang::rs),
-    capitalized_types: true,
-    line_comments: &["//"],
-    block_comments: &[("/*", "*/")],
-    nested_comments: true,
-    string_prefixes: &["b", "r", "br", "c", "cr"],
-    indent_after: &['{', '(', '['],
     ..crate::lang::DEFAULT
 };

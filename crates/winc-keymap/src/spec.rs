@@ -87,6 +87,9 @@ fn parse_stroke(text: &str) -> Option<Stroke> {
 
 /// 按 `+` 拆开一段按键；键名本身是 `+` 时（如 `ctrl++`）保留为最后一项。
 fn split_tokens(text: &str) -> Option<Vec<&str>> {
+    if text == "+" {
+        return Some(vec![text]);
+    }
     if let Some(head) = text.strip_suffix("++") {
         let mut tokens: Vec<&str> = head.split('+').collect();
         tokens.push("+");
@@ -111,7 +114,7 @@ fn modifier(name: &str) -> Option<Mods> {
 fn key_code(name: &str) -> Option<KeyCode> {
     let mut chars = name.chars();
     if let (Some(c), None) = (chars.next(), chars.next()) {
-        return c.is_ascii_graphic().then_some(KeyCode::Char(c));
+        return (!c.is_control()).then_some(KeyCode::Char(c));
     }
     if let Some(n) = name.strip_prefix('f').and_then(|n| n.parse::<u8>().ok()) {
         return (1..=24).contains(&n).then_some(KeyCode::F(n));

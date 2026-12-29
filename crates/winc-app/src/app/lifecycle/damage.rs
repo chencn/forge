@@ -58,6 +58,7 @@ impl App {
     /// 当前是否处于无浮层/动画干扰、可直接局部重绘闪烁光标的状态。
     fn can_partial_blink(&self) -> bool {
         if self.animating()
+            || self.spinning()
             || self.settings.open
             || self.settings.motion.is_some()
             || self.overlays.has_dialog()
@@ -80,7 +81,7 @@ impl App {
                             && self.preview.pdf.area.h <= 0.0
                     })
             }
-            Focus::Picker => self.overlays.picker.places.is_none(),
+            Focus::Picker => self.overlays.picker.places().is_none(),
             Focus::Search
             | Focus::Replace
             | Focus::Prompt

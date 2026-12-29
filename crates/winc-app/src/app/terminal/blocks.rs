@@ -12,7 +12,7 @@ use winc_i18n::t;
 use winc_pty::input::{self, Key as TermKey, Mods};
 use winc_pty::protocol::{Block, Line, Modes, ProgramStatus, StatusState};
 
-use super::locate::{block_cwd, locations};
+use super::locate::{block_cwd, error_locations};
 use super::tab::{Point, Selection, Unit};
 use super::{App, Focus, Request};
 use crate::app::NoticeKind;
@@ -111,13 +111,17 @@ impl App {
         let Some(index) = t.index_of(id) else {
             return;
         };
-        let tab = &mut t.tabs[index];
-        // 在运行的一般只有最后那一条。比的是最新知道的块，先到、还没换上的也算。
+        let Some(tab) = t.by_id(id) else {
+            return;
+        };
+        // 短命令的开始和结束可以同时到达。只处理上次已结束的块之后的命令。
         let known = tab.early_blocks.as_ref().unwrap_or(&tab.blocks);
-        let running: Vec<u32> = known.iter().filter(|b| b.running()).map(|b| b.id).collect();
+        let last = known.iter().rev().find(|b| b.end.is_some());
         let finished: Vec<Block> = blocks
             .iter()
-            .filter(|b| b.end.is_some() && running.contains(&b.id))
+            .rev()
+            .take_while(|b| last.is_none_or(|prev| b.id > prev.id))
+            .filter(|b| b.output.is_some() && b.end.is_some())
             .cloned()
             .collect();
         if early {
@@ -131,7 +135,7 @@ impl App {
             // 又有命令结束了：「最后一条失败的命令」可能换了。
             t.errors = None;
         }
-        for block in finished {
+        for block in finished.into_iter().rev() {
             self.terminal_command_finished(index, &block);
             self.run_block_finished(id, &block);
         }
@@ -496,7 +500,10 @@ impl App {
             t.errors = None;
             return;
         };
-        let cwd = block_cwd(root.as_deref(), &block.cwd);
+        let cwd = match &tab.run {
+            Some(entry) => Some(entry.working_directory()),
+            None => block_cwd(root.as_deref(), &block.cwd),
+        };
         let (output, end) = (
             block.output.unwrap_or_default(),
             block.end.unwrap_or_default(),
@@ -513,11 +520,20 @@ impl App {
         let mut spots: Vec<Spot> = Vec::new();
         // 已经记下的（文件，行号）：输出可以有上万处位置，逐个与已有的比较耗时为平方级。
         let mut seen: HashSet<(PathBuf, usize)> = HashSet::new();
-        for (number, line) in history.chain(screen) {
-            if number < output || number >= end {
-                continue;
+        let mut rows = history
+            .chain(screen)
+            .filter(|(n, _)| (output..end).contains(n))
+            .peekable();
+        let mut group = Vec::new();
+        while let Some((number, line)) = rows.next() {
+            group.clear();
+            group.push(line);
+            while group.last().is_some_and(|row| row.wrapped)
+                && let Some((_, next)) = rows.next_if(|(n, _)| *n == number + group.len() as u64)
+            {
+                group.push(next);
             }
-            for found in locations(line, false) {
+            for (found, start, end) in error_locations(number, &group) {
                 let Some(line_no) = found.line else { continue };
                 let Some(path) = found.resolve(root.as_deref(), cwd.as_deref()) else {
                     continue;
@@ -526,10 +542,9 @@ impl App {
                 if !seen.insert((path.clone(), line_no)) {
                     continue;
                 }
-                let point = |col| Point { line: number, col };
                 spots.push(Spot {
-                    start: point(found.start),
-                    end: point(found.end),
+                    start,
+                    end,
                     path,
                     line: line_no - 1,
                     col: found.col.unwrap_or(1) - 1,
@@ -607,7 +622,7 @@ impl App {
             return false;
         }
         let Some(spot) = spot else { return false };
-        self.open_path(&spot.path);
+        self.open_text_path(&spot.path);
         self.jump_to(spot.line, spot.col, 0);
         if self.editor.active().is_none() {
             self.set_focus(Focus::Terminal);

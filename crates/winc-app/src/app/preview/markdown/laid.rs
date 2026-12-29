@@ -15,7 +15,8 @@ pub(crate) use winc_typeset::{DETAILS, Memo};
 use crate::app::{App, Focus};
 
 mod block;
-use block::{has_toggles, lay_block, live_raw, with_cx};
+pub(crate) use block::has_toggles;
+use block::{lay_block, live_raw, with_cx};
 
 /// 没有设置 `markdown.size` 时正文字号与编辑器字号之比：编辑器字号 13 逻辑像素时，正文为
 /// 16 逻辑像素。
@@ -95,6 +96,8 @@ pub(crate) struct Laid {
     pub(crate) near: Option<Near>,
     /// 各顶层块作为标题时下面可以收起的一节（见 `Markdown::sections`）。
     pub(crate) sections: Vec<Option<winc_preview::markdown::Section>>,
+    /// 分节信息适用的解析序号，局部编辑未改变标题和块数时随解析结果更新。
+    pub(crate) sections_source: usize,
 }
 
 /// 分帧排版的依据：排版条件变化而文字未变时，视口内的块立即重排，其余的块在超过时限后沿用
@@ -467,18 +470,15 @@ pub(crate) fn lay_out(
     parsed: &winc_preview::markdown::Markdown,
     key: Key,
     source: usize,
+    sections: Vec<Option<winc_preview::markdown::Section>>,
     live: Option<&crate::app::preview::markdown::LiveLeaf>,
     reuse: Vec<BlockEntry>,
     later: Option<Later<'_>>,
     near: Option<Near>,
 ) -> Laid {
-    let reuse: HashMap<u64, Arc<LaidBlock>> = reuse
-        .into_iter()
-        .map(|entry| (entry.hash, entry.block))
-        .collect();
+    let mut by_hash: Option<HashMap<u64, &Arc<LaidBlock>>> = None;
     // 光标所在顶层块现在的原文，和叶子块在其中的范围。
     let raw = live_raw(app, parsed, live);
-    let sections = parsed.sections();
     let folded = (app.editor.active()).and_then(|d| app.preview.markdown.folds.get(&d.id));
     let hidden = hidden_blocks(&sections, folded, live.map(|l| l.block));
     let near = near.filter(|_| parsed.blocks.len() > SHED_BLOCKS);
@@ -534,11 +534,20 @@ pub(crate) fn lay_out(
                 Some(raw) => winc_typeset::memo_key(|h| std::hash::Hash::hash(&(hash, raw), h)),
                 None => hash,
             };
+            // 先核对同一位置的块，其他块移位时才按哈希查找。原文块的哈希已包含块序号。
+            let reused = match reuse.get(i) {
+                Some(entry) if entry.hash == hash => Some(&entry.block),
+                _ if raw.is_some() && later.is_none() => None,
+                _ => by_hash
+                    .get_or_insert_with(|| reuse.iter().map(|e| (e.hash, &e.block)).collect())
+                    .get(&hash)
+                    .copied(),
+            };
             let kept = later.as_ref().and_then(|later| {
                 let entry = later.old.get(i)?;
                 let keep = entry.hash == hash
                     && !later.window.contains(&i)
-                    && !reuse.contains_key(&hash)
+                    && reused.is_none()
                     && std::time::Instant::now() >= later.deadline;
                 keep.then(|| Arc::clone(&entry.block))
             });
@@ -555,7 +564,7 @@ pub(crate) fn lay_out(
                     .is_none_or(|near| near.holds(i, top, laid.height));
                 !(needed && laid.is_shed())
             };
-            let reused = reuse.get(&hash).filter(|laid| wanted(laid)).cloned();
+            let reused = reused.filter(|laid| wanted(laid)).cloned();
             let kept = kept.filter(|laid| wanted(laid));
             let laid = reused.or(kept).unwrap_or_else(|| {
                 // 很长的文档每排完 [`SHED_BLOCKS`] 块清空一次排版缓存，排版期间缓存不随文档增长。
@@ -617,6 +626,7 @@ pub(crate) fn lay_out(
         stale,
         near,
         sections,
+        sections_source: source,
     }
 }
 
@@ -1439,16 +1449,11 @@ pub(crate) const FOLD: &str = "\u{1}fold:";
 /// 表格工具栏按钮链接的地址前缀，其后为操作名（见 [`table_tools`]）。
 pub(crate) const TABLE: &str = "\u{1}table:";
 
-/// 标题锚点 `anchor`（`[跳转](#标题)` 里 `#` 后面的部分）在内容里的高度（逻辑像素）；
-/// 找不到该标题时返回 `None`。
+/// 锚点 `anchor`（`[跳转](#标题)` 里 `#` 后面的部分）在内容里的上边缘和高度（逻辑像素），
+/// 找不到时返回 `None`。脚注引用是编号所在那一行，脚注是整条脚注，标题是标题自身，HTML 写的
+/// 锚点是所在的标题或段落。
 ///
 /// `anchor` 先做百分号解码再转小写；以 `fnref-` 开头的锚点指向引用脚注的编号。
-pub(crate) fn anchor_top(app: &App, anchor: &str) -> Option<f32> {
-    anchor_box(app, anchor).map(|(top, _)| top)
-}
-
-/// 锚点 `anchor` 的范围：上边缘（取法同 [`anchor_top`]）和高度。脚注引用是编号所在那一行，脚注是
-/// 整条脚注，标题是标题所在的块。
 pub(crate) fn anchor_box(app: &App, anchor: &str) -> Option<(f32, f32)> {
     let laid = app.preview.markdown.layout.as_ref()?;
     let anchor = crate::app::preview::markdown::percent_decode(anchor).to_lowercase();
@@ -1461,8 +1466,8 @@ pub(crate) fn anchor_box(app: &App, anchor: &str) -> Option<(f32, f32)> {
             None => block
                 .anchors
                 .iter()
-                .find(|(slug, _)| *slug == anchor)
-                .map(|(_, y)| (*y, block.height - y)),
+                .find(|(slug, ..)| *slug == anchor)
+                .map(|(_, y, h)| (*y, *h)),
         }?;
         Some((top + y, h))
     })

@@ -3,6 +3,20 @@
 use super::{Block, Builder, Container, Inline, Style, enter};
 
 impl Builder<'_> {
+    /// 列表项中的标题以只有一个 `-` 的一行为下划线时，返回这个 `-` 在原文中的位置。
+    ///
+    /// Markdown 把这一行当作上一行文字的二级标题下划线。列表项缩进成子项、还没有输入文字时原文
+    /// 正是这样，因此按空的子项显示。
+    pub(super) fn empty_sublist(&self) -> Option<usize> {
+        if !matches!(self.stack.last(), Some(Container::Item(..))) || self.in_html {
+            return None;
+        }
+        let block = self.source[self.start..self.end.max(self.start)].trim_end();
+        let marker = block.strip_suffix('-')?;
+        let line = &marker[marker.rfind('\n')? + 1..];
+        (line.chars().all(|c| matches!(c, ' ' | '\t' | '>'))).then_some(self.start + marker.len())
+    }
+
     /// 只有记号的列表项（`- `、`1. `、`- [ ] `）中放一个空段落；返回该项是否为记号之后没有
     /// 空格的空项（见 [`super::Item::bare`]）。
     ///

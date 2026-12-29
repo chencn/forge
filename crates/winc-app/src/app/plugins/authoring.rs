@@ -37,7 +37,7 @@ pub(crate) fn run_command(command: &Command, out: &mut dyn Write, err: &mut dyn 
             let _ = writeln!(out, "{}", crate::cli::usage());
             EXIT_OK
         }
-        Command::New { id, output } => new::run(id, output.as_deref(), out, err),
+        Command::New { id, output, code } => new::run(id, output.as_deref(), *code, out, err),
         Command::Check { folder } => check::run(folder.as_deref(), out, err),
         Command::Pack { folder, output } => {
             pack::run(folder.as_deref(), output.as_deref(), out, err)

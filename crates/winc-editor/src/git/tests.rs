@@ -30,7 +30,11 @@ fn parses_branch_and_every_kind_of_entry() {
         "1 A. N... 000000 100644 100644 000 bbb new file.rs",
         "2 R. N... 100644 100644 100644 aaa aaa R100 src/new.rs",
         "src/old.rs",
+        "2 C. N... 100644 100644 100644 aaa aaa C97 copy.rs",
+        "src/main.rs",
         "u UU N... 100644 100644 100644 100644 a b c conflict.rs",
+        "1 .M SC.. 160000 160000 160000 aaa bbb vendor/sub",
+        "u UU SC.. 160000 160000 160000 160000 a b c vendor/conflict-sub",
         "? notes/",
         "? todo.txt",
         "! target/",
@@ -52,15 +56,32 @@ fn parses_branch_and_every_kind_of_entry() {
             (root().join("src/main.rs"), None, Some(Change::Modified)),
             (root().join("new file.rs"), Some(Change::Added), None),
             (root().join("src/new.rs"), Some(Change::Renamed), None),
+            (root().join("copy.rs"), Some(Change::Added), None),
             (root().join("conflict.rs"), None, Some(Change::Conflicted)),
+            (root().join("vendor/sub"), None, Some(Change::Modified)),
+            (
+                root().join("vendor/conflict-sub"),
+                None,
+                Some(Change::Conflicted)
+            ),
             (root().join("notes"), None, Some(Change::Untracked)),
             (root().join("todo.txt"), None, Some(Change::Untracked)),
         ]
     );
     assert_eq!(status.entries[2].from, Some(root().join("src/old.rs")));
-    // 只有未跟踪的整个目录（以 `/` 结尾的那一项）记成目录。
+    // 复制的来源不随副本一起暂存或回滚。
+    assert_eq!(status.entries[3].from, None);
+    // 只有未跟踪的整个目录（以 `/` 结尾的那一项）记成目录；只有 sub 字段以 S 开头的是子模块。
     let dirs: Vec<bool> = status.entries.iter().map(|e| e.is_dir).collect();
-    assert_eq!(dirs, [false, false, false, false, true, false]);
+    assert_eq!(
+        dirs,
+        [false, false, false, false, false, false, false, true, false]
+    );
+    let submodules: Vec<bool> = status.entries.iter().map(|e| e.is_submodule).collect();
+    assert_eq!(
+        submodules,
+        [false, false, false, false, false, true, true, false, false]
+    );
     // 被忽略的项不计为改动，单独列在 `ignored` 里；目录的路径不含末尾的 `/`。
     assert_eq!(
         status.ignored,
@@ -576,54 +597,6 @@ fn inherited_repository_variables_do_not_redirect_git() {
     let status = git.status(&dir, &Cancel::default()).unwrap();
     assert_eq!(status.entries, []);
     assert_eq!(status.head, Some(Head::Branch("main".into())));
-    let _ = remove_repo(&dir);
-}
-
-/// 回归：`WSLENV` 列出而未设置的变量进入发行版后取空字符串；启动前去掉这些变量，普通查询
-/// 仍使用仓库自己的暂存区。
-#[test]
-fn unset_wsl_variables_do_not_select_an_empty_index() {
-    let Some(git) = real_git() else {
-        return;
-    };
-    let dir = crate::test_util::scratch("git-wsl-index");
-    let cancel = Cancel::default();
-    let sh = |args: &[&str]| {
-        let mut command = git.command(&dir);
-        command.args(args);
-        git.run(&mut command, STATUS_TIMEOUT, &cancel).unwrap()
-    };
-    init_repo(&dir);
-    std::fs::write(dir.join("a.rs"), "one\n").unwrap();
-    sh(&["add", "."]);
-    sh(&["commit", "-q", "-m", "first"]);
-
-    // 模拟 `wsl.exe`：启动前去掉未设置的变量，`WSLENV` 中剩下的变量若未设置，在发行版内
-    // 取空字符串。
-    let mut command = git.command(&dir);
-    command.env("WSLENV", crate::wsl::GIT_ENV);
-    crate::wsl::drop_unset(&mut command);
-    let list = (command.get_envs())
-        .find(|(key, _)| *key == "WSLENV")
-        .and_then(|(_, value)| value)
-        .map(|value| value.to_string_lossy().into_owned())
-        .unwrap_or_default();
-    assert!(
-        !list.split(':').any(|name| name == "GIT_INDEX_FILE"),
-        "{list}"
-    );
-    for name in list.split(':').filter(|name| !name.is_empty()) {
-        let set = command
-            .get_envs()
-            .any(|(key, value)| key == name && value.is_some());
-        if !set {
-            command.env(name, "");
-        }
-    }
-    command.env_remove("WSLENV");
-    command.args(["status", "--porcelain=v2", "-z"]);
-    let stdout = git.run(&mut command, STATUS_TIMEOUT, &cancel).unwrap();
-    assert!(parse_status(&stdout, &dir).unwrap().entries.is_empty());
     let _ = remove_repo(&dir);
 }
 

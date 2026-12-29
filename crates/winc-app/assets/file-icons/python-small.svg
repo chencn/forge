@@ -1,7 +1,11 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="32" height="32" viewBox="0 0 32 32">
   <title>Winc python document, small</title>
-  <path d="M7.500 1.500h12.500l6.500 6.500v20a2.500 2.500 0 0 1-2.500 2.500h-16.500a2.500 2.500 0 0 1-2.500-2.500v-24a2.500 2.500 0 0 1 2.500-2.500z" fill="#FFFFFF" stroke="#AEB5C1" stroke-linejoin="round"/>
-  <path d="M5.500 23h20v5.500a2 2 0 0 1-2 2h-16a2 2 0 0 1-2-2z" fill="#1D1E22"/>
-  <path d="M20 1.500v4.500a2 2 0 0 0 2 2h4.500" fill="#E6EAF0" stroke="#AEB5C1" stroke-linejoin="round"/>
-  <text x="16" y="17.0" font-size="10.5" fill="#2F6FB0" font-family="Inter, 'SF Pro Text', 'Segoe UI', Helvetica, Arial, sans-serif" font-weight="700" text-anchor="middle">PY</text>
+  <defs>
+    <clipPath id="p"><path d="M7.5 1.5h12.5l6.5 6.5v20a2.5 2.5 0 0 1-2.5 2.5h-16.5a2.5 2.5 0 0 1-2.5-2.5v-24a2.5 2.5 0 0 1 2.5-2.5z"/></clipPath>
+  </defs>
+  <path d="M7.5 1.5h12.5l6.5 6.5v20a2.5 2.5 0 0 1-2.5 2.5h-16.5a2.5 2.5 0 0 1-2.5-2.5v-24a2.5 2.5 0 0 1 2.5-2.5z" fill="#FFFFFF"/>
+  <g clip-path="url(#p)"><rect x="5" y="27.5" width="22" height="3.5" fill="#2F6FB0" opacity="0.88"/></g>
+  <path d="M20 1.5v4.5a2 2 0 0 0 2 2h4.5" fill="#E6EAF0"/>
+  <path d="M7.5 1.5h12.5l6.5 6.5v20a2.5 2.5 0 0 1-2.5 2.5h-16.5a2.5 2.5 0 0 1-2.5-2.5v-24a2.5 2.5 0 0 1 2.5-2.5zM20 1.5v4.5a2 2 0 0 0 2 2h4.5" fill="none" stroke="#B0B8C5" stroke-linejoin="round"/>
+  <g transform="translate(15.8 17.2) scale(0.49) translate(-22 -14)"><g transform="translate(22 14) scale(1.000) translate(0 -14)" fill="none" stroke="#2F6FB0" stroke-width="3.60" stroke-linecap="round" stroke-linejoin="round"><path transform="translate(-12.05 0)" d="M1 22V6H5.8C8.4 6 10 7.6 10 10.2C10 12.8 8.4 14.4 5.8 14.4H1"/><path transform="translate(1.45 0)" d="M.5 6L5.3 14L10.1 6M5.3 14V22"/></g></g>
 </svg>

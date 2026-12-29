@@ -127,6 +127,12 @@ fn line_commands_run_once_per_group_of_lines() {
     run(&mut d, Command::DeleteLine);
     assert_eq!(text(&d), "3");
     assert!(!d.has_cursors());
+
+    // 最后一个光标在空行上时，空行也随整块移动。
+    let mut d = doc("x\r\n\r\ny", &[0, 3]);
+    run(&mut d, Command::MoveLines { down: true });
+    assert_eq!(text(&d), "y\r\nx\r\n");
+    assert_eq!(heads(&d), [3, 6]);
 }
 
 #[test]

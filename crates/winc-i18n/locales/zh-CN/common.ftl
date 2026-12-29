@@ -41,6 +41,7 @@ common-delete-button = 永久删除
 common-deleted-item = 已删除：{ $name }
 common-deleted-items = 已删除 { $count } 项
 common-trash-delete-failed = 无法删除「{ $name }」：{ $error }
+common-trash-delete-failed-many = 无法删除 { $count } 项，其中「{ $name }」：{ $error }
 common-trash-invalid-path = 路径无效
 common-trash-no-file-manager = 系统文件管理服务不可用
 common-trash-failed = 无法移到{ common-trash }
@@ -50,6 +51,7 @@ common-trash-unsupported = 此平台不支持移到回收站
 
 ## 打开链接（终端、Markdown 预览）
 common-link-scheme-not-allowed = 仅支持 http、https 和 mailto 链接
+common-link-invalid = 链接地址格式无效，无法打开
 
 ## 新建工作树、新建分支对话框
 

@@ -82,3 +82,13 @@ fn blockquote_math_array_position_text_escapes_and_scripted_mathbb() {
     assert_eq!(**base, Node::Sym("ℝ".into(), Class::Ord, Font::Roman));
     assert_eq!(**sup, Node::Sym("n".into(), Class::Ord, Font::Italic));
 }
+
+#[test]
+fn repeated_superscripts_and_primes_flatten_rows_on_small_stack() {
+    for tex in [
+        format!("a{}", "^1".repeat(5_000)),
+        format!("a{}", " '".repeat(5_000)),
+    ] {
+        assert_eq!(parse_on_small_stack(tex), None);
+    }
+}

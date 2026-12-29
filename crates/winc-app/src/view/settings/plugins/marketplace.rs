@@ -3,8 +3,8 @@
 use cpui_render::{Font, Frame, Rect};
 use winc_i18n::t;
 
-use super::super::{center, draw_button, draw_switch, label};
-use crate::app::App;
+use super::super::{center, draw_button, draw_switch, label, outline};
+use crate::app::{App, Focus, MenuButton};
 use crate::icons;
 use crate::view::{
     ButtonRole, ScrollArea, draw_action_button, ellipsize, text_icon_center_y, truncate_end,
@@ -12,7 +12,8 @@ use crate::view::{
 };
 use winc_layout::{
     CommunityAction, CommunityView, DETAIL_PAD_X, DETAIL_PAD_Y, InstalledDetailTab,
-    MarketDetailTab, PluginSplit, PluginTab, Setting, SettingsLayout, SettingsPart, settings_thumb,
+    MarketDetailTab, PluginSplit, PluginTab, Setting, SettingRow, SettingsLayout, SettingsPart,
+    plugin_category_label, settings_thumb,
 };
 use winc_theme::*;
 
@@ -63,6 +64,9 @@ pub(crate) fn draw_tab_bar(
     if let Some(row) = layout.row(Setting::CommunityRefresh) {
         super::draw_community_refresh(app, frame, row, bar);
     }
+    if let Some(row) = layout.row(Setting::PluginCategory) {
+        draw_category_button(app, frame, row, bar);
+    }
     if let Some(row) = layout.row(Setting::PluginUpdateAll) {
         let enabled = !app.plugin_update_all_running();
         let hovered = enabled && app.settings.hover == Some(SettingsPart::Action(row.setting));
@@ -81,6 +85,51 @@ pub(crate) fn draw_tab_bar(
             bar.intersect(row.control),
         );
     }
+}
+
+/// 绘制分类筛选按钮：文字是正在筛选的分类，右边是向下的箭头。按分类筛选时文字用强调色。
+fn draw_category_button(app: &App, frame: &mut Frame<'_>, row: &SettingRow, clip: Rect) {
+    let p = &*app.palette;
+    let rect = row.control;
+    let chosen = app.settings.listed.plugin_category;
+    let hovered = app.settings.hover == Some(SettingsPart::Action(row.setting));
+    let open = app.overlays.menu_button == Some(MenuButton::PluginCategory);
+    let fill = if hovered || open {
+        p.selected_inactive
+    } else {
+        p.hover
+    };
+    frame.rect_clipped(rect, RADIUS_ROW, fill, clip);
+    if app.settings.keyboard && app.settings.selected == row.setting && app.focus == Focus::Settings
+    {
+        outline(frame, p.accent, rect, RADIUS_ROW, clip);
+    }
+    let color = if chosen.is_some() { p.accent } else { p.text };
+    let label = plugin_category_label(chosen);
+    let text = ellipsize(frame, label, app.fonts.ui_small, (rect.w - 34.0).max(0.0));
+    let end = ui_text_small(
+        frame,
+        app,
+        rect.x + 10.0,
+        rect,
+        &text,
+        color,
+        clip.intersect(rect),
+    );
+    icons::chevron(
+        frame,
+        (end + 9.0, center(rect).1),
+        6.5,
+        icons::Direction::Down,
+        p.text_muted,
+        clip.intersect(rect),
+    );
+}
+
+/// 把作者声明的分类连成一行文字，没有时为空。
+fn category_text(categories: &[winc_config::plugin::Category]) -> String {
+    let labels: Vec<_> = categories.iter().map(|category| category.label()).collect();
+    labels.join(", ")
 }
 
 /// 绘制「市场」或「已安装」的完整分栏正文（左列表 + 右详情，或未加载/加载中/错误居中态），
@@ -249,7 +298,9 @@ fn draw_community_list(
         // 第 3 行：来源仓库，右侧状态（已安装 / 更新）。
         let line3 = Rect::new(left, row.row.y + 44.0, inner_w, 14.0);
         let status = match item.action {
-            CommunityAction::Update(_) => Some((item.action.label(), p.accent)),
+            CommunityAction::Downloading | CommunityAction::Update(_) => {
+                Some((item.action.label(), p.accent))
+            }
             CommunityAction::Open(_) => Some((t!("settings-plugin-installed"), p.text_dim)),
             CommunityAction::Replace => Some((t!("settings-plugin-source-conflict"), p.text_muted)),
             CommunityAction::Install => None,
@@ -295,7 +346,7 @@ fn draw_community_detail(app: &mut App, frame: &mut Frame<'_>, split: &PluginSpl
     let title_line = split.title_line;
     draw_market_title(app, frame, &item, title_line, true, detail);
 
-    // 元信息行：可点击的 owner/repo ↗ 链接 · 版本 · 2026-11-20。
+    // 元信息行：可点击的 owner/repo ↗ 链接 · 版本 · 2026-11-20 · 分类。
     let meta_line = Rect::new(x, title_line.bottom() + 4.0, room, 18.0);
     let url = SettingsPart::CommunityUrl(selected);
     if let Some(repo) = split.action_rect(url) {
@@ -330,10 +381,11 @@ fn draw_community_detail(app: &mut App, frame: &mut Frame<'_>, split: &PluginSpl
             (meta_line.right() - mx).max(0.0),
         );
         let mx = ui_text_small(frame, app, mx, meta_line, &version, p.text_muted, meta_line);
-        if !item.pushed_at.is_empty() {
-            let updated = format!("{sep}{}", item.pushed_at);
-            if frame.measure(font, &updated) <= meta_line.right() - mx {
-                ui_text_small(frame, app, mx, meta_line, &updated, p.text_dim, meta_line);
+        let mut mx = mx;
+        for extra in [item.pushed_at.clone(), category_text(&item.categories)] {
+            let extra = format!("{sep}{extra}");
+            if extra != sep && frame.measure(font, &extra) <= meta_line.right() - mx {
+                mx = ui_text_small(frame, app, mx, meta_line, &extra, p.text_dim, meta_line);
             }
         }
     }
@@ -343,11 +395,37 @@ fn draw_community_detail(app: &mut App, frame: &mut Frame<'_>, split: &PluginSpl
         let hovered = app.settings.hover == Some(part);
         match part {
             SettingsPart::Action(Setting::CommunityPlugin(_)) => {
-                let role = match item.action {
-                    CommunityAction::Open(_) | CommunityAction::Replace => ButtonRole::Normal,
-                    CommunityAction::Install | CommunityAction::Update(_) => ButtonRole::Primary,
-                };
-                draw_action_button(app, frame, rect, item.action.label(), role, true, hovered);
+                let downloading = item.action == CommunityAction::Downloading;
+                let busy = app.downloading_registry_plugin().is_some();
+                if downloading && hovered {
+                    draw_action_button(
+                        app,
+                        frame,
+                        rect,
+                        t!("common-cancel"),
+                        ButtonRole::Normal,
+                        true,
+                        true,
+                    );
+                } else if downloading {
+                    crate::view::draw_busy_pill(app, frame, rect, item.action.label());
+                } else {
+                    let role = match item.action {
+                        CommunityAction::Open(_) | CommunityAction::Replace => ButtonRole::Normal,
+                        CommunityAction::Install
+                        | CommunityAction::Downloading
+                        | CommunityAction::Update(_) => ButtonRole::Primary,
+                    };
+                    draw_action_button(
+                        app,
+                        frame,
+                        rect,
+                        item.action.label(),
+                        role,
+                        !busy,
+                        hovered && !busy,
+                    );
+                }
             }
             SettingsPart::CommunityMenu(_) => {
                 draw_button(frame, p, rect, detail, hovered, false);
@@ -569,13 +647,15 @@ fn draw_installed_detail(
         title_line,
     );
 
-    // 状态 · 版本 · ID。
+    // 状态 · 版本 · ID · 分类。
     let meta_line = Rect::new(x, title_line.bottom() + 4.0, room, 18.0);
     let mut mx = x;
+    let categories = category_text(&info.categories);
     for (i, text) in [
         Some(info.status.as_str()),
         info.version.as_deref(),
         info.id.as_deref(),
+        Some(categories.as_str()).filter(|text| !text.is_empty()),
     ]
     .into_iter()
     .flatten()
@@ -828,7 +908,7 @@ fn draw_plugin_empty(app: &App, frame: &mut Frame<'_>, layout: &SettingsLayout, 
             && matches!(app.settings.listed.community, CommunityView::Loading);
         let text = if loading {
             t!("settings-plugin-community-loading")
-        } else if !app.settings.listed.plugin_filter.is_empty() {
+        } else if app.settings.listed.plugins_filtered() {
             t!("settings-plugin-no-matches")
         } else {
             t!("settings-plugin-community-empty")

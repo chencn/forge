@@ -234,8 +234,7 @@ fn a_listed_definition_keeps_its_source_after_restart_in_another_window() {
         winc.app(a)
             .overlays
             .picker
-            .places
-            .as_ref()
+            .places()
             .is_some_and(|places| places.items.len() == 2)
     });
     winc.app(a).focus_changed(false);

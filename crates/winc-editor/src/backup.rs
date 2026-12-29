@@ -230,8 +230,7 @@ impl Backups {
             ("tab".to_owned(), number(tab)),
         ];
         if let Some(path) = &doc.path {
-            let path = path.to_string_lossy().into_owned();
-            fields.push(("path".to_owned(), Json::String(path)));
+            fields.push(("path".to_owned(), winc_config::files::tab_path_json(path)));
         }
         // 纪元之前的修改时间不记录：读取时只接受非负的秒数。
         if let Some(stamp) = doc.disk_mtime().filter(|stamp| stamp.secs >= 0) {
@@ -332,7 +331,7 @@ impl Backup {
     /// 同 [`Backup::text`]；这时不读对应的文件。
     pub fn read(&self) -> io::Result<BackupRead> {
         let text = self.text()?;
-        let file = self.path.as_deref().filter(|path| path.exists());
+        let file = (self.path.as_deref()).filter(|path| winc_backend::fs::exists(path));
         let file = file.map(|path| {
             let path = crate::canonical_path(path);
             let opened = Document::read(&path, false, None, None);
@@ -368,10 +367,12 @@ impl Snapshot {
             .with_extension(format!("{:x}-{n:x}.tmp", std::process::id()));
 
         let result = (|| {
-            let file = fs::OpenOptions::new()
-                .write(true)
-                .create_new(true)
-                .open(&tmp)?;
+            let mut options = fs::OpenOptions::new();
+            options.write(true).create_new(true);
+            // 备份可能来自只有本人可读的文件，不让其他用户读到。
+            #[cfg(unix)]
+            std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+            let file = options.open(&tmp)?;
             let mut out = io::BufWriter::with_capacity(1 << 20, file);
             out.write_all(MAGIC.as_bytes())?;
             out.write_all(self.header.as_bytes())?;
@@ -430,6 +431,23 @@ pub fn untitled_name() -> String {
 }
 
 impl Editor {
+    /// 按恢复后的正文设置书签、断点和折叠，保留恢复期间新设的标记。未读取的标签在读取时取用。
+    pub fn restore_annotations(&mut self, bookmarks: crate::BookmarkMap, folds: crate::FoldMap) {
+        self.bookmarks = bookmarks;
+        self.folds = folds;
+        for doc in &mut self.documents {
+            if doc.is_pending() {
+                continue;
+            }
+            if doc.bookmarks().is_empty() {
+                crate::adopt_bookmarks(&mut self.bookmarks, doc);
+            }
+            if doc.folds().is_empty() {
+                crate::adopt_folds(&mut self.folds, doc, self.tab_width);
+            }
+        }
+    }
+
     /// 把一个备份恢复为标签，返回（标签序号，是否冲突）。
     ///
     /// 对应的文件已打开时恢复到该标签；没有打开但磁盘上存在时先打开它；磁盘上已不存在时创建一个
@@ -472,14 +490,16 @@ impl Editor {
             }
             (Some(path), None) => {
                 let id = self.allocate_id();
-                self.documents
-                    .push(Document::missing(id, path.clone(), backup.mtime));
-                (Some(self.documents.len() - 1), false)
+                let doc = Document::missing(id, path.clone(), backup.mtime);
+                (Some(self.insert_tab(doc)), false)
             }
             (None, _) => (None, false),
         };
 
-        if let Some(index) = index {
+        // 几个备份的路径可能经符号链接指向同一个标签，已恢复的修改不覆盖。
+        if let Some(index) = index
+            && !self.documents[index].is_dirty()
+        {
             let doc = &mut self.documents[index];
             let restored = if has_disk_baseline {
                 doc.restore_unsaved(&text, backup.mtime, backup.selection, backup.conflict)
@@ -509,7 +529,11 @@ fn restore_format(
     associations: Option<&winc_syntax::FileAssociations>,
 ) {
     if let Some(encoding) = backup.encoding {
+        // 只看预览期间文档暂时只读，设置编码时临时解除。
+        let editable = doc.text_editable();
+        let readonly = std::mem::replace(&mut doc.readonly, !editable);
         doc.set_save_encoding(encoding);
+        doc.readonly = readonly;
     }
     if let Some(line_ending) = backup.line_ending {
         doc.line_ending = line_ending;
@@ -559,9 +583,7 @@ fn read_header(file: &Path) -> Option<Backup> {
         file: file.to_path_buf(),
         path: header
             .get("path")
-            .and_then(Json::as_str)
-            .filter(|p| !p.is_empty())
-            .map(PathBuf::from),
+            .and_then(winc_config::files::read_tab_path),
         body: first.len() as u64,
         mtime,
         selection: Selection::new(count("anchor")?, count("head")?),

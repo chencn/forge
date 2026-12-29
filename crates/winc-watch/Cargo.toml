@@ -11,7 +11,13 @@ homepage.workspace = true
 [dependencies]
 # 路径在消息中的写法（`host_path`）。
 winc-backend.workspace = true
+
+[target.'cfg(not(windows))'.dependencies]
 notify.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+# 目录监视，版本与其他系统不同，原因见根目录的 `Cargo.toml`。
+notify = { version = "9.0.1", default-features = false }
 
 [dev-dependencies]
 winc-config.workspace = true

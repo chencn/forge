@@ -190,7 +190,7 @@ impl Make {
 
     fn directive(&mut self, line: &str, start: &mut usize) -> Option<Context> {
         loop {
-            let text = line[*start..].trim_start_matches([' ', '\t']);
+            let text = line[*start..].trim_ascii_start();
             *start = line.len() - text.len();
             let word = text.split_ascii_whitespace().next().unwrap_or_default();
             let after = text[word.len()..].trim_ascii_start();

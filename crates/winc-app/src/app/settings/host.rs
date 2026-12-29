@@ -74,7 +74,7 @@ impl App {
         if self.host_shell_menu() {
             self.host_shells()
         } else {
-            self.terminal.shells.clone()
+            self.local_shells()
         }
     }
 

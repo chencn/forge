@@ -12,6 +12,7 @@ mod veil;
 pub mod vscode;
 mod winc;
 
+pub use custom::ANSI_KEYS;
 pub use idea::*;
 pub use kinds::*;
 pub use list::*;
@@ -140,8 +141,12 @@ pub struct Palette {
     pub indent_guide_active: Color,
     /// 查找结果中非当前匹配的底色。
     pub search_match: Color,
-    /// 查找结果中当前匹配的底色，比 `search_match` 浓。
+    /// 查找结果中当前匹配的底色，比 `search_match` 更醒目。
     pub search_current: Color,
+    /// 直接叠在页面图块上的普通匹配和当前匹配的不透明度。
+    search_overlay_alpha: [f32; 2],
+    /// 滚动条标尺上查找结果的颜色。
+    pub search_ruler: Color,
     /// 配对括号的底色。
     pub match_brace: Color,
     /// 光标所在的词在其他位置的出现；比选区淡得多，并与括号匹配的灰色区分开。
@@ -223,6 +228,20 @@ pub struct Palette {
     /// 字符串转义序列与字符实体。
     pub syntax_escape: Color,
 
+    /// 终端默认文字颜色。
+    pub terminal_fg: Color,
+    /// 终端输入法组字的文字颜色，未指定终端前景色时沿用界面文字颜色。
+    pub terminal_preedit: Color,
+    /// 终端内容区的底色。
+    pub terminal_bg: Color,
+    /// 终端光标颜色。
+    pub terminal_cursor: Color,
+    /// 终端块状光标覆盖的文字颜色。
+    pub terminal_cursor_text: Color,
+    /// 终端选区底色。
+    pub terminal_selection: Color,
+    /// 终端失去焦点时的选区底色，未指定终端选区颜色时沿用列表失焦底色。
+    pub terminal_selection_inactive: Color,
     /// 终端的 16 色（黑、红、绿、黄、蓝、品红、青、白，再是各自的亮色）。
     pub ansi: [Color; 16],
 }
@@ -375,8 +394,12 @@ struct Tokens {
     git: [Color; 6],
     /// 差异视图的自定义基准色：修改、新增、删除；为 `None` 时沿用默认推导。
     diff: [Option<Color>; 3],
+    /// 在内置主题的调整之后应用的可选颜色。
+    overrides: custom::Overrides,
     /// 当前标签是否带强调色；为 `false` 时是凸起的一块灰。
     tinted_tab: bool,
+    /// 文件树、搜索结果和 Git 列表的选中行是否带强调色；为 `false` 时使用中性灰。
+    tinted_rows: bool,
     /// 语法色：正文、关键字、类型、字符串、数字、注释、函数、装饰器、属性名、变量展开的起止符。
     ///
     /// 浅色主题的语法色按色相压暗：在卡片底色上对比度至少 6:1，注释至少 4.5:1，否则细笔画
@@ -403,6 +426,16 @@ const fn mix(fg: Color, bg: Color, t: f32) -> Color {
     }
 }
 
+/// 将半透明颜色叠在底色上并取整到八位通道，使预览与保存后的颜色一致。
+fn opaque(color: Color, background: Color) -> Color {
+    if color.a == 1.0 {
+        return color;
+    }
+    let c = mix(color, background, color.a);
+    let byte = |v: f32| (v * 255.0).round() as u8;
+    Color::hex(u32::from_be_bytes([0, byte(c.r), byte(c.g), byte(c.b)]))
+}
+
 /// 差异里一种改动的颜色：改动色 `mark` 按四档比例叠在卡片底色上。
 ///
 /// 四档比例依次用于行、行内改动的字、边线和行号栏标记；深色主题叠得浓一些，否则在深色底上
@@ -414,9 +447,9 @@ const DELETED_LIGHT: Color = palettes::hex(0x70737D);
 
 const fn shade(mark: Color, card: Color, dark: bool) -> DiffShade {
     let t = if dark {
-        [0.21, 0.36, 0.36, 0.46, 0.75]
+        [0.16, 0.31, 0.30, 0.38, 0.72]
     } else {
-        [0.16, 0.40, 0.30, 0.48, 0.62]
+        [0.13, 0.29, 0.25, 0.34, 0.62]
     };
     DiffShade {
         line: mix(mark, card, t[0]),
@@ -496,6 +529,8 @@ impl Palette {
         let syn = t.resolved_syntax();
         let dark = t.dark;
         let ink = if dark { WHITE } else { BLACK };
+        let selected_inactive = mix(ink, t.card, if dark { 0.12 } else { 0.07 });
+        let caret = if dark { mix(WHITE, t.text, 0.4) } else { BLACK };
         // 当前标签：叠在卡片上的颜色和底、边各叠多少。
         let (tab, fill, edge) = match (t.tinted_tab, dark) {
             (true, true) => (t.accent_fill, 0.24, 0.6),
@@ -529,16 +564,18 @@ impl Palette {
             warning: t.warning,
             status_message: t.text,
             hover: ink.alpha(if dark { 0.05 } else { 0.045 }),
-            selected: if dark {
-                mix(t.accent_fill, t.card, 0.32)
-            } else {
-                mix(t.accent_fill, t.card, 0.16)
+            selected: match (t.tinted_rows, dark) {
+                (true, true) => mix(t.accent_fill, t.card, 0.32),
+                (true, false) => mix(t.accent_fill, t.card, 0.16),
+                (false, true) => mix(ink, t.card, 0.18),
+                (false, false) => mix(ink, t.card, 0.15),
             },
-            selected_inactive: mix(ink, t.card, if dark { 0.12 } else { 0.07 }),
-            selected_unfocused: if dark {
-                mix(t.accent_fill, t.card, 0.16)
-            } else {
-                mix(t.accent_fill, t.card, 0.08)
+            selected_inactive,
+            selected_unfocused: match (t.tinted_rows, dark) {
+                (true, true) => mix(t.accent_fill, t.card, 0.16),
+                (true, false) => mix(t.accent_fill, t.card, 0.08),
+                (false, true) => mix(ink, t.card, 0.12),
+                (false, false) => mix(ink, t.card, 0.105),
             },
             current_file: ink.alpha(if dark { 0.08 } else { 0.07 }),
             switch_off: ink.alpha(if dark { 0.16 } else { 0.14 }),
@@ -554,13 +591,27 @@ impl Palette {
                 mix(ink, t.card, if dark { 0.12 } else { 0.08 }),
                 0.3,
             ),
-            caret: if dark { mix(WHITE, t.text, 0.4) } else { BLACK },
+            caret,
             indent_guide: ink.alpha(if dark { 0.07 } else { 0.08 }),
             indent_guide_active: ink.alpha(if dark { 0.2 } else { 0.24 }),
-            // 查找结果取主题的 Git 新增色（绿）：黄色压低浓度叠在深色卡片上偏褐，蓝色又与选区、
-            // 选中行撞色，只有绿色既能看清又不与已有的标记混淆。
-            search_match: t.git[1].alpha(if dark { 0.34 } else { 0.24 }),
-            search_current: t.git[1].alpha(if dark { 0.62 } else { 0.46 }),
+            // 查找结果采用「淡黄（其余）+ 亮橙琥珀（当前）」双层对比：与蓝色选区/相同词、
+            // 绿色 Git 标记和红色错误都清晰区分，无需描边即可一眼定位当前匹配。
+            search_match: if dark {
+                Color::hex(0xE8B34A).alpha(0.18)
+            } else {
+                Color::hex(0xF5C542).alpha(0.24)
+            },
+            search_current: if dark {
+                Color::hex(0xFF9F1C).alpha(0.50)
+            } else {
+                Color::hex(0xFF9F1C).alpha(0.62)
+            },
+            search_overlay_alpha: [0.4; 2],
+            search_ruler: if dark {
+                Color::hex(0xFFA726).alpha(0.88)
+            } else {
+                Color::hex(0xF08C00).alpha(0.85)
+            },
             match_brace: ink.alpha(if dark { 0.12 } else { 0.1 }),
             occurrence: t.accent.alpha(if dark { 0.14 } else { 0.1 }),
             scrollbar: ink.alpha(if dark { 0.16 } else { 0.18 }),
@@ -625,6 +676,13 @@ impl Palette {
             syntax_attribute: syn[17],
             syntax_escape: syn[18],
             syntax_macro: syn[19],
+            terminal_fg: syn[0],
+            terminal_preedit: t.text,
+            terminal_bg: t.card,
+            terminal_cursor: caret,
+            terminal_cursor_text: t.card,
+            terminal_selection: t.selection,
+            terminal_selection_inactive: selected_inactive,
             ansi: t.ansi,
         }
     }
@@ -675,6 +733,16 @@ impl Palette {
             background,
             text,
         }
+    }
+
+    /// 图块已包含文字，不透明的查找底色需要降低不透明度才能看清字形。
+    pub fn search_overlay(&self, current: bool) -> Color {
+        let color = if current {
+            self.search_current
+        } else {
+            self.search_match
+        };
+        color.alpha(self.search_overlay_alpha[usize::from(current)])
     }
 
     /// 返回语法标记 `kind` 对应的颜色。
@@ -878,8 +946,6 @@ pub const BAR_HEIGHT: f32 = 36.0;
 pub const BUTTON: f32 = 28.0;
 /// 工具栏、查找条、列表行上的图标按钮。
 pub const BUTTON_SMALL: f32 = 24.0;
-/// 插件工具栏高度，按钮上下各留一个逻辑像素。
-pub const PLUGIN_TOOLBAR_HEIGHT: f32 = BUTTON_SMALL + BUTTON_GAP;
 /// 查找选项开关（Aa、ab、.*）和「过滤」按钮的宽度；图标有两个字符宽，因此比 `BUTTON_SMALL` 宽，
 /// 高度与 `BUTTON_SMALL` 相同。
 pub const TOGGLE_W: f32 = 26.0;
@@ -937,8 +1003,6 @@ pub const TOOLTIP_DELAY: Duration = Duration::from_millis(500);
 ///
 /// 取常见代码编辑器的默认悬停延迟 300 ms：比按钮提示短，说明在鼠标停稳后更快出现。
 pub const LSP_HOVER_DELAY: Duration = Duration::from_millis(300);
-/// 行尾 Git Blame 悬停卡片的延迟（900 ms）：卡片较大、带 diff 预览，比普通按钮提示更克制，避免扫过或点行尾时误触。
-pub const BLAME_HOVER_DELAY: Duration = Duration::from_millis(900);
 /// 鼠标在 Markdown 预览的标题指示条上停留至标题列表展开的时长（毫秒）。
 ///
 /// 取自调参：短于 [`TOOLTIP_DELAY`]，展开前的等待几乎不可察觉；长于鼠标横向移过指示条（宽约 34

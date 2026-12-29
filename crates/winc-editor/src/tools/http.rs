@@ -119,7 +119,12 @@ pub fn request_at(text: &Rope, line: usize) -> Option<Request> {
         }
     }
     let mut body: Vec<String> = (i..block.end).map(|n| line_text(text, n)).collect();
-    while body.last().is_some_and(|l| l.trim().is_empty()) {
+    // 末尾的变量定义不属于正文，`GET`、`HEAD` 请求末尾的注释同样不发送。
+    let bare = matches!(method.as_str(), "GET" | "HEAD");
+    while body.last().is_some_and(|l| {
+        let l = l.trim();
+        l.is_empty() || variable(l).is_some() || (bare && is_comment(l))
+    }) {
         body.pop();
     }
     Some(Request {
@@ -148,7 +153,8 @@ pub fn send(request: &Request, mut curl: Command, cancel: &Cancel) -> Result<Res
         "HEAD" => {
             curl.arg("--head");
         }
-        "GET" => {}
+        // 带正文时 `curl` 默认改用 `POST`，此时须写明方法。
+        "GET" if request.body.is_empty() => {}
         method => {
             curl.args(["--request", method]);
         }
@@ -158,7 +164,8 @@ pub fn send(request: &Request, mut curl: Command, cancel: &Cancel) -> Result<Res
     for (name, value) in &request.headers {
         curl.arg("--header").arg(format!("{name}: {value}"));
     }
-    let input = if request.body.is_empty() {
+    // `--head` 不能与正文同时使用。
+    let input = if request.body.is_empty() || request.method == "HEAD" {
         Vec::new()
     } else {
         curl.args(["--data-binary", "@-"]);

@@ -76,6 +76,11 @@ impl TextSearch {
             .is_break()
     }
 
+    /// 依次访问匹配的字节范围，达到调用方的上限时停止。
+    pub fn visit(&self, text: &str, visitor: impl FnMut(usize, usize) -> ControlFlow<()>) {
+        let _ = self.0.find_all(text, visitor);
+    }
+
     /// 返回 `text` 里所有不重叠匹配的字节范围，从前到后。
     pub fn find_all(&self, text: &str) -> Vec<(usize, usize)> {
         let mut found = Vec::new();
@@ -137,6 +142,8 @@ pub struct Search {
     error: Option<String>,
     /// 搜索未完成时的断点，下次 `update` 从这里继续；已完成时为 `None`。
     resume: Option<Resume>,
+    /// 含换行符的纯文本查询暂停时尚未比较完的候选。
+    candidates: Vec<pieces::Candidate>,
     /// 查询、选项或内容变化后还没有查过，下一次只用 [`FIRST_SLICE`]。
     fresh: bool,
     /// 上一帧之后已经查过一次。
@@ -431,6 +438,7 @@ impl Search {
         self.lines.clear();
         self.gave_up = None;
         self.current = None;
+        self.candidates.clear();
         self.resume = self.matcher.is_some().then(Resume::default);
     }
 
@@ -526,6 +534,7 @@ impl Search {
             self.scan_pieces(text, from, slice);
         } else if matcher.is_multiline() {
             if multiline {
+                self.error = None;
                 self.scan_joined(text, from, slice);
             } else {
                 self.error = Some(t!("editor-find-large-multiline").to_owned());
@@ -543,89 +552,111 @@ impl Search {
         let matcher = self.matcher.as_ref().unwrap();
         let started = Instant::now();
         let (mut count, mut bytes) = (0, 0);
-        let mut paused = None;
+        let paused = Cell::new(None);
         let refilling = self.refilling;
-        text.visit_lines(from.line, usize::MAX, |index, start, line| {
-            count += 1;
-            if count % CLOCK_INTERVAL == 0 || bytes >= CLOCK_BYTES {
-                bytes = 0;
+        text.visit_lines_filtered(
+            from.line,
+            usize::MAX,
+            |index, start, whole| {
                 if started.elapsed() >= slice {
-                    paused = Some(Resume {
+                    paused.set(Some(Resume {
                         line: index,
                         pos: start,
                         ..Resume::default()
-                    });
+                    }));
                     return ControlFlow::Break(());
                 }
-            }
-            let mut cursor = if index == from.line {
-                from.cursor
-            } else {
-                MatchCursor::default()
-            };
-            let (mut byte, mut pos) = if index == from.line {
-                (from.byte, from.pos)
-            } else {
-                (0, start)
-            };
-            let mut line_budget = SliceBudget::new(started, slice, byte);
-            let mut paused_in_line = false;
-            let flow = matcher.find_all_from(line, &mut cursor, |s, e, before| {
-                let save = refilling || self.total < MAX_MATCHES;
-                let checkpoint = !refilling && self.total.is_multiple_of(CHECKPOINT_INTERVAL);
-                if save || checkpoint {
-                    let begin = pos + count_chars(&line.as_bytes()[byte..s]);
-                    if checkpoint {
-                        self.checkpoints.push(Checkpoint {
-                            resume: Resume {
-                                line: index,
-                                pos: begin,
-                                cursor: before,
-                                byte: s,
-                            },
-                            line_byte: 0,
-                        });
-                    }
-                    if save {
-                        (byte, pos) = (e, begin + count_chars(&line.as_bytes()[s..e]));
-                        self.matches.push((begin, pos));
-                        if !refilling && self.lines.last() != Some(&index) {
-                            self.lines.push(index);
-                        }
-                    } else {
-                        (byte, pos) = (s, begin);
-                    }
+                // 整块预筛与磁盘扫描规则一致：含独立 `\r` 时按逐行处理，其余整块无候选直接跳过。
+                if (index == from.line && from.byte > 0)
+                    || !matcher.has_block()
+                    || Matcher::has_lone_cr(whole.as_bytes())
+                {
+                    return ControlFlow::Continue(false);
                 }
-                if refilling {
-                    if self.matches.len() == MAX_MATCHES
-                        || self.base + self.matches.len() == self.total
-                    {
+                ControlFlow::Continue(matcher.block_find(whole, 0).is_none())
+            },
+            |index, start, line| {
+                count += 1;
+                if count % CLOCK_INTERVAL == 0 || bytes >= CLOCK_BYTES {
+                    bytes = 0;
+                    if started.elapsed() >= slice {
+                        paused.set(Some(Resume {
+                            line: index,
+                            pos: start,
+                            ..Resume::default()
+                        }));
                         return ControlFlow::Break(());
                     }
+                }
+                let mut cursor = if index == from.line {
+                    from.cursor
                 } else {
-                    self.total += 1;
-                }
-                if line_budget.expired(e) {
-                    paused_in_line = true;
-                    return ControlFlow::Break(());
-                }
-                ControlFlow::Continue(())
-            });
-            if paused_in_line {
-                paused = Some(Resume {
-                    line: index,
-                    pos,
-                    cursor,
-                    byte,
+                    MatchCursor::default()
+                };
+                let (mut byte, mut pos) = if index == from.line {
+                    (from.byte, from.pos)
+                } else {
+                    (0, start)
+                };
+                let mut line_budget = SliceBudget::new(started, slice, byte);
+                let mut paused_in_line = false;
+                let flow = matcher.find_all_from(line, &mut cursor, |s, e, before| {
+                    let save = refilling || self.total < MAX_MATCHES;
+                    let checkpoint = !refilling && self.total.is_multiple_of(CHECKPOINT_INTERVAL);
+                    if save || checkpoint {
+                        let begin = pos + count_chars(&line.as_bytes()[byte..s]);
+                        if checkpoint {
+                            self.checkpoints.push(Checkpoint {
+                                resume: Resume {
+                                    line: index,
+                                    pos: begin,
+                                    cursor: before,
+                                    byte: s,
+                                },
+                                line_byte: 0,
+                            });
+                        }
+                        if save {
+                            (byte, pos) = (e, begin + count_chars(&line.as_bytes()[s..e]));
+                            self.matches.push((begin, pos));
+                            if !refilling && self.lines.last() != Some(&index) {
+                                self.lines.push(index);
+                            }
+                        } else {
+                            (byte, pos) = (s, begin);
+                        }
+                    }
+                    if refilling {
+                        if self.matches.len() == MAX_MATCHES
+                            || self.base + self.matches.len() == self.total
+                        {
+                            return ControlFlow::Break(());
+                        }
+                    } else {
+                        self.total += 1;
+                    }
+                    if line_budget.expired(e) {
+                        paused_in_line = true;
+                        return ControlFlow::Break(());
+                    }
+                    ControlFlow::Continue(())
                 });
-            }
-            if matcher.take_gave_up() && !refilling {
-                self.gave_up.get_or_insert(index);
-            }
-            bytes += line.len();
-            flow
-        });
-        self.resume = paused;
+                if paused_in_line {
+                    paused.set(Some(Resume {
+                        line: index,
+                        pos,
+                        cursor,
+                        byte,
+                    }));
+                }
+                if matcher.take_gave_up() && !refilling {
+                    self.gave_up.get_or_insert(index);
+                }
+                bytes += line.len();
+                flow
+            },
+        );
+        self.resume = paused.get();
     }
 
     /// 在连接文本中按时间片计数，重新填充窗口时从检查点继续。暂停期间保留连接文本，下一片
@@ -737,6 +768,7 @@ impl Search {
         self.window_revision = self.window_revision.wrapping_add(1);
         self.matches.clear();
         self.refilling = true;
+        self.candidates.clear();
         self.resume = Some(resume);
         if let Some(joined) = &self.joined_text {
             self.joined_cursor = JoinedCursor::at(
@@ -842,7 +874,7 @@ impl Search {
         };
         let line_ending = doc.line_ending.as_str();
         let regex = matcher.template_regex();
-        let template = regex.map(|_| Replacement::new(&self.replacement, line_ending));
+        let template = regex.map(|regex| Replacement::new(&self.replacement, line_ending, regex));
         // 替换文字中的换行符按文档的换行符写入。
         let plain = normalize_newlines(&self.replacement, line_ending);
         let text = doc.text();
@@ -851,26 +883,19 @@ impl Search {
         }
         let mut edits = Vec::new();
 
-        // 跨行查找：在整篇文本上重新匹配，只替换 `ranges` 中仍恰好是匹配的位置；
-        // 大文件不支持正则的跨行查找，返回空结果。
-        if matcher.is_multiline() {
-            if text.rope().is_none() {
-                return edits;
-            }
-            let (joined, starts) = joined(text);
-            let mut found = Vec::new();
-            matcher.scan_joined(&joined, &starts, |m| {
-                found.push((m.range, m.bytes));
-                ControlFlow::Continue(())
-            });
-            for &range in ranges {
-                let Ok(i) = found.binary_search_by(|(r, _)| r.cmp(&range)) else {
+        // 待替换范围和实际匹配都按位置排列，核对完最后一个范围后即可停止查找。
+        let mut record = |content: &str, wanted: &mut &[(usize, usize)], range, bytes| {
+            while let Some((&target, next)) = wanted.split_first() {
+                if target > range {
+                    return ControlFlow::Continue(());
+                }
+                *wanted = next;
+                if target != range {
                     continue;
-                };
-                let (s, e) = found[i].1;
+                }
                 let inserted = match (regex, &template) {
                     (Some(regex), Some(template)) => {
-                        let Some(replaced) = regex.expand_at(&joined, (s, e), template) else {
+                        let Some(replaced) = regex.expand_at(content, bytes, template) else {
                             continue;
                         };
                         // 连接文本中的换行都是 `\n`，分组引用的跨行文字同样换成文档的换行符。
@@ -880,11 +905,19 @@ impl Search {
                 };
                 edits.push((range, inserted));
             }
+            ControlFlow::Break(())
+        };
+        let mut rest = ranges;
+        // 跨行查找在整篇文本上重新匹配。大文件不支持正则的跨行查找，返回空结果。
+        if matcher.is_multiline() {
+            if text.rope().is_some() && !rest.is_empty() {
+                let (joined, starts) = joined(text);
+                matcher.scan_joined(&joined, &starts, |m| {
+                    record(&joined, &mut rest, m.range, m.bytes)
+                });
+            }
             return edits;
         }
-        // 一行内的匹配：（在文档中的位置范围，在该行内的字节范围）。
-        let mut found: Vec<((usize, usize), (usize, usize))> = Vec::new();
-        let mut rest = ranges;
 
         while let Some(&(first, _)) = rest.first() {
             let line = text.line_of(first);
@@ -894,35 +927,18 @@ impl Search {
                 .iter()
                 .take_while(|r| r.0 <= line_end.max(first))
                 .count();
-            let (here, next) = rest.split_at(count);
+            let (mut here, next) = rest.split_at(count);
             rest = next;
 
-            let content = text.line_content(line).slice().to_string();
+            let content = text.line_content(line);
+            let content = std::borrow::Cow::<str>::from(content.slice());
             let bytes = content.as_bytes();
             let (mut byte, mut pos) = (0, line_start);
-            found.clear();
             let _ = matcher.find_all(&content, |s, e| {
                 let start = pos + count_chars(&bytes[byte..s]);
                 (byte, pos) = (e, start + count_chars(&bytes[s..e]));
-                found.push(((start, pos), (s, e)));
-                ControlFlow::Continue(())
+                record(&content, &mut here, (start, pos), (s, e))
             });
-
-            for &range in here {
-                let Ok(i) = found.binary_search_by(|(r, _)| r.cmp(&range)) else {
-                    continue;
-                };
-                let inserted = match (regex, &template) {
-                    (Some(regex), Some(template)) => {
-                        let Some(replaced) = regex.expand_at(&content, found[i].1, template) else {
-                            continue;
-                        };
-                        with_line_ending(replaced, line_ending)
-                    }
-                    _ => plain.to_string(),
-                };
-                edits.push((range, inserted));
-            }
         }
 
         edits

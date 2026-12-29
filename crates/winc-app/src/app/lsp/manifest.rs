@@ -129,7 +129,7 @@ impl App {
     }
 
     /// 文档是否按插件清单处理。
-    pub(super) fn is_manifest(&self, id: DocumentId) -> bool {
+    pub(in crate::app) fn is_manifest(&self, id: DocumentId) -> bool {
         self.lsp.manifests.docs.contains_key(&id)
             || self.lsp_enabled()
                 && self
@@ -235,12 +235,15 @@ impl App {
         let rope = doc.text().rope()?;
         let head = rope.char_to_byte(doc.selection.head);
         let text = rope.to_string();
+        let servers = self.lsp_choices();
         let completion = if let Some(kind) = doc.path.as_deref().and_then(|p| self.config_kind(p)) {
-            kind.complete(
-                &text,
-                head,
-                winc_lsp::SERVERS.iter().map(|server| server.name),
-            )?
+            let mut names: Vec<&str> = Vec::new();
+            for server in &servers {
+                if !names.contains(&server.name.as_str()) {
+                    names.push(&server.name);
+                }
+            }
+            kind.complete(&text, head, names.into_iter())?
         } else {
             authoring::complete(&text, head)?
         };
@@ -250,7 +253,7 @@ impl App {
     }
 
     /// 路径是否为已安装插件或已登记开发插件目录中的清单。
-    fn manifest_location(&self, path: &Path) -> bool {
+    pub(in crate::app) fn manifest_location(&self, path: &Path) -> bool {
         let Some(folder) = path.parent() else {
             return false;
         };
@@ -261,7 +264,7 @@ impl App {
     }
 }
 
-fn named_manifest(path: &Path) -> bool {
+pub(in crate::app) fn named_manifest(path: &Path) -> bool {
     path.file_name() == Some(OsStr::new(MANIFEST_FILE))
 }
 
@@ -284,5 +287,6 @@ fn diagnostic(problem: &Problem) -> Diagnostic {
         source: Some(SOURCE_NAME.to_owned()),
         code: None,
         tags: Default::default(),
+        data: None,
     }
 }

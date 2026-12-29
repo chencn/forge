@@ -569,8 +569,7 @@ fn draw_file_row(
     let dir = file
         .path
         .parent()
-        .and_then(|d| list.root.and_then(|r| d.strip_prefix(r).ok()))
-        .map(|d| d.to_string_lossy().into_owned())
+        .and_then(|d| winc_backend::relative_lossy(d, list.root?))
         .filter(|d| !d.is_empty());
     // 树里所在的目录已经是上级的目录行，不再写；改过名时写原来的名字。
     let after = match (&file.from, file.change) {
@@ -601,7 +600,7 @@ fn draw_file_row(
     let place = (row, depth.unwrap_or(0), laid.end);
     let spill = row_base(app, frame, &list.lane, place, color, [RADIUS_ROW; 4], clip);
     let label_clip = label_clip(&list.lane, clip);
-    draw_file_icon(frame, p, (icon, cy), &name, label_clip);
+    draw_file_icon(frame, app, (icon, cy), &name, label_clip);
     draw_laid(app, frame, (&text, &laid, row), color, label_clip);
     if !laid.over {
         draw_stat(app, frame, file.lines, (stat_x, row), clip);

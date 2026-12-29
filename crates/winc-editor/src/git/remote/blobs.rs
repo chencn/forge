@@ -150,8 +150,9 @@ impl Git {
             text.into_bytes()
         };
         let all: Vec<&String> = blobs.iter().collect();
-        let mut command = git.command(repo);
+        let mut command = git.command_with(repo, true);
         crate::proxy::apply(&mut command);
+        no_sign_in_window(&mut command);
         command.args(plugin_fetch_args(allow_file));
         git.run_input(&mut command, input(&all), usize::MAX, cancel)?;
 

@@ -4,6 +4,7 @@ use super::*;
 
 pub(super) mod diagnostics;
 mod no_folder;
+pub(super) mod open_editors;
 pub(super) mod outline;
 pub(super) mod panel;
 pub(super) mod search_dialog;

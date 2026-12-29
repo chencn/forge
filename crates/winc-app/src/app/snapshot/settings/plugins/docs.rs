@@ -22,13 +22,7 @@ fn settle(app: &mut App) {
 }
 
 fn plugin_app(dir: &Path) -> App {
-    let mut app = app_with(dir, false);
-    app.config.plugins_enabled = Some(true);
-    app.receive_plugins(Some(Arc::new(PluginCatalog::load(
-        dir.join("plugins"),
-        &[],
-        || true,
-    ))));
+    let mut app = super::plugin_app(dir, &dir.join("plugins"));
     app.open_settings();
     app.settings_show_page(SettingsPage::Plugins);
     app

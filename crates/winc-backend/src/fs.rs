@@ -6,6 +6,7 @@
 //! 的 [`Metadata`] 表示：
 //! `std::fs::Metadata` 无法由远端的数据构造。
 
+mod bounded;
 mod change;
 mod dir;
 mod open;
@@ -13,13 +14,20 @@ mod save;
 #[cfg(test)]
 mod tests;
 
+pub use bounded::{
+    FileAccess, lexical_normalize, path_inside, relative_touches_git, resolve_nested, same_path,
+    save_bounded, strip_root_relative, touches_git,
+};
 pub use change::{
-    copy, copy_symlink, copy_watched, create_dir, create_dir_all, create_new, remove_all,
-    remove_file, rename, set_mode, write,
+    Destination, copy, copy_symlink, copy_watched, create_dir, create_dir_all, create_new,
+    remove_all, remove_file, rename, set_mode, write,
 };
 pub use dir::{Entry, ReadDir, read_dir};
 pub use open::{Handle, Opened, open};
-pub use save::{BeforeReplace, SaveError, SaveOptions, save};
+pub(crate) use save::save_local;
+pub use save::{
+    BeforeReplace, SaveError, SaveOptions, StagedSave, link_target, save, save_resolved,
+};
 
 /// 远端文件一次读取最多返回的字节数（1 MiB）；分块读取远端文件时每块取这一长度，往返次数最少。
 pub const MAX_READ: u32 = remote::MAX_READ;
@@ -209,6 +217,20 @@ pub fn metadata(path: impl AsRef<Path>) -> io::Result<Metadata> {
     }
 }
 
+/// 在远端主机上解析目录路径中的符号链接，返回对应的虚拟路径。
+///
+/// # Errors
+///
+/// 路径不在远端，连接失败或目录无法访问时返回错误。
+pub fn remote_directory(path: &Path) -> io::Result<PathBuf> {
+    let at = locate(path).ok_or(io::ErrorKind::InvalidInput)?;
+    let (meta, real, _) = remote::connection(&at.target)?.open(&at.path, 0)?;
+    if !meta.is_dir() {
+        return Err(io::ErrorKind::NotADirectory.into());
+    }
+    Ok(crate::virtual_path(&at.target, &real))
+}
+
 /// 返回 `path` 的文件信息，不跟随符号链接。
 ///
 /// # Errors
@@ -229,6 +251,15 @@ type Indexed = (usize, Vec<u8>);
 ///
 /// 远端路径由一次请求完成，不逐个往返。
 pub fn metadata_many<P: AsRef<Path>>(paths: &[P]) -> Vec<io::Result<Metadata>> {
+    lookup_many(paths, true)
+}
+
+/// 同 [`metadata_many`]，但不跟随符号链接。
+pub fn symlink_metadata_many<P: AsRef<Path>>(paths: &[P]) -> Vec<io::Result<Metadata>> {
+    lookup_many(paths, false)
+}
+
+fn lookup_many<P: AsRef<Path>>(paths: &[P], follow: bool) -> Vec<io::Result<Metadata>> {
     let mut results: Vec<Option<io::Result<Metadata>>> = Vec::new();
     // 远端的路径按主机分组，每个主机一次往返；本机的路径逐个取。
     let mut groups: Vec<(crate::Target, Vec<Indexed>)> = Vec::new();
@@ -236,8 +267,12 @@ pub fn metadata_many<P: AsRef<Path>>(paths: &[P]) -> Vec<io::Result<Metadata>> {
         let path = path.as_ref();
         match locate(path) {
             None => {
-                let found = std::fs::metadata(path).map(|m| Metadata::from(&m));
-                results.push(Some(found));
+                let found = if follow {
+                    std::fs::metadata(path)
+                } else {
+                    std::fs::symlink_metadata(path)
+                };
+                results.push(Some(found.map(|m| Metadata::from(&m))));
             }
             Some(at) => {
                 results.push(None);
@@ -250,7 +285,7 @@ pub fn metadata_many<P: AsRef<Path>>(paths: &[P]) -> Vec<io::Result<Metadata>> {
     }
     for (target, group) in groups {
         let remote: Vec<&[u8]> = group.iter().map(|(_, path)| path.as_slice()).collect();
-        let found = remote::connection(&target).and_then(|c| c.metadata_many(&remote));
+        let found = remote::connection(&target).and_then(|c| c.metadata_many(&remote, follow));
         match found {
             Ok(found) => {
                 for ((index, _), metadata) in group.iter().zip(found) {
@@ -314,9 +349,22 @@ pub fn exists(path: impl AsRef<Path>) -> bool {
 pub fn read(path: impl AsRef<Path>) -> io::Result<Vec<u8>> {
     let path = path.as_ref();
     match locate(path) {
-        None => std::fs::read(path),
+        None => check_readable(path).and_then(|()| std::fs::read(path)),
         Some(at) => remote::connection(&at.target)?.read(&at.path),
     }
+}
+
+/// 检查本机的 `path` 可以打开读取。Unix 上打开没有写入方的命名管道会一直等待，设备可能没有末尾，
+/// 因此除普通文件和目录以外都返回 [`io::ErrorKind::InvalidInput`]。
+fn check_readable(path: &Path) -> io::Result<()> {
+    if cfg!(unix) {
+        let meta = std::fs::metadata(path)?;
+        if !meta.is_file() && !meta.is_dir() {
+            let message = "not a regular file";
+            return Err(io::Error::new(io::ErrorKind::InvalidInput, message));
+        }
+    }
+    Ok(())
 }
 
 /// 读取 `path` 从 `offset` 起至多 `len` 字节，返回数据和是否已到文件末尾；`len` 超过 1 MiB 时
@@ -335,6 +383,7 @@ pub fn read_range(path: impl AsRef<Path>, offset: u64, len: u32) -> io::Result<(
     if let Some(at) = locate(path) {
         return remote::connection(&at.target)?.read_range(&at.path, offset, len);
     }
+    check_readable(path)?;
     let mut file = std::fs::File::open(path)?;
     file.seek(io::SeekFrom::Start(offset))?;
     let mut data = Vec::new();
@@ -352,7 +401,7 @@ pub fn read_range(path: impl AsRef<Path>, offset: u64, len: u32) -> io::Result<(
 pub fn read_to_string(path: impl AsRef<Path>) -> io::Result<String> {
     let path = path.as_ref();
     match locate(path) {
-        None => std::fs::read_to_string(path),
+        None => check_readable(path).and_then(|()| std::fs::read_to_string(path)),
         Some(at) => {
             let bytes = remote::connection(&at.target)?.read(&at.path)?;
             String::from_utf8(bytes).map_err(|_| io::ErrorKind::InvalidData.into())

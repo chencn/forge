@@ -1,14 +1,14 @@
-//! 内置语言服务器的安装提示、终端任务和安装后的重新查找。
+//! 语言服务器的安装提示、终端任务和安装后的重新查找。
 
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use winc_backend::remote::{self, Host, Shell as HostShell};
 use winc_config::RunConfig;
-use winc_config::plugin::Platform;
+use winc_config::plugin::{Platform, Server, Servers};
 use winc_editor::format::{Formatter, LspInstall, ToolPlace};
 use winc_editor::shell::{Shell, VersionCheck};
 use winc_i18n::t;
-use winc_lsp::Server;
 
 use super::{Hub, Probe, ServerKey};
 use crate::app::plugins::program_platform;
@@ -16,8 +16,8 @@ use crate::app::terminal::run::RunEntry;
 use crate::app::{App, NoticeAction, NoticeKind, UserEvent};
 use winc_layout::Setting;
 
-/// 内置语言服务器的安装方式、执行目录和目标平台。
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// 语言服务器的安装方式、执行目录和目标平台。
+#[derive(Debug, Clone, PartialEq)]
 pub struct Install {
     pub(super) recipe: LspInstall,
     dir: PathBuf,
@@ -31,12 +31,13 @@ impl Install {
     /// 在用户主目录运行，避免加载项目内的工具配置。
     pub(super) fn find(
         formatter: &Formatter,
+        servers: &Servers,
         root: &Path,
         language: &str,
         command: Option<&str>,
     ) -> Option<Box<Self>> {
         let platform = program_platform(Some(root))?;
-        let recipe = formatter.lsp_install(root, language, command, platform)?;
+        let recipe = formatter.lsp_install(servers, root, language, command, platform)?;
         let place = ToolPlace::of(root);
         let dir = if recipe.available() {
             place.home_dir(root)?
@@ -68,7 +69,7 @@ impl Install {
     }
 
     fn detail(&self) -> String {
-        let command = self.recipe.command;
+        let command = &self.recipe.command;
         if ToolPlace::of(&self.dir) == ToolPlace::Local {
             return command.to_owned();
         }
@@ -77,29 +78,35 @@ impl Install {
     }
 
     fn run_config(&self) -> Option<RunConfig> {
-        let mut words = self.recipe.command.split_ascii_whitespace();
+        let mut words = winc_config::split_tool_command(&self.recipe.command, None)
+            .ok()?
+            .into_iter();
         Some(RunConfig {
             name: self.label(),
-            command: words.next()?.to_owned(),
-            args: words.map(str::to_owned).collect(),
+            command: words.next()?,
+            args: words.collect(),
             cwd: None,
             env: self
                 .cmd_path
                 .iter()
                 .map(|path| ("PATH".to_owned(), path.clone()))
                 .collect(),
+            ..RunConfig::default()
         })
     }
 
     fn label(&self) -> String {
-        t!("lsp-install-server", server = self.recipe.server.name)
+        t!(
+            "lsp-install-server",
+            server = self.recipe.server.name.as_str()
+        )
     }
 
     fn action(self: Box<Self>, enable_terminal: bool) -> NoticeAction {
         let label = if enable_terminal {
             t!(
                 "lsp-install-enable-terminal",
-                server = self.recipe.server.name
+                server = self.recipe.server.name.as_str()
             )
         } else {
             self.label()
@@ -115,14 +122,16 @@ impl Install {
 /// 安装命令成功退出后在原主机上查找服务器的结果。
 #[derive(Debug)]
 pub struct Installed {
-    server: &'static Server,
+    server: Arc<Server>,
     place: ToolPlace,
     program: Option<PathBuf>,
 }
 
 impl Installed {
-    fn check(shell: &Shell, server: &'static Server, dir: &Path) -> Self {
-        let check = shell.check_lsp(server.languages[0], dir, Some(&server.command_line()));
+    fn check(shell: &Shell, server: Arc<Server>, dir: &Path) -> Self {
+        let servers = Servers::new(vec![Arc::clone(&server)]);
+        let language = server.languages.first().map_or("", String::as_str);
+        let check = shell.check_lsp(&servers, language, dir, Some(&server.line));
         Self {
             server,
             place: ToolPlace::of(dir),
@@ -153,7 +162,7 @@ impl Installed {
                     .is_some_and(|plan| plan.recipe.server == self.server)
             })
             || self.server.auto
-                && self.server.languages.contains(&probe.language)
+                && self.server.languages.iter().any(|id| id == probe.language)
                 && probe.configured.is_none()
                 && probe.keys().next().is_none()
     }
@@ -162,20 +171,11 @@ impl Installed {
 impl App {
     /// 各窗口共用按服务器和主机区分的安装提示记录。
     fn first_lsp_install_offer(&self, install: &Install) -> bool {
-        let server = install.recipe.server.name;
+        let server = &install.recipe.server.name;
         let mut asked = self.link.shared.lsp_asked.borrow_mut();
         let record = match ToolPlace::of(&install.dir) {
             ToolPlace::Local => format!("install:{server}:local"),
-            ToolPlace::Remote(target) => format!("install:{server}:ssh:{}", target.as_str()),
-            ToolPlace::Wsl(distro) => {
-                let record = format!("install:{server}:wsl:{distro}");
-                if asked.contains(&record)
-                    || asked.iter().any(|old| old.eq_ignore_ascii_case(&record))
-                {
-                    return false;
-                }
-                record
-            }
+            ToolPlace::Remote(target) => format!("install:{server}:remote:{}", target.as_str()),
         };
         asked.insert(record)
     }
@@ -275,13 +275,6 @@ impl App {
             self.settings_toggle(Setting::TerminalModule);
         }
         self.close_lsp_installs(|offered| offered == &install);
-        let Some(index) = winc_lsp::SERVERS
-            .iter()
-            .position(|s| s == install.recipe.server)
-            .and_then(|i| u8::try_from(i).ok())
-        else {
-            return;
-        };
         let Some(config) = install.run_config() else {
             return;
         };
@@ -291,23 +284,24 @@ impl App {
             detected: false,
             plugin: None,
             debug: false,
-            install: Some(index),
+            code: false,
+            install: Some(install.recipe.server),
         });
     }
 
-    /// 安装命令正常退出后重新查询原主机。
+    /// 安装命令正常退出后刷新查找程序所用的 `PATH`，再重新查询原主机。
     /// 发起安装的文档已关闭时仍查询。
-    pub(in crate::app) fn recheck_lsp_install(&mut self, index: u8, dir: PathBuf) {
-        let Some(server) = winc_lsp::SERVERS.get(usize::from(index)) else {
-            return;
-        };
+    pub(in crate::app) fn recheck_lsp_install(&mut self, server: Arc<Server>, dir: PathBuf) {
         let Some(proxy) = self.link.proxy.clone() else {
             return;
         };
-        let shell = self.format.formatter.shell().clone();
+        let formatter = self.format.formatter.clone();
         winc_editor::background::spawn_blocking(move || {
+            formatter.refresh_programs(&ToolPlace::of(&dir));
             let _ = proxy.send_event(UserEvent::LspInstallChecked(Installed::check(
-                &shell, server, &dir,
+                formatter.shell(),
+                server,
+                &dir,
             )));
         });
     }
@@ -328,7 +322,7 @@ impl App {
         if !result.ready() {
             self.notify(
                 NoticeKind::Warning,
-                t!("lsp-install-path", server = result.server.name),
+                t!("lsp-install-path", server = result.server.name.as_str()),
             );
             return;
         }
@@ -345,7 +339,7 @@ impl App {
                 }
                 let language = doc.highlighter.language().id;
                 let pending = self.lsp.pending.get(&doc.id).filter(|pending| {
-                    result.server.languages.contains(&language)
+                    result.server.languages.iter().any(|id| id == language)
                         && pending.path == *path
                         && pending.language == language
                 });
@@ -379,6 +373,12 @@ impl App {
     }
 }
 
+/// Go 的清单中的 gopls。
+#[cfg(test)]
+fn gopls() -> Arc<Server> {
+    (super::catalog::sample().named("gopls").next().cloned()).unwrap()
+}
+
 #[cfg(test)]
 #[test]
 fn standalone_settings_routes_install_to_its_editor_window() {
@@ -402,9 +402,9 @@ fn standalone_settings_routes_install_to_its_editor_window() {
     app.set_lsp_settings_context(Some((editor, dir.clone())));
     let install = Install {
         recipe: LspInstall {
-            server: winc_lsp::servers_for("go").next().unwrap(),
-            via: "true",
-            command: "true",
+            server: gopls(),
+            via: "true".into(),
+            command: "true".into(),
             status: winc_editor::format::LspInstallStatus::Available,
         },
         platform: program_platform(Some(&dir)).unwrap(),
@@ -455,9 +455,9 @@ fn an_install_notice_does_not_follow_a_renamed_document() {
     let id = app.editor.active().unwrap().id;
     let install = Install {
         recipe: LspInstall {
-            server: winc_lsp::servers_for("go").next().unwrap(),
-            via: "true",
-            command: "true",
+            server: gopls(),
+            via: "true".into(),
+            command: "true".into(),
             status: LspInstallStatus::Available,
         },
         platform: program_platform(Some(&dir)).unwrap(),
@@ -477,11 +477,12 @@ fn an_install_notice_does_not_follow_a_renamed_document() {
             epoch: 0,
             start: false,
             navigated: false,
+            fallback_root: false,
             missing: None,
             selection_warning: None,
             servers: vec![Found {
                 server: Err("fixture".into()),
-                vue: false,
+                paired: false,
                 reuse: None,
                 project: false,
                 install: Some(Box::new(install.clone())),
@@ -492,7 +493,10 @@ fn an_install_notice_does_not_follow_a_renamed_document() {
     app.post_lsp_install(NoticeKind::Info, "fixture".into(), Box::new(install));
     let notice = app.notices.top().unwrap().id;
     std::fs::rename(&path, &renamed).unwrap();
-    app.paths_moved(&path, &renamed);
+    app.paths_moved(
+        &path,
+        &winc_backend::fs::Destination::unchanged(renamed.clone()),
+    );
     assert_eq!(app.editor.active().unwrap().path.as_ref(), Some(&renamed));
     // 关闭终端后，有效的旧按钮只会再次提示开启终端，不会执行命令。
     app.config.terminal_enabled = Some(false);
@@ -527,7 +531,7 @@ fn a_ready_install_refreshes_every_window_on_its_host() {
     let owner = winc.add_detached(blank());
     let locals = [winc.add_detached(blank()), winc.add_detached(blank())];
     let remote = winc.add_detached(blank());
-    let server = winc_lsp::servers_for("go").next().unwrap();
+    let server = gopls();
     let mut delayed = None;
     for (i, key) in locals.into_iter().enumerate() {
         let path = dir.join(format!("main{i}.go"));
@@ -551,6 +555,7 @@ fn a_ready_install_refreshes_every_window_on_its_host() {
                         start: old.start,
                         epoch: old.epoch,
                     },
+                    waiting: false,
                 },
             );
             delayed = Some((key, ticket, old));
@@ -562,9 +567,9 @@ fn a_ready_install_refreshes_every_window_on_its_host() {
     app.set_lsp_settings_context(Some((remote, remote_dir.clone())));
     let install = Install {
         recipe: LspInstall {
-            server,
-            via: "true",
-            command: "true",
+            server: Arc::clone(&server),
+            via: "true".into(),
+            command: "true".into(),
             status: LspInstallStatus::Available,
         },
         platform: program_platform(Some(&dir)).unwrap(),
@@ -577,12 +582,12 @@ fn a_ready_install_refreshes_every_window_on_its_host() {
     );
     app.post_lsp_install(NoticeKind::Info, "fixture".into(), Box::new(install));
 
-    let program = bin.join(server.name);
+    let program = bin.join(&server.name);
     let shell = Shell::with_vars(vars);
     winc_backend::testing::write_script(&program, "#!/bin/sh\nexit 1\n");
-    assert!(!Installed::check(&shell, server, &dir).ready());
+    assert!(!Installed::check(&shell, Arc::clone(&server), &dir).ready());
     winc_backend::testing::write_script(&program, "#!/bin/sh\nprintf 'gopls fixture\\n'\n");
-    let ready = Installed::check(&shell, server, &dir);
+    let ready = Installed::check(&shell, Arc::clone(&server), &dir);
     assert!(ready.ready());
     winc.app(owner).window.hidden = true;
     winc.settle_for_test();
@@ -655,9 +660,11 @@ fn successful_install_retries_an_approved_server_that_failed_to_start() {
             trace.display()
         ),
     );
-    let server = winc_lsp::servers_for("rust")
-        .find(|server| server.name == "rust-analyzer")
-        .unwrap();
+    let server = (super::catalog::sample()
+        .named("rust-analyzer")
+        .next()
+        .cloned())
+    .unwrap();
     let installed = Installed::check(app.format.formatter.shell(), server, &dir);
     assert!(installed.ready());
     app.lsp_installed(&installed);

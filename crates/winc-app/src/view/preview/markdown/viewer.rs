@@ -6,12 +6,13 @@
 
 use std::collections::{HashMap, HashSet};
 
-use cpui_render::{Color, Font, Frame, Rect, Stroke};
+use cpui_render::{Font, Frame, Rect};
 
 use super::body_size;
 use crate::app::App;
 use crate::app::preview::markdown::{DiagramLaid, DiagramTool, DiagramView, MAX_ZOOM, MIN_ZOOM};
 use crate::icons;
+use crate::view::preview::typeset_items::draw_typeset_items;
 use winc_theme::{PROSE_FONT, Palette, RADIUS_POPUP};
 use winc_typeset::{Colors, Cx, Env, Item, Memo};
 
@@ -71,7 +72,7 @@ pub(in crate::view) fn draw_diagram_view(app: &mut App, frame: &mut Frame<'_>) {
         let (w, h) = laid.size;
         let left = (area.x + (area.w - w) / 2.0 + view.pan.0).round();
         let top = (area.y + (area.h - h) / 2.0 + view.pan.1).round();
-        draw_items(frame, &laid.items, (left, top), p.editor_bg, area);
+        draw_typeset_items(frame, &laid.items, (left, top), p.editor_bg, area);
     }
     draw_toolbar(app, frame, p, &mut view, area);
     app.preview.markdown.diagram = Some(view);
@@ -188,70 +189,6 @@ fn lay_diagram(
         depth: 0,
     };
     cx.diagram_alone(source, zoom, narrow, env)
-}
-
-/// 以 `(left, top)`（窗口坐标）为图的左上角绘制各项，跳过与 `clip` 不相交的项。
-///
-/// 与页面底色 `page` 同色的填充属于页面（连线文字的底色），背景图同样透出。
-fn draw_items(
-    frame: &mut Frame<'_>,
-    items: &[Item],
-    (left, top): (f32, f32),
-    page: Color,
-    clip: Rect,
-) {
-    for item in items {
-        let (y0, y1) = item.span_y();
-        if top + y1 < clip.y || top + y0 > clip.bottom() {
-            continue;
-        }
-        match item {
-            Item::Text {
-                x,
-                baseline,
-                text,
-                font,
-                color,
-                ..
-            } => {
-                text.draw(frame, *font, (left + x, top + baseline), *color, clip);
-            }
-            Item::Fill {
-                rect,
-                color,
-                radius,
-            } => {
-                let r = Rect::new(left + rect.x, top + rect.y, rect.w, rect.h);
-                if *color == page {
-                    frame.surface_clipped(r, *radius, *color, clip);
-                } else {
-                    frame.rect_clipped(r, *radius, *color, clip);
-                }
-            }
-            Item::Corners { rect, color, radii } => {
-                let r = Rect::new(left + rect.x, top + rect.y, rect.w, rect.h);
-                frame.rect_clipped(r, *radii, *color, clip);
-            }
-            Item::Path {
-                strokes,
-                width,
-                color,
-                ..
-            } => {
-                let moved: Vec<Stroke> = strokes
-                    .iter()
-                    .map(|&s| winc_typeset::shift(s, left, top))
-                    .collect();
-                frame.stroke(&moved, *width, *color, clip);
-            }
-            Item::Polygon { points, color, .. } => {
-                let moved: Vec<(f32, f32)> =
-                    points.iter().map(|&(x, y)| (x + left, y + top)).collect();
-                frame.polygon(&moved, *color, clip);
-            }
-            _ => {}
-        }
-    }
 }
 
 /// 绘制右上角的工具栏：缩小、当前倍数（点击后恢复适应倍数）、放大、关闭；按钮位置记入

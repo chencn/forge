@@ -5,8 +5,30 @@ use super::*;
 /// 菜单所作用的目标：右键点击的位置，或弹出菜单的按钮。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum MenuTarget {
+    /// 菜单打开时的文档、预览提供者和选中项。
+    PreviewProviders(
+        DocumentId,
+        std::sync::Arc<[(Option<crate::app::plugins::file_pages::FilePage>, String)]>,
+        Option<usize>,
+    ),
+    /// 页面文字所在的标签和可选的输入框内容版本。
+    PageCopy(DocumentId, Option<u64>),
+    /// 插件页面上右键点中的图片。
+    PageImage(DocumentId, crate::app::plugins::pages::MediaSource),
+    /// 插件页面下拉菜单的标签、标识、打开时的选项、可选分组名和选中项。
+    PageSelect(
+        DocumentId,
+        String,
+        std::sync::Arc<[String]>,
+        Option<std::sync::Arc<[Option<String>]>>,
+        Option<u16>,
+    ),
+    /// 点击插件的标注后弹出的菜单。
+    PluginNotes(std::sync::Arc<crate::app::plugins::code::NoteMenu>),
     /// 插件列表顶部的「添加插件」菜单。
     InstallPlugin,
+    /// 插件列表顶部的分类筛选菜单。
+    PluginCategory,
     /// 已安装的插件目录。
     Plugin(PathBuf),
     /// 社区插件列表中的一项。
@@ -23,6 +45,8 @@ pub enum MenuTarget {
     SearchDock(usize),
     /// 文件树下方大纲的标题行。
     OutlineHeader,
+    /// 文件树下方插件收缩栏的标题行。
+    SectionHeader,
     /// 文件树中的一项，`None` 表示空白处，即根目录。
     Tree(Option<PathBuf>),
     /// 标签栏中的一个标签。
@@ -41,6 +65,8 @@ pub enum MenuTarget {
     Diff(DocumentId, bool),
     /// 差异标签中两侧的行号栏、逐行追溯一栏。
     DiffGutter(DocumentId),
+    /// 逐行追溯一栏中已提交的一行。
+    Blame(Box<crate::app::git::blame::BlamedLine>),
     /// 侧栏顶部的项目名。
     Project,
     /// 最近目录或文件的一行。
@@ -67,7 +93,7 @@ pub enum MenuTarget {
     StartupView,
     /// 设置的 Git 页中的「拉取方式」。
     PullMode,
-    /// 设置的 AI 页中的「接口协议」。
+    /// 设置的 Git 页中的「接口协议」。
     AiProtocol,
     /// 设置页的「日志位置」。
     LogPlacement,
@@ -91,7 +117,7 @@ pub enum MenuTarget {
     Zoom,
     /// 设置的外观页中的「背景图片」。
     BackgroundImage,
-    /// 设置的 AI 页中的「提交信息提示词」。
+    /// 设置的 Git 页中的「提交信息提示词」。
     CommitPrompt,
     /// 设置的外观页中的「背景显示方式」。
     BackgroundFit,
@@ -127,8 +153,6 @@ pub enum MenuTarget {
     Tool(Task, &'static str),
     /// 设置的语言服务器页中一种语言（语言 id）的第几个服务器（从 0 起，0 为主服务器）。
     LspServer(&'static str, usize),
-    /// 设置的语言服务器页中「服务器」一组下面的「添加语言…」。
-    AddLspLanguage,
     /// 状态栏中一个文档的缩进。
     Indent(DocumentId),
     /// 状态栏中一个文档的行尾。
@@ -167,6 +191,8 @@ pub enum MenuTarget {
     PluginOverflow,
     /// 标签栏最右端「⌄」弹出的标签列表。
     TabList,
+    /// 表格预览底栏左侧列表按钮弹出的全部工作表/数据表列表。
+    TableSheets,
     /// 编辑区有终端时标签栏的「+」弹出的菜单：新建文件、新建终端。
     NewTab,
     /// 右键点击标签栏「+」按钮：新建文件、打开文件/目录、最近打开的文件等。
@@ -193,6 +219,10 @@ pub enum MenuTarget {
     MavenTools,
     /// 终端面板标签栏上可选的 shell。
     TerminalShells,
+    /// 辅助栏右上角「⋯」更多菜单：所在的停靠面板和当前显示的辅助标签。
+    TerminalMore(crate::app::terminal::Dock, Option<crate::app::AuxTab>),
+    /// 右侧窄栏竖向模式下顶栏左侧弹出的终端会话列表。
+    TerminalPicker,
     /// 弹出菜单时的仓库和选区，后续刷新不改变命令目标。
     CommitFile(PathBuf, Vec<PathBuf>),
     /// 提交视图改动列表里的一个分组标题行（勾选式下管理自定义变更列表）：仓库根目录与分组。
@@ -228,8 +258,8 @@ pub enum MenuTarget {
     HistoryCommit(String),
     /// 日志详情（或比较）里改动的一个文件：文件列表里的下标和文件的路径。
     LogFile(usize, PathBuf),
-    /// 终端标签栏上的一个标签（编号）。
-    TerminalTab(u16),
+    /// 终端标签栏上的一个标签（编号），第二项为真时是竖向列表中拆分出的一个终端。
+    TerminalTab(u16, bool),
     /// 右键点着的终端编号和命令块编号，菜单打开后不随当前焦点改变。
     Terminal(u16, Option<u32>),
     /// 全局搜索结果里的一行：文件的路径和该文件中第几处匹配（`None` 是文件行），和

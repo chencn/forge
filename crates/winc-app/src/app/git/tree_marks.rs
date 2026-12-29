@@ -107,10 +107,13 @@ impl GitState {
         self.other_marks.marks.borrow().get(path).copied()
     }
 
-    /// 返回列出的仓库中除当前仓库 `root` 以外、包含 `paths` 中某个路径的仓库。
+    /// 返回列出的仓库中除当前仓库 `root` 以外、包含 `paths` 中某个未被忽略的路径的仓库。
     pub(super) fn other_repositories_of(&self, paths: &[PathBuf], root: &Path) -> Vec<PathBuf> {
         (self.repositories.iter())
-            .filter(|repo| *repo != root && paths.iter().any(|path| path.starts_with(repo)))
+            .filter(|repo| {
+                let changed = |path: &PathBuf| path.starts_with(repo) && !self.is_ignored(path);
+                *repo != root && paths.iter().any(changed)
+            })
             .cloned()
             .collect()
     }

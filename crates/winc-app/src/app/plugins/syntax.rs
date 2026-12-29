@@ -272,6 +272,25 @@ impl App {
         Some(&self.plugins.as_ref()?.syntax.as_ref()?.registry)
     }
 
+    /// 插件和项目的插件设置都已加载时，按本窗口可用的语言重新判断配置中的语言。
+    pub(super) fn refresh_config_languages(&mut self) {
+        let languages = match &self.plugins {
+            None => winc_syntax::languages(),
+            Some(plugins)
+                if plugins.catalog.is_some()
+                    && plugins
+                        .project
+                        .as_ref()
+                        .is_none_or(|project| project.loaded) =>
+            {
+                plugins.active.files.languages()
+            }
+            Some(_) => return,
+        };
+        let ids = languages.iter().map(|language| language.id).collect();
+        self.config_languages_changed(ids);
+    }
+
     pub(in crate::app) fn plugin_syntax_changed(&mut self) {
         if self.plugin_registry().is_none() {
             return;

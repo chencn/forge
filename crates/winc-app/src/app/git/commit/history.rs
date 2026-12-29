@@ -1,9 +1,8 @@
 //! 提交视图中的提交历史：改动列表下面一组可以收起的行，列出当前分支与上游最近的提交和提交图。
 //!
 //! 尚未推送、尚未拉取的提交带有标记。悬停显示提交的详情卡片，点击在预览标签中依次显示该提交的
-//! 全部更改，双击在日志中选中该提交，右键弹出提交菜单。行数多于 [`HISTORY_ROWS`] 时在组内滚动；更早
-//! 的提交在日志中查看。提交在后台读取，`HEAD`、上游或引用变化后重新读取，提交视图不可见时推迟到
-//! 下次显示。
+//! 全部更改，双击在日志中选中该提交，右键弹出提交菜单。露不出的行在组内滚动，更早的提交在日志中
+//! 查看。提交在后台读取，`HEAD`、上游或引用变化后重新读取，提交视图不可见时推迟到下次显示。
 
 use winc_editor::git::Commit;
 use winc_editor::git::recent::{Recent, Side};
@@ -17,7 +16,7 @@ use crate::app::{Hover, NoticeKind};
 mod card;
 pub(crate) use card::{CardState, CommitCard};
 
-/// 提交历史一组展开时最多露出的行数（行），更多的行在组内滚动。
+/// 提交历史一组自动高度时最多露出的行数（行），更多的行在组内滚动。
 ///
 /// 取自调参：展开时连同标题约 225 逻辑像素，在 800 逻辑像素高的侧栏中不超过三分之一，
 /// 改动列表仍占主要的高度。
@@ -113,10 +112,8 @@ pub(crate) struct History {
     running: bool,
     /// 引用的版本：分支、标签变化时加 1，提交上的引用随之重新读取。
     refs: u64,
-    /// 展开状态和高度的过渡，默认展开。
+    /// 展开状态、拖动高度、滚动和高度的过渡，默认展开。
     pub(crate) drawer: Drawer,
-    /// 组内滚动的距离（逻辑像素）。
-    pub(crate) scroll: f32,
     /// 这一组是因为显示了 Git 面板才收起的：面板隐藏时重新展开；期间手动展开、收起后清除。
     folded_for_panel: bool,
     /// `recent` 的版本，每换一次加 1。
@@ -138,7 +135,6 @@ impl Default for History {
             running: false,
             refs: 0,
             drawer: Drawer::new(true),
-            scroll: 0.0,
             folded_for_panel: false,
             version: 0,
             drawn: 0,
@@ -155,6 +151,7 @@ impl History {
         History {
             drawer: Drawer {
                 motion: None,
+                scroll: 0.0,
                 ..self.drawer
             },
             folded_for_panel: self.folded_for_panel,
@@ -226,7 +223,7 @@ impl App {
         self.track_history_card();
         let (settled, clock) = (self.history_settled_height(), self.section_clock());
         self.git.commit.history.drawer.track(settled, clock);
-        let scroll = self.git.commit.history.scroll;
+        let scroll = self.git.commit.history.drawer.scroll;
         self.set_pane_scroll(ScrollTarget::CommitHistory, scroll);
     }
 
@@ -319,9 +316,13 @@ impl App {
         history.drawer.height(self.history_settled_height())
     }
 
-    /// 返回提交历史一组展开时露出的行数，不多于 [`HISTORY_ROWS`]。
-    fn history_open_rows(&self) -> usize {
-        self.history_line_count().min(HISTORY_ROWS)
+    /// 返回提交历史一组展开时标题下面各行所占的高度（逻辑像素）：拖动设定的高度，未拖动时
+    /// 不多于 [`HISTORY_ROWS`] 行。
+    fn history_open_span(&self) -> f32 {
+        (self.git.commit.history.drawer.custom_height).map_or_else(
+            || self.history_line_count().min(HISTORY_ROWS) as f32 * COMMIT_ROW,
+            |height| (height - DRAWER_CLOSED).max(0.0),
+        )
     }
 
     /// 返回 [`App::history_lines`] 的行数，不排出各行。
@@ -333,12 +334,12 @@ impl App {
     }
 
     /// 返回提交历史一组不在过渡中时的高度（逻辑像素）。
-    fn history_settled_height(&self) -> f32 {
+    pub(super) fn history_settled_height(&self) -> f32 {
         if self.git.commit.history.recent.is_none() {
             return 0.0;
         }
         if self.git.commit.history.drawer.open {
-            DRAWER_CLOSED + self.history_open_rows() as f32 * COMMIT_ROW
+            DRAWER_CLOSED + self.history_open_span()
         } else {
             DRAWER_CLOSED
         }
@@ -346,18 +347,18 @@ impl App {
 
     /// 返回提交历史一组标题上箭头的角度比例，见 [`Drawer::chevron`]。
     pub(crate) fn history_chevron(&self) -> f32 {
-        let span = self.history_open_rows() as f32 * COMMIT_ROW;
+        let span = self.history_open_span();
         let history = &self.git.commit.history;
         history.drawer.chevron(self.history_settled_height(), span)
     }
 
-    /// 返回组内最大的滚动距离（逻辑像素）：各行的总高度减去露出的高度，露出的行数受
-    /// [`HISTORY_ROWS`] 和侧栏的高度限制。
+    /// 返回组内最大的滚动距离（逻辑像素）：各行的总高度减去露出的高度，露出的高度受
+    /// [`App::history_open_span`] 和侧栏的高度限制。
     ///
-    /// 收起和过渡中按展开时露出的行数算：收起的过渡中各行不跳回顶部，再展开时停在原来的位置。
+    /// 收起和过渡中按展开时露出的高度算：收起的过渡中各行不跳回顶部，再展开时停在原来的位置。
     pub(crate) fn history_max_scroll(&self) -> f32 {
         let lines = self.history_line_count();
-        let mut shown = lines.min(HISTORY_ROWS) as f32 * COMMIT_ROW;
+        let mut shown = self.history_open_span();
         let history = &self.git.commit.history;
         if history.drawer.open && history.drawer.motion.is_none() {
             shown = shown.min(self.history_rows_area().map_or(shown, |rows| rows.h));

@@ -341,6 +341,8 @@ pub struct Listing {
     pub paths: Vec<String>,
     /// 收录的层数；为 `None` 时不限。
     pub layers: Option<usize>,
+    /// 只查看一个目录时收录的文件数上限，超过时按层截断（见 [`files`]）。为 `None` 时不限。
+    pub limit: Option<usize>,
     /// 排除的条目。
     pub exclude: Exclusion,
 }
@@ -352,6 +354,8 @@ impl Listing {
         out.bytes(&self.root)
             .flag(self.layers.is_some())
             .u64(self.layers.unwrap_or(0) as u64)
+            .flag(self.limit.is_some())
+            .u64(self.limit.unwrap_or(0) as u64)
             .texts(&self.paths);
         self.exclude.encode(&mut out);
         out.0
@@ -367,6 +371,8 @@ impl Listing {
         let root = input.bytes()?.to_vec();
         let limited = input.flag()?;
         let layers = input.usize()?;
+        let capped = input.flag()?;
+        let limit = input.usize()?;
         let paths = input.texts()?;
         let exclude = Exclusion::decode(&mut input)?;
         input.finish()?;
@@ -374,6 +380,7 @@ impl Listing {
             root,
             paths,
             layers: limited.then_some(layers),
+            limit: capped.then_some(limit),
             exclude,
         })
     }
@@ -381,6 +388,9 @@ impl Listing {
 
 /// 服务进程的 [`FILES`]：按标准输入 `input` 中的 [`Listing`] 查看各个路径，每个路径一条结果，按
 /// 顺序写到 `output`（见 [`read_probe`]）。
+///
+/// 给出 [`Listing::limit`] 时，查看的目录下的文件超过上限就只收录浅层，整层整层地收，与本机
+/// 按层遍历的规则相同。结果之后多写一条收录的层数（见 [`read_layers`]）。
 ///
 /// # Errors
 ///
@@ -391,12 +401,18 @@ pub fn files(input: &[u8], output: &mut (dyn Write + Send)) -> io::Result<()> {
     let listing = Listing::decode(input)?;
     listing.exclude.apply()?;
     let root = winc_backend::host_path::native(&listing.root)?;
-    let found = crate::walk::probe(
+    let mut found = crate::walk::probe(
         &root,
         &listing.paths,
         listing.layers,
         &AtomicBool::new(false),
     );
+    let layers = match (listing.limit, found.as_mut_slice()) {
+        (Some(limit), [Probe::Dir { files, dirs }]) => {
+            crate::walk::cut_layers(files, dirs, limit).or(listing.layers)
+        }
+        _ => listing.layers,
+    };
     let mut output = io::BufWriter::new(output);
     for probe in &found {
         let mut out = Encoder::default();
@@ -409,7 +425,27 @@ pub fn files(input: &[u8], output: &mut (dyn Write + Send)) -> io::Result<()> {
         };
         frame(&mut output, &out.0)?;
     }
+    if listing.limit.is_some() {
+        let mut out = Encoder::default();
+        out.flag(layers.is_some()).u64(layers.unwrap_or(0) as u64);
+        frame(&mut output, &out.0)?;
+    }
     output.flush()
+}
+
+/// 读出服务进程的 [`FILES`] 在各条结果之后写出的收录的层数（给出 [`Listing::limit`] 时才有），
+/// 为 `None` 时全部收录。
+///
+/// # Errors
+///
+/// 读取失败时返回对应的 `io::Error`，数据不合格式或不完整时返回 [`io::ErrorKind::InvalidData`]。
+pub fn read_layers(input: &mut impl Read) -> io::Result<Option<usize>> {
+    let body = unframe(input)?.ok_or_else(invalid)?;
+    let mut input = Decoder(&body);
+    let limited = input.flag()?;
+    let layers = input.usize()?;
+    input.finish()?;
+    Ok(limited.then_some(layers))
 }
 
 /// 读出服务进程的 [`FILES`] 写出的下一条结果；数据在两条结果之间结束时返回 `None`。

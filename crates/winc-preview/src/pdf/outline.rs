@@ -45,16 +45,19 @@ pub fn outline(bytes: &[u8]) -> Vec<OutlineItem> {
     let Some(catalog) = file.resolve(file.trailer.get(b"Root")) else {
         return Vec::new();
     };
+    let Some(first @ Obj::Ref(..)) = file
+        .resolve(catalog.get(b"Outlines"))
+        .and_then(|outlines| outlines.get(b"First").cloned())
+    else {
+        return Vec::new();
+    };
     let reader = Reader {
         pages: page_numbers(&file, &catalog),
         file: &file,
         catalog: &catalog,
     };
     let mut items = Vec::new();
-    let first = file
-        .resolve(catalog.get(b"Outlines"))
-        .and_then(|outlines| outlines.get(b"First").cloned());
-    reader.siblings(first, 0, &mut items, &mut HashSet::new());
+    reader.siblings(Some(first), 0, &mut items, &mut HashSet::new());
     items
 }
 

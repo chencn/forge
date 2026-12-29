@@ -66,7 +66,10 @@ fn shared_command_shortcut_follows_the_compiler_setting() {
         assert_eq!(run.entry.plugin.unwrap().command.run.command, program);
     };
     check(&mut app, "gcc");
-    app.choose_plugin_value(Setting::PluginValue(0, 0, SettingType::Choice), 1);
+    app.choose_plugin_value(
+        Setting::PluginValue(0, 0, SettingType::Choice, SettingsPage::Plugins),
+        1,
+    );
     check(&mut app, "clang");
 
     app.config.plugins_active.insert(ID.into(), false);
@@ -76,5 +79,61 @@ fn shared_command_shortcut_follows_the_compiler_setting() {
     assert_eq!(rows.len(), 1);
     assert_eq!(rows[0].1.target.as_deref(), Some(TARGET));
     assert!(rows[0].1.title.ends_with("Compile File"));
+    delete_for_test(&dir).unwrap();
+}
+
+#[test]
+fn setting_rows_follow_their_when_conditions() {
+    const ID: &str = "acme.fim-settings";
+    let dir = search_folder("plugin-when-setting-rows");
+    let plugins = dir.join("plugins");
+    manifest(
+        &plugins,
+        "fim-settings",
+        r#"{
+            "id":"acme.fim-settings","name":"FIM Settings","version":"1.0.0",
+            "winc":">=0.2.0",
+            "contributes":{
+                "settings":[
+                    {"key":"provider","title":"Provider","type":"choice",
+                     "options":["local","remote"],"default":"local"},
+                    {"key":"localModel","title":"Local model","type":"string",
+                     "default":"","when":{"settings":{"provider":["local"]}}},
+                    {"key":"apiKey","title":"API key","type":"secret",
+                     "when":{"settings":{"provider":"remote"}}},
+                    {"key":"note","title":"Note","type":"string","default":"x"}
+                ]
+            }
+        }"#,
+    );
+    let mut app = app_with(&dir, false);
+    load(&mut app, &plugins, ID, &[]);
+    app.open_plugin_settings_local(0);
+
+    let row = |index, kind| Setting::PluginValue(0, index, kind, SettingsPage::Plugins);
+    let provider = row(0, SettingType::Choice);
+    let local = row(1, SettingType::String);
+    let api_key = row(2, SettingType::Secret);
+    let note = row(3, SettingType::String);
+    let rows = |app: &App| app.settings.listed.plugin_value_rows(0).collect::<Vec<_>>();
+    assert_eq!(rows(&app), [provider, local, note]);
+
+    app.set_plugin_value(local, Json::String("/tmp/model.gguf".into()));
+    app.settings.selected = local;
+    app.choose_plugin_value(provider, 1);
+    assert_eq!(rows(&app), [provider, api_key, note]);
+    assert_ne!(app.settings.selected, local);
+    assert_eq!(
+        app.config.plugins_settings[ID].get("localModel"),
+        Some(&Json::String("/tmp/model.gguf".into()))
+    );
+    // 被隐藏的本地设置在切回 local 后恢复，index 仍指向原设置项。
+    app.choose_plugin_value(provider, 0);
+    assert_eq!(rows(&app), [provider, local, note]);
+    assert_eq!(
+        app.plugin_value_text(local),
+        Some("/tmp/model.gguf".to_owned())
+    );
+    assert_eq!(app.plugin_value_text(note), Some("x".to_owned()));
     delete_for_test(&dir).unwrap();
 }

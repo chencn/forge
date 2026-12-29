@@ -89,8 +89,7 @@ impl App {
                 continue;
             };
             let path = &place.path;
-            let open = (self.editor.documents.iter()).find(|doc| doc.path.as_ref() == Some(path));
-            if open.is_some() {
+            if self.result_document(path).is_some() {
                 opened.push((path.clone(), place.line));
                 continue;
             }
@@ -112,8 +111,7 @@ impl App {
             .collect();
         // 文档从推算到的位置接着推算并缓存；一次用完预算时留到下一帧，每帧的耗时有上限。
         for (path, line) in opened {
-            let open =
-                (self.editor.documents.iter_mut()).find(|doc| doc.path.as_ref() == Some(&path));
+            let open = self.document_at(&path);
             if open.is_some_and(|doc| !doc.prepare_highlight(line)) {
                 self.request_redraw();
                 break;

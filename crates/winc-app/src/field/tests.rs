@@ -3,6 +3,20 @@
 
 use super::*;
 
+#[test]
+fn line_deletion_uses_current_utf8_boundaries_before_repaint() {
+    let mut field = TextField::multiline();
+    field.set_text("a\nxyz");
+    field.view.stops = vec![(0, 0.0), (2, 0.0), (3, 1.0)];
+    field.view.rows = vec![0, 1, 1];
+    field.set_text("中");
+    field.set_caret(3, false);
+    assert!(field.delete(Unit::Line, false));
+    assert_eq!(field.text(), "");
+    assert!(field.undo());
+    assert_eq!(field.text(), "中");
+}
+
 fn field(text: &str) -> TextField {
     let mut field = TextField::default();
     field.insert(text);
@@ -82,4 +96,17 @@ fn stale_positions_land_on_a_character_boundary() {
     f.set_caret(4, false);
     assert!(f.insert("x"));
     assert_eq!(f.text(), "中x文");
+}
+
+#[test]
+fn multiline_set_text_normalizes_crlf_and_cr() {
+    let mut f = TextField::multiline();
+    f.set_text("feat: title\r\n\r\nbody line\rnext");
+    assert_eq!(f.text(), "feat: title\n\nbody line\nnext");
+    assert!(!f.text().contains('\r'));
+
+    // 再次写入等价的 CRLF 文本不重复记录撤销步骤。
+    f.set_text("feat: title\r\n\r\nbody line\r\nnext");
+    assert!(f.undo());
+    assert_eq!(f.text(), "");
 }

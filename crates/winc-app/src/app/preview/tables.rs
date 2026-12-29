@@ -13,15 +13,15 @@ use std::collections::HashSet;
 use std::sync::mpsc;
 
 use cpui_render::Rect;
-use winc_editor::DocumentId;
+use winc_editor::{DocumentId, TableRows};
 use winc_preview::table::{self, Area, Table};
 use winit::keyboard::{Key, NamedKey};
 
 use crate::app::{App, Drag, Focus, UserEvent};
 use winc_layout::{hscrollbar_thumb, scroll_for_thumb, scrollbar_thumb};
 
-/// 后台读好的表格：文档、读取依据的文档版本号、读取结果。
-type Done = (DocumentId, u64, Result<Table, String>);
+/// 后台读好的表格：文档、读取依据的文档版本号、读取结果、按提交时的筛选和排序算好的可见行。
+type Done = (DocumentId, u64, Result<Table, String>, Option<TableRows>);
 
 /// 表格的后台任务状态。
 pub(crate) struct TableJobs {
@@ -66,34 +66,49 @@ impl App {
             return;
         }
         let path = doc.path.clone();
-        let job: Box<dyn FnOnce() -> Result<Table, String> + Send> = if doc.unsupported.is_some() {
-            let Some(path) = path else {
-                return;
-            };
-            Box::new(move || table::load_workbook(&path))
-        } else {
-            let tabs = doc.highlighter.language().id == "tsv";
-            match (doc.text().rope(), path) {
-                (Some(rope), _) => {
-                    // 文本在后台线程上取出，理由同图片预览。
-                    let rope = rope.clone();
-                    Box::new(move || {
-                        let sheet = table::read_delimited(&rope.to_string(), tabs);
-                        Ok(Table {
-                            sheets: vec![sheet],
-                        })
-                    })
+        let filter = (doc.table.as_deref())
+            .and_then(|view| Some((view.sheet, view.active_filter()?.clone())));
+        let job: Box<dyn FnOnce() -> Result<Table, String> + Send> =
+            if let Some(kind) = &doc.unsupported {
+                let Some(path) = path else {
+                    return;
+                };
+                if matches!(kind, winc_editor::Unsupported::Sqlite) {
+                    Box::new(move || table::load_sqlite(&path))
+                } else {
+                    Box::new(move || table::load_workbook(&path))
                 }
-                // 大文件的原文不在内存中，从磁盘读取。
-                (None, Some(path)) => Box::new(move || table::load_delimited(&path, tabs)),
-                (None, None) => return,
-            }
-        };
+            } else {
+                let tabs = doc.highlighter.language().id == "tsv";
+                match (doc.text().rope(), path) {
+                    (Some(rope), _) => {
+                        // 文本在后台线程上取出，理由同图片预览。
+                        let rope = rope.clone();
+                        Box::new(move || {
+                            let sheet = table::read_delimited(&rope.to_string(), tabs);
+                            Ok(Table {
+                                sheets: vec![sheet],
+                            })
+                        })
+                    }
+                    // 大文件的原文不在内存中，从磁盘读取。
+                    (None, Some(path)) => Box::new(move || table::load_delimited(&path, tabs)),
+                    (None, None) => return,
+                }
+            };
         self.preview.tables.pending.insert(key);
         let (sender, proxy) = (self.preview.tables.sender.clone(), self.link.proxy.clone());
         winc_editor::background::spawn(move || {
             let result = job();
-            if sender.send((key.0, key.1, result)).is_ok()
+            let rows = filter.and_then(|(sheet, filter)| {
+                let rows = filter.compute_rows(result.as_ref().ok()?.sheets.get(sheet)?);
+                Some(TableRows {
+                    sheet,
+                    filter,
+                    rows: rows.map(Into::into),
+                })
+            });
+            if sender.send((key.0, key.1, result, rows)).is_ok()
                 && let Some(proxy) = proxy
             {
                 let _ = proxy.send_event(UserEvent::ImageReady);
@@ -103,10 +118,10 @@ impl App {
 
     /// 接收后台读好的表格，放入对应的文档。
     pub(crate) fn poll_tables(&mut self) {
-        while let Ok((id, revision, result)) = self.preview.tables.receiver.try_recv() {
+        while let Ok((id, revision, result, rows)) = self.preview.tables.receiver.try_recv() {
             self.preview.tables.pending.remove(&(id, revision));
             let doc = self.editor.documents.iter_mut().find(|d| d.id == id);
-            if doc.is_some_and(|d| d.set_table(revision, result)) {
+            if doc.is_some_and(|d| d.set_table(revision, result, rows)) {
                 self.request_redraw();
             }
         }
@@ -195,7 +210,12 @@ impl App {
         self.request_redraw();
     }
 
-    /// 当前标签的表格（工作簿，或只看预览、分栏时的 csv）。
+    /// 当前标签的表格（工作簿、SQLite，或只看预览、分栏时的 csv）。
+    pub(in crate::app) fn active_table(&self) -> Option<&winc_editor::TableView> {
+        self.editor.active()?.table.as_deref()
+    }
+
+    /// 当前标签的表格（工作簿、SQLite，或只看预览、分栏时的 csv）。
     fn active_table_mut(&mut self) -> Option<&mut winc_editor::TableView> {
         self.editor.active_mut()?.table.as_deref_mut()
     }
@@ -223,6 +243,31 @@ impl App {
         self.pointer.drag == Drag::TableCells
     }
 
+    /// 切换到当前表格的第 `sheet` 张工作表/数据表，并将底部标签滚入可见区域。
+    pub(crate) fn select_table_sheet(&mut self, sheet: usize) {
+        self.preview.table_layout.filter_popover = None;
+        let len = self
+            .active_table()
+            .and_then(|v| v.table())
+            .map_or(0, |t| t.sheets.len());
+        if sheet >= len {
+            return;
+        }
+        let Some(view) = self.active_table_mut() else {
+            return;
+        };
+        if view.sheet != sheet {
+            view.sheet = sheet;
+            view.scroll = (0.0, 0.0);
+            view.selection = ((0, 0), (0, 0));
+            view.card_scroll = 0.0;
+            view.rebuild_visible_rows();
+        }
+        // 只露出一部分的标签被选中后完整滚入可见范围。
+        view.bar_revealed = false;
+        self.request_redraw();
+    }
+
     /// 处理在表格上的单击，返回是否点中了表格。
     ///
     /// 底部的工作表标签换工作表；单元格、行号、列名选中该格、整行、整列，按着 `⇧` 时从原来
@@ -230,6 +275,18 @@ impl App {
     pub(crate) fn click_table(&mut self, x: f32, y: f32) -> bool {
         if self.preview.table_layout.clear_filters_btn.contains(x, y) {
             self.clear_table_filters();
+            return true;
+        }
+        let sheets_btn = self.preview.table_layout.sheets_btn;
+        if sheets_btn.contains(x, y) {
+            self.preview.table_layout.filter_popover = None;
+            self.overlays.menu_above =
+                Some(crate::app::input::context_menu::menu_above(sheets_btn));
+            self.open_button_menu(
+                crate::app::input::context_menu::MenuButton::TableSheets,
+                crate::app::input::context_menu::MenuTarget::TableSheets,
+                crate::app::input::context_menu::menu_below(sheets_btn),
+            );
             return true;
         }
         if let Some(&(column, _)) = self
@@ -252,20 +309,7 @@ impl App {
             .iter()
             .position(|r| r.contains(x, y))
         {
-            self.preview.table_layout.filter_popover = None;
-            let Some(view) = self.active_table_mut() else {
-                return false;
-            };
-            if view.sheet != sheet {
-                view.sheet = sheet;
-                view.scroll = (0.0, 0.0);
-                view.selection = ((0, 0), (0, 0));
-                view.card_scroll = 0.0;
-                view.rebuild_visible_rows();
-            }
-            // 只露出一部分的标签被点中后完整滚入可见范围。
-            view.bar_revealed = false;
-            self.request_redraw();
+            self.select_table_sheet(sheet);
             return true;
         }
         let Some(view) = self.editor.active().and_then(|d| d.table.as_deref()) else {
@@ -482,6 +526,8 @@ impl App {
 pub(crate) struct TableLayout {
     /// 底部各张工作表标签的可见部分，按工作表的顺序；不可见的为空矩形。
     pub(crate) sheets: Vec<Rect>,
+    /// 底部标签栏最左侧「全部工作表/数据表」列表图标按钮区域（单表时为空矩形）。
+    pub(crate) sheets_btn: Rect,
     /// 底部标签栏中排列标签的区域；没有标签栏时为空矩形。
     pub(crate) bar: Rect,
     /// 标签栏的最大滚动距离（逻辑像素）。

@@ -5,6 +5,7 @@ pub(crate) mod expect;
 mod flags;
 mod formats;
 mod manifest;
+mod settings_when;
 
 #[test]
 fn manifest_validation() {
@@ -24,7 +25,6 @@ fn manifest_validation() {
     }"#;
     for (from, to, compatible, errors, commands) in [
         ("", "", true, 0, 1),
-        ("<0.3.0", "<0.2.400", false, 0, 1),
         ("themes/night.json", "../night.json", true, 1, 1),
         (
             "\"zig\",\"extensions",
@@ -50,6 +50,11 @@ fn manifest_validation() {
             (compatible, errors, commands)
         );
     }
+    let old = Plugin::parse(&valid.replacen("<0.3.0", "<0.2.400", 1), "0.2.441").unwrap();
+    assert!(!old.compatible);
+    assert!(old.problems.is_empty());
+    assert!(old.settings.is_empty());
+    assert!(old.commands.is_empty());
     for (from, to) in [
         ("acme.zig", "ACME.zig"),
         ("acme.zig", ".."),
@@ -76,6 +81,74 @@ fn manifest_validation() {
             assert!(plugin.settings.is_empty(), "{key}");
             assert!(plugin.language_servers.is_empty(), "{key}");
         }
+    }
+    let local = format!(
+        "{}-{}",
+        Platform::LOCAL.key(),
+        Arch::local().map_or("none", Arch::key)
+    );
+    let hash = "ab".repeat(32);
+    let code = |platforms: &str, key: &str, url: &str, sha256: &str, size: &str| {
+        let entry = format!(r#"{{"url":"{url}","sha256":"{sha256}","size":{size}}}"#);
+        format!(
+            r#"{{"id":"acme.tool","name":"Tool","version":"1.0.0","winc":">=0.2.0",
+            "permissions":["process"],{platforms}"main":{{"command":"${{plugin:dir}}/.winc-bin/tool",
+            "binaries":{{"{key}":{entry}}}}}}}"#
+        )
+    };
+    let url = "https://example.com/tool.zip";
+    let plugin = Plugin::parse(&code("", &local, url, &hash, "1024"), "0.2.441").unwrap();
+    let main = plugin.main.as_ref().unwrap();
+    let binary = main.binary().unwrap();
+    assert_eq!(
+        (binary.url.as_str(), binary.sha256.as_str()),
+        (url, hash.as_str())
+    );
+    assert_eq!(binary.size, 1024);
+    assert!(plugin.problems.is_empty(), "{:?}", plugin.problems);
+    let other = if local.starts_with("macos") {
+        "linux"
+    } else {
+        "macos"
+    };
+    let elsewhere = code("", &format!("{other}-x64"), url, &hash, "1024");
+    let plugin = Plugin::parse(&elsewhere, "0.2.441").unwrap();
+    assert!(plugin.main.is_some_and(|main| main.binary().is_none()));
+    for (platforms, key, url, sha256, size) in [
+        (
+            "",
+            local.as_str(),
+            "http://example.com/tool.zip",
+            hash.as_str(),
+            "1024",
+        ),
+        (
+            "",
+            local.as_str(),
+            "https://example.com/a b.zip",
+            hash.as_str(),
+            "1024",
+        ),
+        ("", local.as_str(), "https://", hash.as_str(), "1024"),
+        ("", local.as_str(), url, &hash[1..], "1024"),
+        ("", local.as_str(), url, &hash.to_uppercase(), "1024"),
+        ("", local.as_str(), url, hash.as_str(), "268435457"),
+        ("", local.as_str(), url, hash.as_str(), "0"),
+        ("", local.as_str(), url, hash.as_str(), "1.5"),
+        ("", "macos-riscv", url, hash.as_str(), "1024"),
+        ("", "macos-arm32", url, hash.as_str(), "1024"),
+        (
+            r#""platforms":["macos"],"#,
+            "windows-x64",
+            url,
+            hash.as_str(),
+            "1024",
+        ),
+    ] {
+        let text = code(platforms, key, url, sha256, size);
+        let plugin = Plugin::parse(&text, "0.2.441").unwrap();
+        assert!(plugin.main.is_none(), "{key} {url} {sha256} {size}");
+        assert!(!plugin.problems.is_empty(), "{key} {url} {sha256} {size}");
     }
 }
 
@@ -516,4 +589,122 @@ fn setting_types_constraints_and_secret_references() {
     assert_eq!(token.value(Some(&saved)), &Json::String(String::new()));
     assert_eq!(expand_home("~/out", "/home/me/"), "/home/me/out");
     assert_eq!(expand_home("/srv/out", "/home/me"), "/srv/out");
+}
+
+#[test]
+fn hardened_main_manifest_and_activation() {
+    let parse = |extra: &str| {
+        let json = format!(
+            r#"{{"id":"acme.t","name":"T","version":"1.0.0","winc":">=0.2.0","permissions":["process"],"main":{{"command":"python3 main.py"{extra}}}}}"#
+        );
+        Plugin::parse(&json, "0.3.1030")
+    };
+    let sha = "0".repeat(64);
+    for bad_url in [
+        r"https://evil.com\\@github.com/a.zip",
+        "https://user:pass@github.com/a.zip",
+        "https:///missing-host",
+        "https://127.0.0.1/a.zip",
+        "https://127.0.0.1./a.zip",
+        "https://2130706433/a.zip",
+        "https://0x7f000001/a.zip",
+        "https://0177.0.0.1/a.zip",
+        "https://127.1/a.zip",
+        "https://[::1]/a.zip",
+        "https://[::127.0.0.1]/a.zip",
+        "https://[64:ff9b::127.0.0.1]/a.zip",
+        "https://[::ffff:127.0.0.1]/a.zip",
+        "https://[:::]/a.zip",
+        "https://localhost/a.zip",
+        "https://sub.localhost/a.zip",
+        "https://169.254.169.254/a.zip",
+    ] {
+        let bin = format!(
+            r#","binaries":{{"macos-arm64":{{"url":"{bad_url}","sha256":"{sha}","size":10}}}}"#
+        );
+        assert!(parse(&bin).unwrap().main.is_none(), "{bad_url}");
+    }
+    assert!(
+        parse(r#","documents":["Bad Lang"]"#)
+            .unwrap()
+            .main
+            .is_none()
+    );
+    assert!(
+        parse(r#","documents":["rust"],"completion":{"languages":["python"]}"#)
+            .unwrap()
+            .main
+            .is_none()
+    );
+    assert!(
+        parse(r#","documents":["rust"],"completion":{"languages":["rust"],"triggerCharacters":["\n"]}"#)
+            .unwrap()
+            .main
+            .is_none()
+    );
+
+    let base = parse(r#","documents":["rust"]"#).unwrap();
+    let with_comp = parse(
+        r#","documents":["rust"],"completion":{"languages":["rust"],"triggerCharacters":["."],"transform":true}"#,
+    )
+    .unwrap();
+    assert_ne!(
+        base.main.as_ref().unwrap().activation_permission(&[]),
+        with_comp.main.as_ref().unwrap().activation_permission(&[]),
+    );
+}
+
+#[test]
+fn incompatible_future_manifest_and_code_main_errors() {
+    let future = r#"{
+        "manifestVersion": 2,
+        "type": "future",
+        "id": "acme.future",
+        "name": "Future",
+        "version": "1.0.0",
+        "winc": ">=99.0.0",
+        "unknownFutureField": true,
+        "permissions": ["quantumAccess"]
+    }"#;
+    let parsed = Plugin::parse(future, "0.2.0").expect("future manifest should be incompatible");
+    assert!(!parsed.compatible);
+    assert!(parsed.problems.is_empty());
+
+    let bad_main = r#"{
+        "type": "code",
+        "id": "acme.badmain",
+        "name": "BadMain",
+        "version": "1.0.0",
+        "winc": ">=0.2.0",
+        "main": {"command": ""}
+    }"#;
+    let err = Plugin::parse(bad_main, "0.2.0").unwrap_err();
+    assert!(err.contains("main"), "expected real main error, got: {err}");
+    assert!(
+        !err.contains("type"),
+        "should not misreport as missing main: {err}"
+    );
+
+    let missing_main = r#"{
+        "type": "code",
+        "id": "acme.nomain",
+        "name": "NoMain",
+        "version": "1.0.0",
+        "winc": ">=0.2.0"
+    }"#;
+    let err = Plugin::parse(missing_main, "0.2.0").unwrap_err();
+    assert!(
+        err.contains("main") && err.contains("type"),
+        "expected missing main error on type, got: {err}"
+    );
+    let declarative_with_main = r#"{
+        "type": "declarative",
+        "id": "acme.decl",
+        "name": "Decl",
+        "version": "1.0.0",
+        "winc": ">=0.2.0",
+        "permissions": ["process"],
+        "main": {"command": "python3 main.py"}
+    }"#;
+    assert!(Plugin::parse(declarative_with_main, "0.2.0").is_err());
 }

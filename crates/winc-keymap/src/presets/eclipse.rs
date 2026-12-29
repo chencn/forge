@@ -40,6 +40,7 @@ pub(crate) const ECLIPSE: &[PresetRow] = &[
     row(DeleteFile, Tree, &["backspace", "delete"], &["delete"]),
     row(OpenSelected, Tree, &["enter", "f3"], &["enter", "f3"]),
     row(FindInFolder, Tree, &["ctrl+h"], &["ctrl+h"]),
+    row(Cut, Tree, &["cmd+x"], &["ctrl+x"]),
     row(Copy, Tree, &["cmd+c"], &["ctrl+c"]),
     // 「打开资源」「快速大纲」「快速访问」「转到行」。
     row(QuickOpen, Global, &["shift+cmd+r"], &["ctrl+shift+r"]),

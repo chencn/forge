@@ -4,6 +4,7 @@ use std::path::Path;
 
 use super::top_bar::file_name_color;
 use super::*;
+use crate::app::plugins::page_input::is_page;
 use crate::app::{PICKER_ICON_X, PICKER_MAX_ROWS, PICKER_PAD, PICKER_ROW, PICKER_TEXT_X};
 
 /// 绘制标签页切换列表，并把各行的位置记入 `App::hits`；列表未打开时不绘制。
@@ -58,9 +59,12 @@ pub(in crate::view) fn draw(app: &mut App, frame: &mut Frame<'_>) {
                 p.text_muted,
                 card,
             );
+        } else if is_page(doc) {
+            let center = (row.x + PICKER_ICON_X + icons::FILE_WIDTH / 2.0, cy);
+            app.draw_page_tab_icon(frame, doc, center, p.text_muted, card);
         } else {
             let icon = tab_icon_name(doc);
-            draw_file_icon(frame, p, (row.x + PICKER_ICON_X, cy), &icon, card);
+            draw_file_icon(frame, app, (row.x + PICKER_ICON_X, cy), &icon, card);
         }
         let name = doc.name();
         let right = row.right() - 12.0;

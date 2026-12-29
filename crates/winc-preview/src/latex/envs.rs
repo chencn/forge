@@ -19,6 +19,7 @@ impl<'a> Conv<'a> {
             "document" => {
                 if std::mem::take(&mut self.preamble) {
                     self.bufs.truncate(1);
+                    self.single_line = false;
                 }
             }
             "itemize" => self.list(name, ListKind::Bullet),
@@ -248,22 +249,40 @@ impl<'a> Conv<'a> {
         self.blank_line();
     }
 
-    /// 转换表格，第一行作表头；`spec` 是列格式。
+    /// 与已读过的 `\begin{name}` 配对的 `\end{name}` 的位置。内层的同名环境没有写完时取第一个
+    /// `\end{name}`，没有时为原文的末尾。
+    fn env_end(&self, name: &str) -> usize {
+        let (open, close) = (format!("\\begin{{{name}}}"), format!("\\end{{{name}}}"));
+        let rest = self.rest();
+        let (mut from, mut depth) = (0, 0usize);
+        while let Some(i) = rest[from..].find(&close) {
+            depth += rest[from..from + i].matches(&open).count();
+            if depth == 0 {
+                return self.pos + from + i;
+            }
+            depth -= 1;
+            from += i + close.len();
+        }
+        self.pos + rest.find(&close).unwrap_or(rest.len())
+    }
+
+    /// 转换表格，第一行作表头，`spec` 是列格式。结果合成一行时各行以 `<br>` 分隔。
     fn table(&mut self, name: &str, spec: &str) {
-        let close = format!("\\end{{{name}}}");
-        let end = self
-            .rest()
-            .find(&close)
-            .map_or(self.src.len(), |i| self.pos + i);
+        let end = self.env_end(name);
         let body = &self.src[self.pos..end];
-        self.advance_to((end + close.len()).min(self.src.len()));
+        let close = "\\end{}".len() + name.len();
+        self.advance_to((end + close).min(self.src.len()));
         let mut rows: Vec<Vec<String>> = Vec::new();
         for raw in split_rows(body) {
             let mut row = Vec::new();
             for cell in raw {
                 let span = multicolumn(cell);
-                row.push(self.fragment(cell).replace('|', "\\|"));
-                row.extend(std::iter::repeat_n(String::new(), span.saturating_sub(1)));
+                let text = self.fragment(cell);
+                row.push(match self.single_line {
+                    true => text,
+                    false => text.replace('|', "\\|"),
+                });
+                row.extend(std::iter::repeat_n(String::new(), span - 1));
             }
             if row.iter().any(|c| !c.is_empty()) {
                 rows.push(row);
@@ -272,7 +291,12 @@ impl<'a> Conv<'a> {
         if rows.is_empty() {
             return;
         }
-        let aligns = alignments(spec);
+        if self.single_line {
+            let lines: Vec<String> = rows.iter().map(|row| row.join(" ")).collect();
+            self.push_raw(&lines.join("<br>"));
+            return;
+        }
+        let aligns = alignments(spec, 0);
         let columns = rows
             .iter()
             .map(Vec::len)
@@ -327,7 +351,15 @@ fn split_rows(body: &str) -> Vec<Vec<&str>> {
                 start = i;
                 continue;
             }
-            b'\\' => i += 1,
+            b'\\' => {
+                // 单元格里的环境自成一体，其中的 `&`、`\\` 不分列、不分行。
+                if body[i..].starts_with("\\begin{") {
+                    depth += 1;
+                } else if body[i..].starts_with("\\end{") {
+                    depth = depth.saturating_sub(1);
+                }
+                i += 1;
+            }
             b'%' => {
                 // 注释留给转换时去掉。
                 i = body[i..].find('\n').map_or(bytes.len(), |n| i + n);
@@ -348,17 +380,19 @@ fn split_rows(body: &str) -> Vec<Vec<&str>> {
     rows
 }
 
-/// 单元格 `\multicolumn{n}{…}{…}` 横跨的列数；不是时为 1。
+/// 单元格 `\multicolumn{n}{…}{…}` 横跨的列数，不是时为 1。上限见 [`crate::convert::span`]。
 fn multicolumn(cell: &str) -> usize {
-    cell.trim()
-        .strip_prefix("\\multicolumn{")
-        .and_then(|rest| rest.split('}').next())
-        .and_then(|n| n.trim().parse().ok())
-        .unwrap_or(1)
+    let rest = cell.trim().strip_prefix("\\multicolumn{");
+    crate::convert::span(rest.and_then(|rest| rest.split('}').next()))
 }
 
-/// 返回列格式 `spec` 中各列的对齐（`l`、`c`、`r`，其余为 `-`）。
-fn alignments(spec: &str) -> Vec<char> {
+/// 展开列格式的 `*{n}{…}` 时，达到这个列数（列）就不再重复：`*{n}{…}` 可以嵌套，不限制时
+/// 列数按层数成指数增长。
+const MAX_COLUMNS: usize = 256;
+
+/// 返回列格式 `spec` 中各列的对齐（`l`、`c`、`r`，其余为 `-`）。`depth` 是 `*{n}{…}` 已
+/// 嵌套的层数，超过 [`MAX_DEPTH`] 的部分跳过。
+fn alignments(spec: &str, depth: usize) -> Vec<char> {
     let mut out = Vec::new();
     let mut chars = spec.chars().peekable();
     let group = |chars: &mut std::iter::Peekable<std::str::Chars<'_>>| {
@@ -400,9 +434,15 @@ fn alignments(spec: &str) -> Vec<char> {
             }
             '*' => {
                 let n: usize = group(&mut chars).trim().parse().unwrap_or(1);
-                let inner = alignments(&group(&mut chars));
-                for _ in 0..n.min(64) {
-                    out.extend_from_slice(&inner);
+                let inner = group(&mut chars);
+                if depth < MAX_DEPTH {
+                    let inner = alignments(&inner, depth + 1);
+                    for _ in 0..n.min(64) {
+                        if out.len() >= MAX_COLUMNS {
+                            break;
+                        }
+                        out.extend_from_slice(&inner);
+                    }
                 }
             }
             _ => {}

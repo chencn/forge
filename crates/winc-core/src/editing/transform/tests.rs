@@ -160,13 +160,53 @@ fn expanding_through_deep_nesting_shares_one_budget() {
     let text = Rope::from_str(&format!("({}{}Z)", "(".repeat(n), ")".repeat(n)));
     // 选区从最内层括号之间到 `Z` 之后：内层的每一对都在选区里结束，要一层层向外找。
     let sel = Selection::new(n + 1, 2 * n + 2);
-    let grown = expand_selection(&text, sel).unwrap();
+    let grown = expand_selection(&text, sel, |_, _| false).unwrap();
     // 预算在找到最外层之前耗尽：直接扩大到整行，不选最外层括号内的内容。
     assert_eq!((grown.from(), grown.to()), (0, 2 * n + 3));
     // 层数少时找得到最外层，选中其中的内容。
     let text = Rope::from_str("(((()))Z)");
-    let wider = expand_selection(&text, Selection::new(4, 8)).unwrap();
+    let wider = expand_selection(&text, Selection::new(4, 8), |_, _| false).unwrap();
     assert_eq!((wider.from(), wider.to()), (1, 8));
+}
+
+/// 内层有未闭合的左括号时，跳过它继续找到外层配对的括号。
+#[test]
+fn expand_selection_skips_unmatched_inner_opener() {
+    let text = Rope::from_str("outer(a + [b)");
+    let word = expand_selection(&text, Selection::point(11), |_, _| false).unwrap();
+    assert_eq!((word.from(), word.to()), (11, 12));
+    let inner = expand_selection(&text, word, |_, _| false).unwrap();
+    assert_eq!((inner.from(), inner.to()), (6, 12));
+    let outer = expand_selection(&text, inner, |_, _| false).unwrap();
+    assert_eq!((outer.from(), outer.to()), (5, 13));
+}
+
+/// 字符串内的括号不与外面的括号配对，生命周期的单引号不算字符串。
+#[test]
+fn expand_selection_ignores_brackets_inside_strings() {
+    let steps = |line: &str, at| {
+        let text = Rope::from_str(line);
+        let mut sel = Selection::point(at);
+        let mut seen = Vec::new();
+        while let Some(wider) = expand_selection(&text, sel, |_, _| false) {
+            seen.push(text.slice(wider.range()).to_string());
+            sel = wider;
+        }
+        seen
+    };
+    let want = ["a", "a)b", "\"a)b\"", "(\"a)b\")", "fn(\"a)b\")"];
+    assert_eq!(steps("fn(\"a)b\")", 4), want);
+    assert_eq!(steps("call('x)y', c)", 12)[1], "'x)y', c");
+    assert_eq!(steps("\"f(a)\"", 3)[..3], ["a", "(a)", "f(a)"]);
+    let lifetimes = steps("f(x: &'a str, y: &'a str)", 9);
+    assert_eq!(lifetimes[1], "x: &'a str, y: &'a str");
+    let anon = steps("f(x: &'_ str, y: &'_ str)", 9);
+    assert_eq!(anon[1], "x: &'_ str, y: &'_ str");
+    // 单个生命周期后的双引号串与字符字面量仍正确识别。
+    let after_lifetime = steps("fn f(x: &'a str) { bar(\"a)b\"); }", 25);
+    assert_eq!(after_lifetime[..3], ["a", "a)b", "\"a)b\""]);
+    let with_char = steps("fn f<'a>(c: char) { if c == '\"' { call(); } }", 35);
+    assert!(with_char.iter().any(|s| s == " call(); "));
 }
 
 /// 按 `java.util.Properties` 读出的值（UTF-16 码元）；转义残缺或末尾是反斜杠时返回 `None`。

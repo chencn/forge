@@ -52,17 +52,15 @@ impl Graphics {
     }
 
     fn alloc_id(&mut self) -> u32 {
-        self.next_id = self.next_id.wrapping_add(1);
-        if self.next_id == 0 {
-            self.next_id = 1;
+        loop {
+            self.next_id = self.next_id.wrapping_add(1).max(1);
+            if !self.dims.contains_key(&self.next_id) {
+                return self.next_id;
+            }
         }
-        self.next_id
     }
 
     fn record_dims(&mut self, id: u32, w: u32, h: u32) {
-        if w == 0 || h == 0 {
-            return;
-        }
         if self.dims.len() >= MAX_TRACKED_DIMS && !self.dims.contains_key(&id) {
             self.dims.clear();
         }

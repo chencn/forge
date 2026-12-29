@@ -15,6 +15,11 @@ fn closing_the_dialog_cancels_a_running_clone() {
 
     app.close_form_dialog();
     assert!(cancel.is_cancelled());
-    assert!(app.git.branch.declined);
+    assert!(
+        app.git
+            .branch
+            .declined
+            .load(std::sync::atomic::Ordering::Relaxed)
+    );
     assert!(app.git.branch.cancel.is_none());
 }

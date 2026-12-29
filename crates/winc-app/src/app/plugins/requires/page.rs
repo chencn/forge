@@ -1,9 +1,7 @@
 //! 插件设置页「需要的程序」一组：打开插件页和插件的设置改变时，在后台查找插件和各命令需要的
 //! 程序，先列出「正在查找」，结果送回后更新，不阻塞绘制。
 
-use winc_config::plugin;
-
-use super::super::contributions::plugin_bins;
+use super::super::contributions::{plugin_bins, setting_values};
 use super::*;
 use winc_layout::{RequiredListed, RequiredParts, RequiredRow, RequiredStatus, SettingRow};
 
@@ -108,23 +106,17 @@ impl App {
         for requirement in manifest
             .commands
             .iter()
+            .chain(manifest.picker_commands())
             .flat_map(|command| &command.requires)
         {
             if !list.iter().any(|item| item.program == requirement.program) {
                 list.push(requirement.clone());
             }
         }
-        let saved = (installed.owns_values())
-            .then(|| self.config.plugins_settings.get(&manifest.id))
-            .flatten();
-        let values: BTreeMap<_, _> = (manifest.settings.iter())
-            .map(|setting| {
-                (
-                    setting.key.clone(),
-                    plugin::setting_text(setting.value(saved)),
-                )
-            })
-            .collect();
+        let values: BTreeMap<_, _> = match installed.owns_values() {
+            true => self.plugin_setting_texts(manifest),
+            false => setting_values(manifest, None).0,
+        };
         let platform = program_platform(self.editor.root());
         let mut unique: Vec<Need> = Vec::new();
         for need in needs(&required(&list, manifest, &values), platform).iter() {

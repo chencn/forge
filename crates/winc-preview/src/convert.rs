@@ -1,12 +1,136 @@
-//! 把其他格式的文档（docx、EPUB）转换成 Markdown 时共用的转义与判断。
+//! 把其他格式的文档（docx、pptx、EPUB）转换成 Markdown 时共用的转义、样式、表格与判断。
 
-/// 把 `text` 作为 Markdown 正文写进 `out`：ASCII 标点前加反斜杠，原样显示，不被当作标记。
+/// 行内文字的样式：转换时写成 HTML 标签，不受 Markdown 强调标记左右两侧字符的限制。
 ///
-/// `CommonMark` 规定反斜杠后的任意 ASCII 标点都表示该字符本身，因此逐个转义即可，不必判断
-/// 标点在上下文中是否构成标记。
+/// `CommonMark` 的 `**` 前后紧挨中文标点和文字时可能不构成强调，而 `<b>` 等标签没有这一限制。
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) struct Format {
+    /// 加粗。
+    pub(crate) bold: bool,
+    /// 倾斜。
+    pub(crate) italic: bool,
+    /// 下划线。
+    pub(crate) underline: bool,
+    /// 删除线（单线、双线）。
+    pub(crate) strike: bool,
+    /// 荧光高亮。
+    pub(crate) highlight: bool,
+    /// 等宽代码。
+    pub(crate) code: bool,
+    /// 上标。
+    pub(crate) sup: bool,
+    /// 下标。
+    pub(crate) sub: bool,
+    /// 显式强调文字颜色（过滤掉纯黑/纯白等默认色，保持深浅色主题可读性）。
+    pub(crate) color: Option<[u8; 3]>,
+}
+
+impl Format {
+    /// 写出开始标签，顺序与 [`Format::close`] 相反。
+    pub(crate) fn open(self, out: &mut String) {
+        if let Some([r, g, b]) = self.color {
+            out.push_str(&format!("<span style=\"color: #{r:02x}{g:02x}{b:02x}\">"));
+        }
+        for (set, tag) in self.tags() {
+            if set {
+                out.push_str(&format!("<{tag}>"));
+            }
+        }
+    }
+
+    /// 写出结束标签。
+    pub(crate) fn close(self, out: &mut String) {
+        for (set, tag) in self.tags().into_iter().rev() {
+            if set {
+                out.push_str(&format!("</{tag}>"));
+            }
+        }
+        if self.color.is_some() {
+            out.push_str("</span>");
+        }
+    }
+
+    /// 各样式是否打开及对应的 HTML 标签。
+    fn tags(self) -> [(bool, &'static str); 8] {
+        [
+            (self.highlight, "mark"),
+            (self.bold, "b"),
+            (self.italic, "i"),
+            (self.underline, "u"),
+            (self.strike, "s"),
+            (self.code, "code"),
+            (self.sup, "sup"),
+            (self.sub, "sub"),
+        ]
+    }
+}
+
+/// 将相邻且样式相同的文字片段合并后写出 HTML 样式标签并清空 `runs`。
+pub(crate) fn flush_runs(runs: &mut Vec<(String, Format)>, out: &mut String) {
+    let mut i = 0;
+    while i < runs.len() {
+        let style = runs[i].1;
+        let mut text = String::new();
+        while i < runs.len() && runs[i].1 == style {
+            text.push_str(&runs[i].0);
+            i += 1;
+        }
+        style.open(out);
+        out.push_str(&text);
+        style.close(out);
+    }
+    runs.clear();
+}
+
+/// 把二维单元格文本格式化成 Markdown 管道表格；单格表格转换为引用块。
+pub(crate) fn format_table(rows: &[Vec<String>]) -> String {
+    let columns = rows.iter().map(Vec::len).max().unwrap_or(0);
+    if columns == 0 {
+        return String::new();
+    }
+    if rows.len() == 1 && columns == 1 {
+        return rows[0][0]
+            .split("<br>")
+            .map(|line| format!("> {line}"))
+            .collect::<Vec<_>>()
+            .join("<br>\n");
+    }
+    let mut out = String::new();
+    for (k, row) in rows.iter().enumerate() {
+        out.push('|');
+        for c in 0..columns {
+            out.push(' ');
+            out.push_str(row.get(c).map_or("", String::as_str));
+            out.push_str(" |");
+        }
+        out.push('\n');
+        if k == 0 {
+            out.push('|');
+            out.push_str(&" --- |".repeat(columns));
+            out.push('\n');
+        }
+    }
+    out.pop();
+    out
+}
+
+/// 为 Markdown 块包裹居中或右对齐容器：用空行把 `<div align="...">` 与内容隔开，使内部保持
+/// 完整的 Markdown 解析（反斜杠转义、标题、链接、脚注与公式均可正常生效）。
+pub(crate) fn aligned_block(align: Option<&str>, block: String) -> String {
+    match align {
+        Some("center") => format!("<div align=\"center\">\n\n{block}\n\n</div>"),
+        Some("right") => format!("<div align=\"right\">\n\n{block}\n\n</div>"),
+        _ => block,
+    }
+}
+
+/// 把 `text` 作为 Markdown 正文写进 `out`：对可能构成标记的 ASCII 标点加反斜杠，原样显示。
+///
+/// 不对 `(`、`)`、`[` 加反斜杠：Markdown 的 LaTeX 预处理会把 `\(...\)` 与 `\[...\]` 识别为行内或
+/// 块级公式；保留 `]` 转义即可阻断 `[text](url)` 与脚注 `[^id]`，不会误触发公式或链接。
 pub(crate) fn escape(text: &str, out: &mut String) {
     for c in text.chars() {
-        if c.is_ascii_punctuation() {
+        if c.is_ascii_punctuation() && !matches!(c, '(' | ')' | '[') {
             out.push('\\');
         }
         out.push(c);
@@ -65,7 +189,7 @@ pub(crate) fn html_attr(text: &str) -> String {
 pub(crate) fn previewable_image(ext: &str) -> bool {
     matches!(
         ext,
-        "png" | "jpg" | "jpeg" | "jpe" | "gif" | "webp" | "bmp" | "ico" | "svg"
+        "png" | "jpg" | "jpeg" | "jpe" | "gif" | "webp" | "tif" | "tiff" | "bmp" | "ico" | "svg"
     )
 }
 

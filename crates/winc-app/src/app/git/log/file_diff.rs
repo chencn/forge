@@ -6,7 +6,9 @@ use winc_editor::Encoding;
 use winc_editor::git::VersionContent;
 
 use super::*;
-use crate::app::git::diffs::{checked_text, optional_worktree_text};
+use crate::app::git::diffs::{
+    checked_text, optional_worktree_text, submodule_line, submodule_side, worktree_bytes,
+};
 use crate::app::git::image;
 use crate::app::git::merge::MergeReview;
 
@@ -115,8 +117,12 @@ pub(in crate::app) fn revision_text(
 }
 
 /// 读取工作区中的文件 `path` 的文字；限制同 [`revision_text`]。读取磁盘，应在后台线程调用。
-pub(in crate::app) fn worktree_text(path: &Path, name: &str) -> Result<(String, Encoding), String> {
-    let bytes = winc_backend::fs::read(path)
+pub(in crate::app) fn worktree_text(
+    path: &Path,
+    name: &str,
+    link: bool,
+) -> Result<(String, Encoding), String> {
+    let bytes = worktree_bytes(path, link)
         .map_err(|e| t!("git-read-file-failed", name = name, error = e.to_string()))?;
     checked_text(&bytes, name, None)
 }
@@ -225,17 +231,42 @@ fn text_commit_diffs(
         };
         let new_text = stored_text(contents.next().unwrap_or_default(), &name);
         let view = old_text.and_then(|old_text| {
-            let new_text = new_text?;
+            let mut texts = (old_text, new_text?);
+            // 两个版本中都没有内容的文件是子模块。
+            let submodule = texts == (None, None);
+            if submodule {
+                let text = |rev, path| submodule_text(git, root, (rev, path), &name, cancel);
+                texts = (
+                    old.map_or(Ok(None), |old| text(old, from))?,
+                    text(new, &file.path)?,
+                );
+            }
             Ok(revisions_view(
                 root,
                 (old, new),
                 (from, file),
-                (old_text, new_text),
+                texts,
+                submodule,
                 indent_heuristic,
             ))
         });
         each(file, view);
     }
+}
+
+/// 子模块 `path` 在版本 `rev` 中显示的文字，写明它的提交号，该版本中没有这个子模块时为 `None`。
+/// 读取失败时返回说明原因的文字，`name` 为其中的文件名。
+fn submodule_text(
+    git: &Git,
+    root: &Path,
+    (rev, path): (&str, &Path),
+    name: &str,
+    cancel: &Cancel,
+) -> Result<Option<String>, String> {
+    let oid = git
+        .submodule_at(root, rev, path, cancel)
+        .map_err(|e| t!("git-read-file-failed", name = name, error = e))?;
+    Ok(oid.as_deref().map(submodule_line))
 }
 
 /// 把批量读到的一个版本解码为文字：没有该文件时为 `None`；超过 [`LARGE_FILE`] 或是二进制
@@ -252,15 +283,18 @@ fn stored_text(content: VersionContent, name: &str) -> Result<Option<String>, St
 
 /// 两个版本之间的差异：左侧为 `old` 中的 `from`（`None` 表示根提交之前），右侧为 `new` 中的
 /// 文件 `file.path`；`texts` 是两侧的文字，该版本中没有这个文件时为 `None`。
+///
+/// `submodule` 为真时两侧是子模块的提交号，不按名称选择语言，也不提供逐行追溯。
 fn revisions_view(
     root: &Path,
     (old, new): (Option<&str>, &str),
     (from, file): (&Path, &CommitFile),
     (old_text, new_text): (Option<String>, Option<String>),
+    submodule: bool,
     indent_heuristic: bool,
 ) -> DiffView {
     let name = winc_editor::display_name(&file.path);
-    let language = winc_syntax::detect(&name);
+    let language = winc_syntax::detect(if submodule { "" } else { &name });
     let mut old_side = DiffSide::new(
         revision_title(old, old_text.is_some()),
         old_text.as_deref().unwrap_or(""),
@@ -268,27 +302,26 @@ fn revisions_view(
         language,
     )
     .with_missing(old.is_some() && old_text.is_none());
-    if let Some(rev) = old {
-        old_side = old_side.with_blame(BlameSource::commit(root, from, rev));
+    let mut new_side = DiffSide::new(
+        revision_title(Some(new), new_text.is_some()),
+        new_text.as_deref().unwrap_or(""),
+        None,
+        language,
+    )
+    .with_missing(new_text.is_none());
+    if !submodule {
+        if let Some(rev) = old {
+            old_side = old_side.with_blame(BlameSource::commit(root, from, rev));
+        }
+        new_side = new_side.with_blame(BlameSource::commit(root, &file.path, new));
     }
-    let mut view = DiffView::new_with(
-        old_side,
-        DiffSide::new(
-            revision_title(Some(new), new_text.is_some()),
-            new_text.as_deref().unwrap_or(""),
-            None,
-            language,
-        )
-        .with_missing(new_text.is_none())
-        .with_blame(BlameSource::commit(root, &file.path, new)),
-        indent_heuristic,
-    );
+    let mut view = DiffView::new_with(old_side, new_side, indent_heuristic);
     view.snapshot_path = Some(file.path.clone());
     view
 }
 
 /// 文件 `path` 在版本 `rev` 里（重命名时为 `from`）与工作区里的并排差异：左边是该版本，右边是
-/// 磁盘上的内容（文件存在时可直接编辑）。
+/// 磁盘上的内容（文件存在时可直接编辑）。子模块的两侧是版本中记录的和工作区检出的提交号。
 pub(super) fn local_diff(
     git: &Git,
     root: &Path,
@@ -297,21 +330,33 @@ pub(super) fn local_diff(
     path: &Path,
     indent_heuristic: bool,
 ) -> Result<DiffView, String> {
-    if winc_preview::image::is_image(path) || winc_preview::image::is_image(from) {
+    let metadata = winc_backend::fs::symlink_metadata(path);
+    let link = metadata.as_ref().is_ok_and(|m| m.is_symlink());
+    if !link && (winc_preview::image::is_image(path) || winc_preview::image::is_image(from)) {
         return Ok(image_local_diff(git, root, rev, from, path));
     }
     let name = winc_editor::display_name(path).into_owned();
-    let old = revision_text(git, (root, rev, from), &name, &Cancel::default())?;
-    let (new, encoding) = optional_worktree_text(path, &name)?.unzip();
+    let old = revision_text(git, (root, rev, from), &name, &Cancel::default());
+    if !matches!(old, Ok(Some(_)))
+        && (old.is_err() || metadata.is_ok_and(|m| m.is_dir()))
+        && let Some(view) = local_submodule_diff(git, root, (rev, from), path, &name)?
+    {
+        return Ok(view);
+    }
+    let old = old?;
+    let (new, encoding) = optional_worktree_text(path, &name, link)?.unzip();
     let language = winc_syntax::detect(&name);
     let old_title = revision_title(Some(rev), old.is_some());
     let (new_title, editable) = match &new {
-        Some(_) => (t!("git-diff-side-worktree"), Some(path.to_path_buf())),
+        Some(_) => (
+            t!("git-diff-side-worktree"),
+            (!link).then(|| path.to_path_buf()),
+        ),
         None => (t!("git-diff-side-worktree-deleted"), None),
     };
     let mut right = DiffSide::new(new_title, new.as_deref().unwrap_or(""), editable, language)
         .with_missing(new.is_none());
-    if let Some(encoding) = encoding {
+    if !link && let Some(encoding) = encoding {
         right = right.with_blame(BlameSource::worktree(root, path, encoding));
     }
     let mut view = DiffView::new_with(
@@ -323,6 +368,39 @@ pub(super) fn local_diff(
     );
     view.snapshot_path = Some(path.to_path_buf());
     Ok(view)
+}
+
+/// 子模块在版本 `rev` 中（路径为 `from`）记录的提交号与工作区检出的提交号的差异，两侧都只读。
+/// `path` 在两处都不是子模块时为 `None`。
+fn local_submodule_diff(
+    git: &Git,
+    root: &Path,
+    (rev, from): (&str, &Path),
+    path: &Path,
+    name: &str,
+) -> Result<Option<DiffView>, String> {
+    let cancel = Cancel::default();
+    let old = submodule_text(git, root, (rev, from), name, &cancel)?;
+    let new = git
+        .submodule_commits(root, path, &cancel)
+        .map_err(|e| t!("git-read-file-failed", name = name, error = e))?
+        .worktree
+        .as_deref()
+        .map(submodule_line);
+    if old.is_none() && new.is_none() {
+        return Ok(None);
+    }
+    let new_title = match new {
+        Some(_) => t!("git-diff-side-worktree"),
+        None => t!("git-diff-side-worktree-missing"),
+    };
+    let old_title = revision_title(Some(rev), old.is_some());
+    let mut view = DiffView::new(
+        submodule_side(old_title, old.as_deref()),
+        submodule_side(new_title, new.as_deref()),
+    );
+    view.snapshot_path = Some(path.to_path_buf());
+    Ok(Some(view))
 }
 
 /// 返回版本一侧的标题，区分根提交之前与版本里没有这个文件。

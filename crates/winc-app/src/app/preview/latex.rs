@@ -11,7 +11,7 @@ use winc_editor::{DocumentId, PreviewKind, PreviewMode};
 use winc_i18n::t;
 use winc_preview::synctex::Synctex;
 
-use crate::app::animation::{Clock, LATEX_STATUS_MOTION};
+use crate::app::animation::LATEX_STATUS_MOTION;
 use crate::app::input::context_menu::{MenuLabel, MenuTarget};
 use crate::app::{App, UserEvent};
 
@@ -50,12 +50,6 @@ pub(crate) struct LatexBuilds {
     asked: Vec<ProjectRcFile>,
     sender: mpsc::Sender<Done>,
     receiver: mpsc::Receiver<Done>,
-    /// 上一次对齐时的（文档、PDF 的序号、左侧的滚动位置）。
-    synced: Option<(DocumentId, u64, u64)>,
-    /// 右上角编译状态的宽度（逻辑像素）；没有显示时为 `None`。
-    status_width: Option<f32>,
-    /// 编译状态换了文字后宽度的过渡：（起始宽度、目标宽度、时钟）。
-    pub(crate) status_motion: Option<(f32, f32, Clock)>,
 }
 
 impl Default for LatexBuilds {
@@ -72,9 +66,6 @@ impl Default for LatexBuilds {
             asked: Vec::new(),
             sender,
             receiver,
-            synced: None,
-            status_width: None,
-            status_motion: None,
         }
     }
 }
@@ -245,7 +236,7 @@ impl App {
                 let _ = proxy.send_event(UserEvent::Latex);
             }
         };
-        winc_editor::background::spawn(move || {
+        winc_editor::background::spawn_blocking(move || {
             let text = rope.to_string();
             let tool = tool.map_or_else(|| latex::find(&shell, setting.as_deref()), Ok);
             let mut built = Built {
@@ -458,21 +449,28 @@ impl App {
     }
 
     /// 返回编译状态这一帧的宽度，宽度 `target` 变了时从当前宽度过渡过去。
+    ///
+    /// 过渡只由前台窗格推进，其他窗格直接用新的宽度。
     pub(crate) fn latex_status_width(&mut self, target: f32) -> f32 {
-        let latex = &self.preview.latex;
-        let shown = match latex.status_motion {
+        if self.showing_background_pane() {
+            let pdf = &mut self.preview.pdf;
+            (pdf.status_width, pdf.status_motion) = (Some(target), None);
+            return target;
+        }
+        let pdf = &self.preview.pdf;
+        let shown = match pdf.status_motion {
             Some((from, to, clock)) => clock.between(from, to),
-            None => latex.status_width.unwrap_or(target),
+            None => pdf.status_width.unwrap_or(target),
         };
-        if latex.status_width != Some(target) {
-            let appearing = latex.status_width.is_none();
+        if pdf.status_width != Some(target) {
+            let appearing = pdf.status_width.is_none();
             let motion = match appearing {
                 true => None,
                 false => self.clock(LATEX_STATUS_MOTION).map(|c| (shown, target, c)),
             };
             let animated = motion.is_some();
-            let latex = &mut self.preview.latex;
-            (latex.status_width, latex.status_motion) = (Some(target), motion);
+            let pdf = &mut self.preview.pdf;
+            (pdf.status_width, pdf.status_motion) = (Some(target), motion);
             if !animated {
                 return target;
             }
@@ -482,8 +480,8 @@ impl App {
 
     /// 编译状态不显示了。
     pub(crate) fn hide_latex_status(&mut self) {
-        let latex = &mut self.preview.latex;
-        (latex.status_width, latex.status_motion) = (None, None);
+        let pdf = &mut self.preview.pdf;
+        (pdf.status_width, pdf.status_motion) = (None, None);
     }
 
     /// 是否在等第一次编译的结果。
@@ -671,13 +669,17 @@ impl App {
             return;
         }
         let key = (id, serial, doc.scroll_line.to_bits());
-        if self.preview.latex.synced == Some(key) {
+        if self.preview.pdf.synced == Some(key) {
             return;
         }
         let Some(synctex) = (self.preview.latex.builds.get(&id)).and_then(|b| b.synctex.clone())
         else {
             return;
         };
+        // 重新打开期间显示的仍是原来的页，等新的页打开后再对齐。
+        if self.preview.pdf.reopening {
+            return;
+        }
         let Some(Ok(pages)) = self.preview.pdf.pages.clone() else {
             return;
         };
@@ -695,7 +697,7 @@ impl App {
         };
         let top = ((v - SYNC_LEAD) / size.height as f32).clamp(0.0, 1.0);
         if self.preview.pdf.scroll_to_place(page, top) {
-            self.preview.latex.synced = Some(key);
+            self.preview.pdf.synced = Some(key);
             self.request_redraw();
         }
     }
@@ -790,6 +792,10 @@ fn compile(
     let _turn = turn
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
+    // 等待期间已被更新的编译取代。
+    if cancel.is_cancelled() {
+        return None;
+    }
     let run = |text: &String| {
         approved
             .iter()

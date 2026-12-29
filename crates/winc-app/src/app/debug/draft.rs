@@ -10,6 +10,7 @@ use winc_i18n::t;
 
 use super::host_text;
 use crate::app::lifecycle::alert::AlertButton;
+use crate::app::plugins::native_debugger;
 use crate::app::{App, NoticeKind, UserEvent};
 
 /// 为源文件 `file` 生成的配置，`folder` 是它所属的打开的目录。
@@ -17,6 +18,8 @@ use crate::app::{App, NoticeKind, UserEvent};
 pub struct Draft {
     folder: PathBuf,
     file: PathBuf,
+    /// 适配器的类型。
+    adapter: String,
     config: DebugDraft,
 }
 
@@ -37,16 +40,27 @@ impl App {
             return false;
         };
         let folder = folder.to_path_buf();
+        let language = self.editor.detect_language(&file.to_string_lossy()).id;
+        let native = (self.installed_adapters(&folder))
+            .filter(|adapter| adapter.declared.native)
+            .find(|adapter| adapter.languages.contains(&language));
+        let adapter = native.map_or(native_debugger(), |adapter| &adapter.declared.name);
+        let adapter = adapter.to_owned();
         let shell = self.format.formatter.shell().clone();
         let drafted = Drafted::default();
         let slot = Arc::clone(&drafted);
         self.spawn_blocking_then(UserEvent::DebugDrafted(drafted), move || {
             let windows = winc_backend::host_path::from_windows_text(&host_text(&folder)).is_some();
-            let finds = |name: &str| shell.lsp_program("debug", &folder, Some(name), &[]).is_ok();
+            let finds = |name: &str| {
+                shell
+                    .lsp_program(&Default::default(), "debug", &folder, Some(name), &[])
+                    .is_ok()
+            };
             let draft = debug_draft(&folder, &file, windows, finds);
             let _ = slot.set(draft.map(|config| Draft {
                 folder: folder.clone(),
                 file,
+                adapter,
                 config,
             }));
         });
@@ -57,11 +71,9 @@ impl App {
     pub(in crate::app) fn debug_drafted(&mut self, drafted: &Drafted) {
         let draft = match drafted.get() {
             Some(Ok(draft)) => draft.clone(),
+            Some(Err("")) => return self.notify_nothing_to_debug(),
             Some(Err(name)) => {
-                let message = match *name {
-                    "" => t!("debug-no-configuration").to_owned(),
-                    name => t!("debug-draft-no-compiler", name = name),
-                };
+                let message = t!("debug-draft-no-compiler", name = *name);
                 self.notify(NoticeKind::Info, message);
                 return;
             }
@@ -90,7 +102,7 @@ impl App {
         let added = Added::default();
         let slot = Arc::clone(&added);
         self.spawn_blocking_then(UserEvent::DebugDraftAdded(added), move || {
-            let result = add_debug_config(&draft.folder, &draft.config);
+            let result = add_debug_config(&draft.folder, &draft.adapter, &draft.config);
             let _ = slot.set((draft, result));
         });
     }

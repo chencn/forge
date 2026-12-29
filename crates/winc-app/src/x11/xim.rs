@@ -7,7 +7,10 @@
 //! directly through the XIM protocol, and keeps using preedit callbacks so composition stays
 //! inline. Displays without an XIM server, and Wayland, leave the input method to winit.
 
+mod watch;
+
 use std::collections::{HashMap, VecDeque};
+use std::os::fd::AsFd;
 use std::sync::{Mutex, MutexGuard, OnceLock, PoisonError};
 use std::time::{Duration, Instant};
 
@@ -27,13 +30,19 @@ use zed_xim::{
 };
 
 use winit::event::{ElementState, Ime, KeyEvent};
+use winit::keyboard::ModifiersState;
+
+use self::watch::Watch;
+use crate::app::UserEvent;
+use crate::winc::WindowProxy;
 
 /// Event produced by the XIM server for a window, in protocol arrival order.
 pub(crate) enum XimEvent {
     /// Composition or committed text from the input method.
     Ime(Ime),
-    /// A forwarded key press the input method did not consume.
-    Key(KeyEvent),
+    /// A forwarded key press the input method did not consume, with the modifiers held when it was
+    /// pressed.
+    Key(KeyEvent, ModifiersState),
 }
 
 type XimClient = X11rbClient<RustConnection>;
@@ -46,16 +55,21 @@ const IC_TIMEOUT: Duration = Duration::from_millis(500);
 const RAW_KEY_TIMEOUT: Duration = Duration::from_millis(50);
 /// How long a forwarded key press stays buffered before assuming the input method consumed it
 /// silently (for example, an IME toggle hotkey that emits neither `ForwardEvent` nor preedit).
-const PENDING_KEY_TTL: Duration = Duration::from_millis(200);
+/// Long enough for a server that is still starting or under load to return the key.
+const PENDING_KEY_TTL: Duration = Duration::from_secs(5);
+/// 按键转发后预期得到答复的时长，其间答复的时间不一致时仍可只按键码匹配。
+const PROMPT_REPLY: Duration = Duration::from_millis(200);
 /// How often a failed connection to an input method is tried again.
 const RETRY: Duration = Duration::from_secs(5);
-/// Fast polling interval while forwarded key presses are awaiting an asynchronous reply from the
-/// input method server.
+/// 已收到的事件属于尚未处理它的窗口时，到下一次处理的间隔。
 const FAST_POLL: Duration = Duration::from_millis(2);
-/// How often the event loop checks the input method while a text field is focused, so that
-/// commits and preedit changes that arrive without a window event (such as picking a candidate
-/// with the pointer) are shown.
+/// 有输入框获得焦点时的查询间隔。输入法的消息到达时由 [`Watch`] 唤醒事件循环，定时查询用于清理
+/// 过期的按键。
 const POLL: Duration = Duration::from_millis(50);
+/// 超过 [`IDLE_AFTER`] 没有活动且没有组字时的查询间隔，使空闲的窗口较少唤醒程序。
+const IDLE_POLL: Duration = Duration::from_millis(250);
+/// 上一次活动之后保持 [`POLL`] 的时长，活动指按键、获得输入焦点和输入法发来的消息。
+const IDLE_AFTER: Duration = Duration::from_secs(10);
 
 /// The XIM connection, made on the first focused text field and dropped when it fails.
 static XIM: OnceLock<Mutex<State>> = OnceLock::new();
@@ -84,6 +98,7 @@ fn lock() -> MutexGuard<'static, State> {
 /// winit.
 pub(crate) fn sync(
     window: &WinitWindow,
+    proxy: Option<&WindowProxy>,
     enabled: bool,
     area: Option<Rect>,
     switched: bool,
@@ -101,7 +116,7 @@ pub(crate) fn sync(
         if state.retry_at.is_some_and(|at| Instant::now() < at) {
             return false;
         }
-        match Xim::open(id) {
+        match proxy.and_then(|proxy| Xim::open(id, proxy.clone())) {
             Some(xim) => {
                 state.xim = Some(xim);
                 state.retry_at = None;
@@ -141,10 +156,11 @@ pub(crate) fn focus(window: &WinitWindow, focused: bool) {
     }
 }
 
-/// Forwards a key event of an X11 window asynchronously to the input method; returns whether the
-/// key press was handed off to XIM (in which case the caller must wait for either `XimEvent::Ime`
-/// or a replayed `XimEvent::Key` when the server returns an unconsumed key).
-pub(crate) fn key(window: &WinitWindow, event: &KeyEvent) -> bool {
+/// Forwards a key event of an X11 window, pressed with `modifiers` held, asynchronously to the
+/// input method. Returns whether the key press was handed off to XIM (in which case the caller must
+/// wait for either `XimEvent::Ime` or a replayed `XimEvent::Key` when the server returns an
+/// unconsumed key).
+pub(crate) fn key(window: &WinitWindow, event: &KeyEvent, modifiers: ModifiersState) -> bool {
     let Some(id) = super::x11_id(window) else {
         return false;
     };
@@ -152,7 +168,7 @@ pub(crate) fn key(window: &WinitWindow, event: &KeyEvent) -> bool {
     let Some(xim) = state.xim.as_mut() else {
         return false;
     };
-    match xim.key(id, event) {
+    match xim.key(id, event, modifiers) {
         Ok(forwarded) => forwarded,
         Err(()) => {
             state.fail();
@@ -175,18 +191,24 @@ pub(crate) fn close(window: &WinitWindow) {
     }
 }
 
-/// Next polling interval for the XIM connection: fast while forwarded key presses are awaiting a
-/// reply, normal while a text field is focused, or `None` when inactive.
+/// Next polling interval for the XIM connection: fast while another window has events to take,
+/// normal while a text field is focused or an older key press may still be returned, slow
+/// after a while without activity, or `None` when inactive.
 pub(crate) fn poll_interval() -> Option<Duration> {
     let state = lock();
     let xim = state.xim.as_ref()?;
-    if xim.handler.has_pending_keys() {
+    let now = Instant::now();
+    if !xim.handler.events.is_empty() {
         return Some(FAST_POLL);
     }
-    xim.windows
-        .values()
-        .any(|window| window.enabled && window.focused)
-        .then_some(POLL)
+    let active = !xim.handler.pending_keys.is_empty()
+        || xim
+            .windows
+            .values()
+            .any(|window| window.enabled && window.focused);
+    let idle = now.saturating_duration_since(xim.last_activity) >= IDLE_AFTER
+        && xim.handler.preedit.values().all(|p| p.text.is_empty());
+    active.then_some(if idle { IDLE_POLL } else { POLL })
 }
 
 /// Handles the input method's pending messages and returns whether any events are ready.
@@ -288,6 +310,9 @@ struct Xim {
     /// The window whose input context has the input focus.
     active: Option<Window>,
     protocol: Atom,
+    /// 上一次活动的时刻，见 [`IDLE_AFTER`]。
+    last_activity: Instant,
+    watch: Watch,
 }
 
 #[derive(Default)]
@@ -305,8 +330,9 @@ struct WindowState {
 }
 
 impl Xim {
-    /// Connects to the XIM server and opens the first input context for `window`.
-    fn open(window: Window) -> Option<Self> {
+    /// Connects to the XIM server and opens the first input context for `window`. Messages that
+    /// arrive later wake the event loop through `proxy`.
+    fn open(window: Window, proxy: WindowProxy) -> Option<Self> {
         let (conn, screen) = RustConnection::connect(None).ok()?;
         let name = server_name(&conn, screen)?;
         let client = X11rbClient::init(conn, screen, Some(&name)).ok()?;
@@ -317,12 +343,18 @@ impl Xim {
             .reply()
             .ok()?
             .atom;
+        let watch = Watch::start(client.conn().stream().as_fd(), move || {
+            let _ = proxy.send_event(UserEvent::InputMethod);
+        })
+        .ok()?;
         let mut xim = Xim {
             client,
             handler: Handler::new(window),
             windows: HashMap::from([(window, WindowState::default())]),
             active: None,
             protocol,
+            last_activity: Instant::now(),
+            watch,
         };
         let deadline = Instant::now() + OPEN_TIMEOUT;
         let ready = xim
@@ -364,7 +396,6 @@ impl Xim {
                     .reset_ic(self.handler.im_id, ic)
                     .map_err(|_| ())?;
                 self.handler.clear_preedit(ic);
-                self.handler.pending_keys.remove(&ic);
             }
             let state = self.windows.entry(window).or_default();
             let update = state.spot != spot || !state.enabled;
@@ -381,7 +412,6 @@ impl Xim {
             if was_enabled && let Some(&ic) = self.handler.ics.get(&window) {
                 let _ = self.client.reset_ic(self.handler.im_id, ic);
                 self.handler.clear_preedit(ic);
-                self.handler.pending_keys.remove(&ic);
             }
         }
         self.apply_focus()
@@ -393,6 +423,10 @@ impl Xim {
         state.focused = focused;
         if !focused {
             state.keys.clear();
+            // 停用输入法或切换输入位置时保留等待答复的按键，失去焦点后不再处理。
+            if let Some(ic) = self.handler.ics.get(&window) {
+                self.handler.pending_keys.remove(ic);
+            }
         }
         self.apply_focus()
     }
@@ -411,7 +445,6 @@ impl Xim {
         if let Some(old) = self.active {
             if let Some(&ic) = self.handler.ics.get(&old) {
                 let _ = self.client.unset_focus(im, ic);
-                self.handler.pending_keys.remove(&ic);
             }
             if let Some(state) = self.windows.get_mut(&old) {
                 state.selected = false;
@@ -420,6 +453,7 @@ impl Xim {
             let _ = self.select_keys(old, false);
         }
         if let Some(new) = desired {
+            self.last_activity = Instant::now();
             if let Some(&ic) = self.handler.ics.get(&new) {
                 self.client.set_focus(im, ic).map_err(|_| ())?;
                 if let Some(spot) = self.windows.get(&new).and_then(|state| state.spot) {
@@ -463,7 +497,12 @@ impl Xim {
         Ok(())
     }
 
-    fn key(&mut self, window: Window, event: &KeyEvent) -> Result<bool, ()> {
+    fn key(
+        &mut self,
+        window: Window,
+        event: &KeyEvent,
+        modifiers: ModifiersState,
+    ) -> Result<bool, ()> {
         if self.active != Some(window) {
             return Ok(false);
         }
@@ -489,6 +528,7 @@ impl Xim {
             return Ok(false);
         }
         let now = Instant::now();
+        self.last_activity = now;
         self.handler.expire_pending_keys(now);
         self.handler
             .pending_keys
@@ -499,6 +539,7 @@ impl Xim {
                 time: raw.time,
                 sent_at: now,
                 event: event.clone(),
+                modifiers,
             });
         Ok(true)
     }
@@ -521,7 +562,7 @@ impl Xim {
             if now >= deadline {
                 return Ok(None);
             }
-            std::thread::sleep((deadline - now).min(Duration::from_millis(1)));
+            self.wait(deadline - now);
         }
     }
 
@@ -567,12 +608,18 @@ impl Xim {
                 Ok(Some(event)) => event,
                 Ok(None) => {
                     self.handler.expire_pending_keys(Instant::now());
+                    self.watch.drained();
                     return Ok(());
                 }
                 Err(_) => return Err(()),
             };
             self.handle_event(event)?;
         }
+    }
+
+    /// 等待连接的数据，最多等待 `timeout`。
+    fn wait(&self, timeout: Duration) {
+        watch::readable(self.client.conn().stream().as_fd(), Some(timeout));
     }
 
     fn pump_until(
@@ -589,7 +636,7 @@ impl Xim {
             if now >= deadline {
                 return Ok(false);
             }
-            std::thread::sleep((deadline - now).min(Duration::from_millis(1)));
+            self.wait(deadline - now);
         }
     }
 
@@ -627,6 +674,7 @@ impl Xim {
         if message.type_ != self.protocol {
             return Ok(false);
         }
+        self.last_activity = Instant::now();
         let (data, property) = match message.format {
             8 => (message.data.as_data8().to_vec(), None),
             32 => {
@@ -783,6 +831,15 @@ struct PendingKey {
     time: u32,
     sent_at: Instant,
     event: KeyEvent,
+    /// 按下时按住的修饰键。
+    modifiers: ModifiersState,
+}
+
+impl PendingKey {
+    /// 在时刻 `now` 是否转发不久，见 [`PROMPT_REPLY`]。
+    fn is_recent(&self, now: Instant) -> bool {
+        now.saturating_duration_since(self.sent_at) < PROMPT_REPLY
+    }
 }
 
 #[derive(Default)]
@@ -844,10 +901,6 @@ impl Handler {
         }
     }
 
-    fn has_pending_keys(&self) -> bool {
-        self.pending_keys.values().any(|keys| !keys.is_empty())
-    }
-
     fn expire_pending_keys(&mut self, now: Instant) {
         self.pending_keys.retain(|_, keys| {
             while keys
@@ -860,17 +913,25 @@ impl Handler {
         });
     }
 
-    fn take_pending_key(&mut self, ic: u16, detail: u8, time: u32) -> Option<KeyEvent> {
+    /// 取出键码为 `detail`、时间为 `time` 的待答复按键。
+    ///
+    /// 时间不一致时只按键码匹配转发不久的按键：更早的按键多已被输入法消费，与输入法自行产生的
+    /// 按键无关。
+    fn take_pending_key(&mut self, ic: u16, detail: u8, time: u32) -> Option<PendingKey> {
+        let now = Instant::now();
         let keys = self.pending_keys.get_mut(&ic)?;
         let index = keys
             .iter()
             .position(|key| key.detail == detail && key.time == time)
-            .or_else(|| keys.iter().position(|key| key.detail == detail))?;
+            .or_else(|| {
+                keys.iter()
+                    .position(|key| key.detail == detail && key.is_recent(now))
+            })?;
         let pending = keys.remove(index)?;
         if keys.is_empty() {
             self.pending_keys.remove(&ic);
         }
-        Some(pending.event)
+        Some(pending)
     }
 
     fn clear_preedit(&mut self, ic: u16) {
@@ -966,9 +1027,9 @@ impl ClientHandler<XimClient> for Handler {
         xev: KeyPressEvent,
     ) -> Result<(), ClientError> {
         if xev.response_type & 0x7f == KEY_PRESS_EVENT
-            && let Some(event) = self.take_pending_key(input_context_id, xev.detail, xev.time)
+            && let Some(key) = self.take_pending_key(input_context_id, xev.detail, xev.time)
         {
-            self.push_event(input_context_id, XimEvent::Key(event));
+            self.push_event(input_context_id, XimEvent::Key(key.event, key.modifiers));
         }
         Ok(())
     }

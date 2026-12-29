@@ -3,18 +3,18 @@
 //!
 //! 每个配置最多对应一个标签：再次运行时新标签替换旧标签。程序退出后标签保留，便于查看输出；运行
 //! 配置的标签不随现场恢复。没有配置文件时列出从项目文件识别出的命令，不写文件。配置和项目文件都来自
-//! 仓库，内容不可信：每个配置第一次运行前和内容改变后都要用户确认（[`RunConfig::approval`]），
-//! 只由用户的操作触发运行。
+//! 仓库，内容不可信；Forge 直接启动、不再弹确认框，只由用户的操作触发运行。
 //!
 //! 打开的目录和各个附加的目录各有自己的配置，依次列出；配置的工作目录相对于所属的目录。
 
+use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc;
 
 use cpui_render::Rect;
 use winc_config::{
-    ConfigProblem, RunConfig, affects_detected_configs, create_run_configs, detected_run_configs,
-    load_run_configs, run_configs_path,
+    ConfigProblem, RunConfig, RunPlanError, affects_detected_configs, create_run_configs,
+    detected_run_configs, load_run_configs, resolve_run_plan, run_configs_path,
 };
 use winc_editor::DocumentId;
 use winc_i18n::t;
@@ -27,14 +27,16 @@ use crate::app::NoticeKind;
 use crate::app::debug::DebugEntry;
 use crate::app::input::context_menu::menu_below;
 use crate::app::input::context_menu::{MenuButton, MenuTarget};
+use crate::app::plugins::native_debugger;
 use crate::app::{App, Focus, UserEvent};
 
-mod debug;
 mod plugin;
 
+pub(super) use code_plugin::EnvWait;
+pub(in crate::app) use code_plugin::PluginTerminal;
 #[cfg(all(test, unix))]
 pub(in crate::app) use plugin::run_background;
-pub(in crate::app) use plugin::{PluginCommandContext, background_process};
+pub(in crate::app) use plugin::{Halt, PluginCommandContext, background_process};
 
 /// 传给辅助进程的环境变量，每项是（键，值）。
 type Env = Vec<(Vec<u8>, Vec<u8>)>;
@@ -59,12 +61,14 @@ pub(crate) struct RunEntry {
     pub config: RunConfig,
     /// 配置是从项目文件识别出来的，不是写在配置文件里的。
     pub detected: bool,
-    /// 安装任务在内置服务器表中的下标，与同名项目命令区分。
-    pub install: Option<u8>,
+    /// 安装任务所安装的语言服务器，与同名项目命令区分。
+    pub install: Option<std::sync::Arc<winc_config::plugin::Server>>,
     /// 插件命令的完整标识，项目配置没有该标识。
     pub plugin: Option<Box<crate::app::plugins::PluginCommand>>,
     /// 由调试模块启动，与同名的项目配置区分。
     pub debug: bool,
+    /// 由代码插件经 `winc/openTerminal` 打开，不是任何运行配置，也不能再次运行。
+    pub code: bool,
 }
 
 impl RunEntry {
@@ -329,6 +333,11 @@ impl RunEntry {
 
     /// 展开配置后使用的工作目录。
     pub(in crate::app) fn working_directory(&self) -> PathBuf {
+        if self.plugin.is_none()
+            && let Some(dir) = remote::working_directory(&self.config, &self.folder)
+        {
+            return dir;
+        }
         run_working_directory(&self.config, &self.folder)
     }
 
@@ -341,6 +350,7 @@ impl RunEntry {
         self.install.is_none()
             && self.plugin.is_none()
             && !self.debug
+            && !self.code
             && self.folder == folder
             && self.config.name == name
             && self.config.cwd.as_deref() == cwd
@@ -348,6 +358,9 @@ impl RunEntry {
 
     /// 是否与 `entry` 是同一个项目配置，或同一个由调试模块启动的命令。
     fn matches(&self, entry: &Self) -> bool {
+        if self.code || entry.code || entry.install.is_some() || entry.plugin.is_some() {
+            return false;
+        }
         if self.debug && entry.debug {
             return self.folder == entry.folder && self.config.name == entry.config.name;
         }
@@ -491,6 +504,33 @@ impl RunIconKind {
     ];
 }
 
+/// 正在执行的复合任务计划：阶段之间按顺序等待，同阶段内的任务并行启动。
+struct CompoundRun {
+    folder: PathBuf,
+    name: String,
+    pending_stages: VecDeque<Vec<RunEntry>>,
+    active: Vec<RunEntry>,
+    failed: bool,
+}
+
+impl CompoundRun {
+    fn is_for(&self, entry: &RunEntry) -> bool {
+        self.folder == entry.folder && self.name == entry.config.name
+    }
+}
+
+/// 返回运行 `entry` 及其所有展开阶段需要核验或记录的许可键与审批原文。
+fn plan_approvals(entry: &RunEntry, stages: &[Vec<RunEntry>]) -> Vec<(PathBuf, String)> {
+    let mut approvals = vec![(
+        trust_key(&entry.folder, &entry.config),
+        entry.config.approval(),
+    )];
+    for sub in stages.iter().flatten() {
+        approvals.push((trust_key(&sub.folder, &sub.config), sub.config.approval()));
+    }
+    approvals
+}
+
 /// 窗口中各目录的运行配置。
 pub(crate) struct RunConfigs {
     /// 各目录的配置，打开的目录的在前，附加的目录的按添加的顺序在后。
@@ -505,6 +545,8 @@ pub(crate) struct RunConfigs {
     pub last_tabbed: bool,
     /// 上一次同步运行配置时的活动终端标签 ID，只在切换到不同标签时跟随同步。
     synced_tab: Option<u16>,
+    /// 当前正在推进的复合任务（若有）。
+    compound: Option<CompoundRun>,
     /// 向后台发出过几次读取；只采用最后一次的结果。
     loads: u64,
     /// 后台读好的配置的通道：发送端交给工作线程，接收端由界面线程轮询。
@@ -521,6 +563,7 @@ impl Default for RunConfigs {
             pane_open: false,
             last_tabbed: false,
             synced_tab: None,
+            compound: None,
             loads: 0,
             results: mpsc::channel(),
             after: Vec::new(),
@@ -602,6 +645,7 @@ fn load_folders(folders: &[PathBuf]) -> (Vec<RunEntry>, Vec<DebugEntry>, Vec<Con
             install: None,
             plugin: None,
             debug: false,
+            code: false,
         }));
         messages.extend(problems);
     }
@@ -620,6 +664,19 @@ pub(super) struct RunStart {
     pub(super) label: String,
     /// 启动后替换的旧标签（编号）。
     pub(super) replaces: Option<u16>,
+    /// 事先为标签保留的编号，没有时启动时再分配。
+    pub(super) reserved: Option<u16>,
+    /// 事先为标签保留的单调实例号，没有时启动时再分配。
+    pub(super) instance: Option<u64>,
+    /// 新标签放在后面，不切换面板正在看的标签。
+    pub(super) quiet: bool,
+}
+
+impl RunStart {
+    /// 是否是保留句柄为 `handle` 的插件终端。
+    pub(super) fn matches_handle(&self, (tab, instance): (u16, u64)) -> bool {
+        self.reserved == Some(tab) && self.instance == Some(instance)
+    }
 }
 
 /// 运行命令行用的 shell 属于哪一类：决定启动参数和引号规则。
@@ -653,7 +710,8 @@ fn shell_kind(program: &[u8]) -> ShellKind {
 /// 给参数加上 `kind` 对应的 shell 的引号，使它按原样传给程序。
 ///
 /// PowerShell 中的参数一律写成单引号字符串：未加引号的 `,` 构成数组，`@` 开头是展开，`--%`
-/// 之后不再解析。以 `=` 开头的参数也加引号，zsh 会把未加引号的 `=name` 换成程序的路径。
+/// 之后不再解析。旧版本会改变的参数另有写法，见 [`powershell_native`]。以 `=` 开头的参数也加引号，
+/// zsh 会把未加引号的 `=name` 换成程序的路径。
 fn quote(arg: &str, kind: ShellKind) -> String {
     let plain = |c: char| c.is_ascii_alphanumeric() || "-_./=:@%+,".contains(c);
     if kind != ShellKind::PowerShell
@@ -667,12 +725,19 @@ fn quote(arg: &str, kind: ShellKind) -> String {
         ShellKind::Posix | ShellKind::Wsl => format!("'{}'", arg.replace('\'', r"'\''")),
         ShellKind::Fish => format!("'{}'", fish_single(arg)),
         ShellKind::Nu => format!("\"{}\"", nu_double(arg)),
+        ShellKind::PowerShell
+            if arg.is_empty()
+                || arg.contains('"')
+                || arg.ends_with('\\') && arg.contains(char::is_whitespace) =>
+        {
+            powershell_native(arg)
+        }
         ShellKind::PowerShell => format!("'{}'", powershell_single(arg)),
         ShellKind::Cmd => format!("\"{}\"", msvcrt_quoted(arg)),
     }
 }
 
-/// 返回 cmd 双引号内表示 `text` 的写法。程序按 Microsoft C 运行库的规则拆分命令行：`"` 前的
+/// 返回命令行的双引号内表示 `text` 的写法。程序按 Microsoft C 运行库的规则拆分命令行：`"` 前的
 /// 一串 `\` 要加倍才表示自身，包括结尾的右引号之前的那一串。`"` 本身写成 `""`。
 fn msvcrt_quoted(text: &str) -> String {
     let mut quoted = String::with_capacity(text.len() + 2);
@@ -698,9 +763,21 @@ fn msvcrt_quoted(text: &str) -> String {
     quoted
 }
 
+/// 返回 PowerShell 中把参数 `arg` 原样传给程序的写法，用于旧版本会改变的参数。
+///
+/// PowerShell 7.3 起按原样传递参数，`$PSNativeCommandArgumentPassing` 为真。更早的版本丢弃空参数，
+/// 不转义 `"` 和含空白的参数结尾的 `\`，参数要先写成程序拆分命令行时的写法。由运行命令行的
+/// PowerShell 选择写法。Windows 上 7.3 起的版本对 `.cmd`、`.bat` 等文件和 `cmd` 等少数程序仍丢弃
+/// 空参数，不转义 `"`，这里不处理。
+fn powershell_native(arg: &str) -> String {
+    let plain = powershell_single(arg);
+    let escaped = powershell_single(&msvcrt_quoted(arg));
+    format!("$(if($PSNativeCommandArgumentPassing){{'{plain}'}}else{{'\"{escaped}\"'}})")
+}
+
 /// 返回 PowerShell 单引号内表示 `text` 的写法：PowerShell 把 `'` 与 U+2018 至 U+201B 都当作
 /// 单引号，各自重复一次。
-fn powershell_single(text: &str) -> String {
+pub(super) fn powershell_single(text: &str) -> String {
     let mut literal = String::with_capacity(text.len());
     for c in text.chars() {
         if matches!(c, '\'' | '\u{2018}'..='\u{201b}') {
@@ -722,13 +799,34 @@ fn nu_double(text: &str) -> String {
 }
 
 /// 拼出交给 shell 的命令行：命令加上加了引号的参数。
+///
+/// cmd 把未加引号的程序名中的 `/` 当作选项的开头，以 `./` 或 `../` 开头的程序名改用 `\`。
 fn command_line(config: &RunConfig, kind: ShellKind) -> String {
     let mut line = config.command.clone();
+    if kind == ShellKind::Cmd && (line.starts_with("./") || line.starts_with("../")) {
+        let end = line.find(char::is_whitespace).unwrap_or(line.len());
+        line.replace_range(..end, &line[..end].replace('/', "\\"));
+    }
+    let script = kind == ShellKind::PowerShell && names_powershell_script(&config.command);
     for arg in &config.args {
         line.push(' ');
-        line.push_str(&quote(arg, kind));
+        match script {
+            true => line.push_str(&format!("'{}'", powershell_single(arg))),
+            false => line.push_str(&quote(arg, kind)),
+        }
     }
     line
+}
+
+/// 命令 `command` 运行的是否是 `.ps1` 脚本。脚本在 PowerShell 内执行，参数不经命令行拆分，各版本都
+/// 按原样收到。
+fn names_powershell_script(command: &str) -> bool {
+    let command = command.trim_start_matches(|c: char| c == '&' || c.is_whitespace());
+    let program = match command.chars().next() {
+        Some(quote @ ('\'' | '"')) => command[1..].split(quote).next(),
+        _ => command.split_whitespace().next(),
+    };
+    program.is_some_and(|program| program.to_ascii_lowercase().ends_with(".ps1"))
 }
 
 /// 返回启动方式 `launch` 使用的 shell 的类别。
@@ -814,6 +912,7 @@ fn run_launch_mode(
             "/C".into(),
             format!("\"{line}\""),
         ],
+        ShellKind::Cmd if windows => vec!["/S".into(), "/C".into(), format!("\"{line}\"")],
         ShellKind::Cmd => vec!["/C".into(), line],
         ShellKind::Wsl => {
             let script = if terminal {
@@ -847,7 +946,8 @@ fn run_launch_mode(
         }
     };
     launch.args.extend(args.into_iter().map(String::into_bytes));
-    if plugin && windows && kind == ShellKind::Cmd {
+    // cmd 不识别 `\"`，命令行原样传递，不按参数的规则加引号。
+    if windows && kind == ShellKind::Cmd {
         let index = launch.args.len() - 1;
         launch
             .args
@@ -956,7 +1056,7 @@ impl App {
         let sender = self.run.results.0.clone();
         self.spawn_then(UserEvent::RunConfigsLoaded, move || {
             let created = create.map(|folder| {
-                let result = create_run_configs(&folder);
+                let result = create_run_configs(&folder, native_debugger());
                 (folder, result)
             });
             let (list, debug, problems) = load_folders(&folders);
@@ -1026,6 +1126,8 @@ impl App {
             .zip(folder.or(root))
             .map(|(name, folder)| (folder, name, cwd));
         self.run.synced_tab = None;
+        self.run.compound = None;
+        self.run.list.clear();
         self.debug.entries.clear();
         self.run.list.clear();
         self.run.after.clear();
@@ -1071,8 +1173,8 @@ impl App {
         self.maven_files_changed(rescan, paths);
     }
 
-    /// 配置 `entry` 的标签中程序还在运行时返回（标签在第几栏，在那一栏中的下标）。
-    fn running_config(&self, entry: &RunEntry) -> Option<(usize, usize)> {
+    /// 配置 `entry` 的程序还在运行时返回（终端在第几栏，终端的编号），终端可以是拆分出的。
+    fn running_config(&self, entry: &RunEntry) -> Option<(usize, u16)> {
         if self.terminal.crashed {
             return None;
         }
@@ -1080,14 +1182,23 @@ impl App {
             tab.ended.is_none() && tab.run.as_ref().is_some_and(|r| r.matches(entry))
         };
         (0..self.terminal.group_count()).find_map(|at| {
-            let index = self.terminal.group_tabs(at).iter().position(running)?;
-            Some((at, index))
+            let mut panes = self.terminal.group_tabs(at).iter().flat_map(TermTab::panes);
+            Some((at, panes.find(|tab| running(tab))?.id))
         })
     }
 
     /// 当前选中的配置是否正在运行。
     pub(crate) fn run_config_running(&self) -> bool {
-        (self.run.current()).is_some_and(|entry| self.running_config(entry).is_some())
+        (self.run.current()).is_some_and(|entry| {
+            self.running_config(entry).is_some()
+                || self.run.compound.as_ref().is_some_and(|compound| {
+                    compound.is_for(entry)
+                        && compound
+                            .active
+                            .iter()
+                            .any(|sub| self.running_config(sub).is_some())
+                })
+        })
     }
 
     /// 运行配置下拉行尾那颗按钮：`stop` 时停掉第 `index` 条正在跑的会话，否则选中并启动它。
@@ -1103,7 +1214,7 @@ impl App {
         self.launch_run_config(index);
     }
 
-    /// 选中并运行第 `index` 条配置：第一次运行或内容变了时先询问。
+    /// 选中并运行第 `index` 条配置。
     pub(in crate::app) fn launch_run_config(&mut self, index: usize) {
         let Some(entry) = self.run.list.get(index).cloned() else {
             return;
@@ -1132,7 +1243,39 @@ impl App {
         self.reload_run_configs_then(Self::run_loaded_config);
     }
 
-    /// 运行刚读好的配置里当前选中的一个：第一次运行或内容变了时先询问。
+    /// 展开 `entry` 对应的执行计划（按阶段排列）：普通配置返回单阶段，复合配置展开其依赖图。
+    fn resolve_entry_stages(&self, entry: &RunEntry) -> Result<Vec<Vec<RunEntry>>, RunPlanError> {
+        if entry.config.depends_on.is_empty() {
+            return Ok(vec![vec![entry.clone()]]);
+        }
+        let folder_configs: Vec<RunConfig> = self
+            .run
+            .list
+            .iter()
+            .filter(|item| item.folder == entry.folder)
+            .map(|item| item.config.clone())
+            .collect();
+        let stages = resolve_run_plan(&folder_configs, &entry.config.name)?;
+        Ok(stages
+            .into_iter()
+            .map(|stage| {
+                stage
+                    .into_iter()
+                    .map(|cfg| RunEntry {
+                        folder: entry.folder.clone(),
+                        config: cfg.clone(),
+                        detected: entry.detected,
+                        install: None,
+                        plugin: None,
+                        debug: false,
+                        code: false,
+                    })
+                    .collect()
+            })
+            .collect())
+    }
+
+    /// 运行刚读好的配置里当前选中的一个。
     fn run_loaded_config(&mut self) {
         let Some(entry) = self.run.current().cloned() else {
             self.edit_run_configs();
@@ -1141,22 +1284,123 @@ impl App {
         self.run_entry(entry);
     }
 
-    /// 运行配置 `entry`：直接启动，不再弹确认框。
+    /// 运行配置 `entry`：直接启动，不再弹确认框；复合配置按依赖阶段依次启动。
     fn run_entry(&mut self, entry: RunEntry) {
-        self.start_run(entry);
+        let stages = match self.resolve_entry_stages(&entry) {
+            Ok(stages) => stages,
+            Err(RunPlanError::Missing(name)) => {
+                self.notify(
+                    NoticeKind::Error,
+                    t!("config-run-unknown-dependency", name = name),
+                );
+                return;
+            }
+            Err(RunPlanError::Cycle(cycle)) => {
+                self.notify(
+                    NoticeKind::Error,
+                    t!("config-run-dependency-cycle", cycle = cycle.join(" -> ")),
+                );
+                return;
+            }
+        };
+        self.start_resolved_run(entry, stages);
     }
 
-    /// 确认框上同意运行 `entry`：记下来，内容不变时不再询问。
-    #[cfg(test)]
-    pub(crate) fn approved_run(&mut self, entry: RunEntry) {
-        let key = trust_key(&entry.folder, &entry.config);
-        let approval = entry.config.approval();
-        self.update_state(move |state| state.approve_command_only(&key, &approval));
-        self.start_run(entry);
+    /// 确认框上同意按 `stages` 运行 `entry`：记下来，内容不变时不再询问。
+    pub(crate) fn approved_run(&mut self, entry: RunEntry, stages: Vec<Vec<RunEntry>>) {
+        let approvals = plan_approvals(&entry, &stages);
+        self.update_state(move |state| {
+            for (key, approval) in approvals {
+                state.approve_command_only(&key, &approval);
+            }
+        });
+        self.start_resolved_run(entry, stages);
     }
 
-    /// 启动 `entry`：还在运行时先停止，退出后再启动；已退出的标签被新标签替换。
+    /// 按已解析的阶段列表启动运行；单任务直接走 `start_run`，多阶段由 `CompoundRun` 接力推进。
+    fn start_resolved_run(&mut self, entry: RunEntry, stages: Vec<Vec<RunEntry>>) {
+        let mut pending: VecDeque<Vec<RunEntry>> = stages.into();
+        let Some(first) = pending.pop_front() else {
+            return;
+        };
+        if entry.config.depends_on.is_empty() && pending.is_empty() && first.len() == 1 {
+            if let Some(single) = first.into_iter().next() {
+                self.start_run(single);
+            }
+            return;
+        }
+        self.run.compound = Some(CompoundRun {
+            folder: entry.folder,
+            name: entry.config.name,
+            pending_stages: pending,
+            active: first.clone(),
+            failed: false,
+        });
+        for sub in first {
+            self.start_run_as(sub, true);
+        }
+    }
+
+    /// 某个终端标签退出后推进当前复合任务：同阶段全部以 0 退出后启动下一阶段，失败或被停止则中止。
+    pub(super) fn advance_compound_run(&mut self, id: u16, code: i32) {
+        let Some((run, stopped)) = self
+            .terminal
+            .by_id(id)
+            .and_then(|tab| tab.run.clone().map(|run| (run, tab.stopped)))
+        else {
+            return;
+        };
+        self.finish_compound_step(&run, code != 0 || stopped);
+    }
+
+    /// 复合任务的当前阶段中 `run` 已结束，`failed` 为真时不再启动后面的阶段。
+    fn finish_compound_step(&mut self, run: &RunEntry, failed: bool) {
+        let next_stage = {
+            let Some(compound) = self.run.compound.as_mut() else {
+                return;
+            };
+            let Some(pos) = compound.active.iter().position(|item| item.matches(run)) else {
+                return;
+            };
+            compound.active.remove(pos);
+            if failed {
+                compound.failed = true;
+                compound.pending_stages.clear();
+            }
+            if !compound.active.is_empty() {
+                None
+            } else if !compound.failed {
+                if let Some(next) = compound.pending_stages.pop_front() {
+                    compound.active = next.clone();
+                    Some(next)
+                } else {
+                    self.run.compound = None;
+                    None
+                }
+            } else {
+                self.run.compound = None;
+                None
+            }
+        };
+        if let Some(stage) = next_stage {
+            for sub in stage {
+                self.start_run_as(sub, false);
+            }
+        }
+    }
+
+    /// 按用户的操作启动 `entry`，见 [`App::start_run_as`]。
     pub(in crate::app) fn start_run(&mut self, entry: RunEntry) {
+        // 复合任务等待的终端已经关闭时，单独启动的同一配置退出后不推进该任务。
+        if self.running_config(&entry).is_none() {
+            self.finish_compound_step(&entry, true);
+        }
+        self.start_run_as(entry, true);
+    }
+
+    /// 启动 `entry`：还在运行时先停止，退出后再启动；已退出的标签被新标签替换。`asked` 为假时
+    /// 不是用户刚刚要求的（停止之后重新启动、复合任务的下一阶段），不切换编辑区的标签。
+    pub(super) fn start_run_as(&mut self, entry: RunEntry, asked: bool) {
         if entry.install.is_some() && (!self.lsp_enabled() || !self.terminal_enabled()) {
             return;
         }
@@ -1178,39 +1422,53 @@ impl App {
                 } else if let Some(plugin) = &entry.plugin {
                     run.plugin.as_ref().is_some_and(|old| old.id == plugin.id)
                         && run.folder == *folder
+                        && run.config.command == entry.config.command
+                        && run.config.args == entry.config.args
+                        && run.config.cwd == entry.config.cwd
                 } else {
                     run.matches(&entry)
                 }
             })
         };
-        let column = (0..self.terminal.group_count())
-            .find(|&at| self.terminal.group_tabs(at).iter().any(has));
-        if let Some(at) = column {
+        // 还在运行的优先于已退出的。
+        let find = |running: bool| {
+            (0..self.terminal.group_count()).find_map(|at| {
+                (self.terminal.group_tabs(at).iter().flat_map(TermTab::panes))
+                    .find(|pane| has(pane) && pane.ended.is_none() == running)
+                    .map(|pane| (at, pane.id, running))
+            })
+        };
+        let old = find(true).or_else(|| find(false));
+        if let Some((at, ..)) = old
+            && (asked || self.terminal.editor_at(at).is_none())
+        {
             self.focus_terminal_group(at);
         }
-        let t = &mut self.terminal;
-        let old = (t.tabs.iter().enumerate())
-            .find(|(_, tab)| has(tab))
-            .map(|(index, tab)| (index, tab.id, tab.ended.is_none()));
-        if let Some((index, id, true)) = old {
-            t.active = index;
+        if let Some((_, id, true)) = old {
+            if let Some(index) = self.terminal.index_of(id) {
+                self.activate_terminal_tab(index);
+            }
             if entry.install.is_some() {
-                self.reveal_run_panel();
+                self.reveal_run_panel(Some(id), asked);
                 return;
             }
-            t.tabs[index].rerun = true;
-            // 退出后按这一次的配置启动：配置文件在运行期间可能已修改。
-            t.tabs[index].run = Some(entry);
+            let t = &mut self.terminal;
+            if let Some(tab) = t.by_id(id) {
+                tab.rerun = true;
+                // 退出后按这一次的配置启动：配置文件在运行期间可能已修改。
+                tab.run = Some(entry);
+            }
             if let Some(client) = &t.client {
                 client.send(&ToHelper::Stop { tab: id });
             }
             self.drop_other_tab_state();
-            self.reveal_run_panel();
+            self.reveal_run_panel(Some(id), asked);
             return;
         }
         // 运行配置不经过交互式 shell 的集成脚本，不涉及 Python 环境的加载。
         let prompt = self.config.terminal_prompt != Some(false);
-        let env = environment(prompt, &super::python::TermPython::Found, false);
+        let base = winc_backend::local::environment();
+        let env = environment(base, prompt, &super::python::TermPython::Found, false);
         // 安装时使用默认 shell，避免本机命令被转到配置的 WSL 发行版。
         let shell = self
             .config
@@ -1252,25 +1510,33 @@ impl App {
         };
         let banner = banner(shown, kind.unwrap_or(launch_kind(&launch, cfg!(windows))));
         let label = self.run.label(&entry);
+        let replaces = old.map(|(_, id, _)| id);
         self.terminal.run_queue.push(RunStart {
             entry,
             launch,
             env,
             banner,
             label,
-            replaces: old.map(|(_, id, _)| id),
+            replaces,
+            reserved: None,
+            instance: None,
+            quiet: false,
         });
-        self.reveal_run_panel();
+        self.reveal_run_panel(replaces, asked);
     }
 
     /// 显示运行工具窗口并启动辅助进程。运行窗口只有一个：已有运行页签就切到它；
-    /// 上次位于页签栏就恢复成页签；否则才打开底部面板。
-    fn reveal_run_panel(&mut self) {
+    /// 上次位于页签栏就恢复成页签；旧终端 `old` 在别的面板/编辑区标签里时显示它所在处
+    /// （`switch` 为假时不切换编辑区标签）；否则打开底部运行面板。
+    /// 焦点留在原处，不打断正在进行的编辑（运行页签的切换除外，见 Forge 运行窗口唯一性）。
+    fn reveal_run_panel(&mut self, old: Option<u16>, switch: bool) {
         // 运行已经在编辑区页签里：把那个页签切到前台，不再打开底部面板。
         if let Some(document) = self.run_pane_tab_document() {
             self.run.pane_open = false;
             self.run.last_tabbed = true;
-            self.focus_editor_terminal_document(document);
+            if switch {
+                self.focus_editor_terminal_document(document);
+            }
             self.start_terminal();
             self.relayout();
             self.remember_session();
@@ -1283,12 +1549,27 @@ impl App {
             self.start_terminal();
             return;
         }
-        self.run.pane_open = true;
-        self.run.last_tabbed = false;
-        self.ensure_terminal_panel_group();
-        self.reveal_terminal_dock(super::Dock::Primary);
-        self.set_terminal_open(true);
-        self.hide_aux_tab(super::Dock::Primary);
+        let at = (old.and_then(|id| self.terminal.group_of(id)))
+            .unwrap_or_else(|| self.ensure_terminal_panel_group());
+        match self.terminal.editor_at(at) {
+            Some(document) if switch && !self.terminal.group_shown(at) => {
+                let focus = self.focus;
+                self.focus_editor_terminal_document(document);
+                self.set_focus(focus);
+            }
+            Some(_) => {}
+            None => {
+                let dock = self.terminal.group_dock(at);
+                if dock == super::Dock::Primary {
+                    self.run.pane_open = true;
+                    self.run.last_tabbed = false;
+                    self.ensure_terminal_panel_group();
+                }
+                self.reveal_terminal_dock(dock);
+                self.set_dock_open(dock, true);
+                self.hide_aux_tab(dock);
+            }
+        }
         if self.terminal.height <= 0.0 {
             self.terminal.height = super::DEFAULT_HEIGHT;
         }
@@ -1298,16 +1579,14 @@ impl App {
         self.request_redraw();
     }
 
-    /// 停止指定的运行标签，标签和输出保留。
-    fn stop_run_tab(&mut self, at: usize, index: usize) {
+    /// 停止编号为 `id` 的运行标签（在第 `at` 栏，可以是拆分出的），标签和输出保留。
+    fn stop_run_tab(&mut self, at: usize, id: u16) {
         self.with_terminal_group(at, |app| {
             let t = &mut app.terminal;
-            let Some(tab) = t.tabs.get_mut(index) else {
-                return;
-            };
-            tab.rerun = false;
-            tab.stopped = true;
-            let id = tab.id;
+            if let Some(tab) = t.by_id(id) {
+                tab.rerun = false;
+                tab.stopped = true;
+            }
             if let Some(client) = &t.client {
                 client.send(&ToHelper::Stop { tab: id });
             }
@@ -1316,18 +1595,41 @@ impl App {
 
     /// 停止配置 `entry` 正在跑的标签（调试模块的构建或被调试程序），标签保留。
     fn stop_config(&mut self, entry: &RunEntry) {
-        if let Some((at, index)) = self.running_config(entry) {
-            self.stop_run_tab(at, index);
+        if let Some(compound) = self.run.compound.take() {
+            if compound.is_for(entry) {
+                for sub in &compound.active {
+                    self.stop_single_config(sub);
+                }
+                return;
+            }
+            self.run.compound = Some(compound);
         }
+        self.stop_single_config(entry);
+    }
+
+    /// 停止单个运行配置对应的终端标签。
+    fn stop_single_config(&mut self, entry: &RunEntry) {
+        let Some((at, id)) = self.running_config(entry) else {
+            return;
+        };
+        self.with_terminal_group(at, |app| {
+            let t = &mut app.terminal;
+            if let Some(tab) = t.by_id(id) {
+                tab.rerun = false;
+                tab.stopped = true;
+            }
+            if let Some(client) = &t.client {
+                client.send(&ToHelper::Stop { tab: id });
+            }
+        });
     }
 
     /// 停止当前选中的配置，标签保留。
     pub(in crate::app) fn stop_current_config(&mut self) {
-        let Some((at, index)) = (self.run.current()).and_then(|entry| self.running_config(entry))
-        else {
+        let Some(entry) = self.run.current().cloned() else {
             return;
         };
-        self.stop_run_tab(at, index);
+        self.stop_config(&entry);
     }
 
     /// 顶栏停止按钮：在任意会话（包括 Maven 临时会话）运行时都出现；
@@ -1341,15 +1643,16 @@ impl App {
             return;
         }
         let hit = (0..self.terminal.group_count()).find_map(|at| {
-            let index = self
+            let id = self
                 .terminal
                 .group_tabs(at)
                 .iter()
-                .position(|tab| tab.ended.is_none() && tab.run.is_some())?;
-            Some((at, index))
+                .find(|tab| tab.ended.is_none() && tab.run.is_some())?
+                .id;
+            Some((at, id))
         });
-        if let Some((at, index)) = hit {
-            self.stop_run_tab(at, index);
+        if let Some((at, id)) = hit {
+            self.stop_run_tab(at, id);
         }
     }
 
@@ -1684,6 +1987,7 @@ impl App {
         if run.install.is_some()
             || run.plugin.is_some()
             || run.debug
+            || run.code
             || !self
                 .run
                 .list
@@ -1775,8 +2079,13 @@ impl App {
     }
 
     /// 编号是 `id` 的运行配置标签的程序退出了：不在眼前时用标签上的小点提醒，失败时再提示一声。
-    pub(super) fn run_tab_exited(&mut self, id: u16, code: i32) {
+    pub(super) fn run_tab_exited(&mut self, id: u16, code: i32, signal: Option<u8>) {
         self.debug_build_exited(id, code);
+        let instance = self.terminal.by_id(id).map(|tab| tab.instance);
+        self.code_terminal_exited(id, instance, Some(code), signal);
+        if self.code_owns_terminal(id, instance) {
+            return;
+        }
         let ran = (code == 0)
             .then(|| self.terminal.by_id(id).filter(|tab| !tab.stopped))
             .flatten()
@@ -1785,6 +2094,7 @@ impl App {
         if let Some((command, folder)) = ran {
             self.plugin_command_installed(&command, Some(folder));
         }
+        let lsp = self.lsp_enabled();
         let t = &mut self.terminal;
         let seen = t.group_shown(t.group_at) && t.index_of(id) == Some(t.active);
         let Some(tab) = t.by_id(id).filter(|tab| !tab.stopped) else {
@@ -1794,13 +2104,13 @@ impl App {
         if !seen {
             tab.unseen = Some(code != 0);
         }
-        if let Some(index) = run.install {
-            if self.config.lsp_enabled != Some(true) {
+        if let Some(server) = run.install.clone() {
+            if !lsp {
                 return;
             }
             if code == 0 {
                 let dir = run.folder.clone();
-                self.recheck_lsp_install(index, dir);
+                self.recheck_lsp_install(server, dir);
                 return;
             }
         } else if seen {
@@ -2009,20 +2319,12 @@ impl App {
         self.request_redraw();
     }
 
-    /// 替换已退出的旧标签：新标签放回旧标签的位置，旧标签的终端随之关闭。
-    pub(super) fn retire_run_tabs(&mut self, replaced: Vec<(u16, u16)>) {
-        for (new, old) in replaced {
-            let t = &mut self.terminal;
-            let (Some(from), Some(to)) = (t.index_of(new), t.index_of(old)) else {
-                continue;
-            };
-            if let Some(client) = &t.client {
+    /// 关闭已被新终端换下的旧终端 `replaced`。
+    pub(super) fn retire_run_tabs(&mut self, replaced: Vec<u16>) {
+        for old in replaced {
+            if let Some(client) = &self.terminal.client {
                 client.send(&ToHelper::Close { tab: old });
             }
-            let tab = t.tabs.remove(from);
-            let to = if from < to { to - 1 } else { to };
-            t.tabs[to] = tab;
-            t.active = to;
             self.forget_terminal_tab(old);
         }
     }
@@ -2039,6 +2341,8 @@ impl super::TerminalPanel {
     }
 }
 
+mod code_plugin;
+mod debug;
 mod remote;
 mod script;
 

@@ -1,12 +1,19 @@
 //! 全局搜索中的跨文件替换、单项替换与结果统计。
 
-use winc_editor::{replace_in_document, replace_in_file};
+use winc_editor::{
+    ReplaceTarget, outdated_paths, replace_in_document, replace_in_files, replace_targets,
+};
 
 use super::*;
+
+/// 一个结果的路径和其中待替换的匹配。
+type Matches = (PathBuf, Vec<LineMatch>);
 
 /// 跨文件替换的统计。
 #[derive(Debug, Default)]
 pub(super) struct ReplaceTally {
+    /// 待替换的总处数，指向同一个真实文件的多个结果只计一次。
+    expected: usize,
     /// 有替换的文件数。
     files: usize,
     /// 替换的总处数。
@@ -18,8 +25,8 @@ pub(super) struct ReplaceTally {
 }
 
 impl ReplaceTally {
-    /// 记录文件 `path` 的替换结果：成功时为替换的处数，失败时为原因；`open` 表示文件已打开。
-    fn add(&mut self, path: &Path, result: Result<usize, String>, open: bool) {
+    /// 记录文件 `name` 的替换结果：成功时为替换的处数，失败时为原因；`open` 表示文件已打开。
+    fn add(&mut self, name: &str, result: Result<usize, String>, open: bool) {
         match result {
             Ok(n) => {
                 self.files += usize::from(n > 0);
@@ -27,7 +34,6 @@ impl ReplaceTally {
                 self.opened += usize::from(open && n > 0);
             }
             Err(e) => {
-                let name = winc_editor::display_name(path);
                 let message = t!("workspace-replace-failed-file", name = name, error = e);
                 self.failed.push(message);
             }
@@ -134,7 +140,6 @@ impl App {
         // 只替换结果列表中剩余的匹配；用户已从结果中移除的不替换。结果替换完就作废（最后重新
         // 搜索），直接取走，不复制；引擎随即清空，结果行跟着重排，即使之后没能重新搜索也不会
         // 指向已取走的结果。
-        let expected = self.panels.global.engine.total();
         let files_left = std::mem::take(&mut self.panels.global.engine.results);
         self.panels.global.engine.clear();
         self.panels.global.rebuild_rows();
@@ -142,34 +147,63 @@ impl App {
         self.panels.global.replace.remember();
 
         let mut tally = ReplaceTally::default();
-        let mut closed = Vec::new();
-        for file in files_left {
-            match self.document_at(&file.path) {
-                Some(doc) => {
-                    let result = replace_in_document(doc, &query, &replacement, &file.matches)
-                        .map_err(str::to_owned);
-                    tally.add(&file.path, result, true);
-                }
-                // 已经关闭的未命名文档没有可以替换的内容。
-                None if untitled_id(&file.path).is_some() => {}
-                None => closed.push(file),
-            }
+        let files = files_left.into_iter().map(|file| (file.path, file.matches));
+        let (open, mut closed) = self.split_open(files);
+        let mut written = Vec::new();
+        for (index, target) in open {
+            let doc = &mut self.editor.documents[index];
+            let result = replace_in_document(doc, &query, &replacement, &target.matches)
+                .map_err(str::to_owned);
+            tally.expected += target.matches.len();
+            tally.add(&doc.name(), result, true);
+            written.extend(target.paths);
         }
+        // 已经关闭的未命名文档没有可以替换的内容。
+        closed.retain(|(path, matches)| {
+            let untitled = untitled_id(path).is_some();
+            tally.expected += if untitled { matches.len() } else { 0 };
+            !untitled
+        });
         if closed.is_empty() {
             self.sync_lsp_documents();
-            self.finish_replace_all(tally, expected);
+            self.finish_replace_all(tally);
             return;
         }
 
         let (sender, receiver) = mpsc::channel();
-        self.panels.global.replacing = Some((receiver, expected));
+        self.panels.global.replacing = Some(receiver);
+        let earlier = self.panels.global.row_replaced.clone();
         self.spawn_then(UserEvent::Replaced, move || {
-            for file in &closed {
-                let result = replace_in_file(&file.path, &query, &replacement, &file.matches);
-                tally.add(&file.path, result, false);
+            let (targets, stale) = replace_targets(closed, &written, &earlier);
+            tally.expected += stale;
+            let results = replace_in_files(&targets, &query, &replacement);
+            for (target, result) in targets.iter().zip(results) {
+                tally.expected += target.matches.len();
+                let name = winc_editor::display_name(&target.paths[0]);
+                tally.add(&name, result, false);
             }
             let _ = sender.send(tally);
         });
+    }
+
+    /// 把待替换的结果分为已打开的文档（文档序号和合并后的结果）和没有打开的文件。
+    fn split_open(
+        &self,
+        files: impl Iterator<Item = Matches>,
+    ) -> (Vec<(usize, ReplaceTarget)>, Vec<Matches>) {
+        let mut open: Vec<(usize, ReplaceTarget)> = Vec::new();
+        let mut closed = Vec::new();
+        for (path, matches) in files {
+            let Some(index) = self.result_document_index(&path) else {
+                closed.push((path, matches));
+                continue;
+            };
+            match open.iter_mut().find(|(at, _)| *at == index) {
+                Some((_, target)) => target.merge(path, matches),
+                None => open.push((index, ReplaceTarget::new(path, matches))),
+            }
+        }
+        (open, closed)
     }
 
     /// 收取后台完成的替换，提示结果：单个文件的替换（[`App::replace_row`]）和跨文件替换。
@@ -178,32 +212,33 @@ impl App {
         self.panels
             .global
             .row_replacing
-            .retain(|(_, receiver)| match receiver.try_recv() {
-                Ok(done) => {
-                    rows.push(done);
+            .retain(|(files, receiver)| match receiver.try_recv() {
+                Ok(results) => {
+                    rows.push((Arc::clone(files), results));
                     false
                 }
                 Err(mpsc::TryRecvError::Empty) => true,
                 Err(mpsc::TryRecvError::Disconnected) => false,
             });
-        for (path, result) in rows {
-            self.row_replaced(path, result);
+        for (files, (search_start, results)) in rows {
+            self.row_replaced(files, search_start, results);
         }
+        self.poll_outdated_results();
 
-        let Some((receiver, expected)) = &self.panels.global.replacing else {
+        let Some(receiver) = &self.panels.global.replacing else {
             return;
         };
         let Ok(tally) = receiver.try_recv() else {
             return;
         };
-        let expected = *expected;
         self.panels.global.replacing = None;
-        self.finish_replace_all(tally, expected);
+        self.finish_replace_all(tally);
     }
 
-    /// 提示跨文件替换的结果 `tally`，之后重新搜索；`expected` 是替换前结果列表中的总处数。
-    fn finish_replace_all(&mut self, tally: ReplaceTally, expected: usize) {
+    /// 提示跨文件替换的结果 `tally`，之后重新搜索。
+    fn finish_replace_all(&mut self, tally: ReplaceTally) {
         let ReplaceTally {
+            expected,
             files,
             count,
             opened,
@@ -235,28 +270,6 @@ impl App {
         self.run_global_search();
     }
 
-    /// 替换文件 `path` 中 `matches` 对应的匹配：已打开的文件改在文档里，没有打开的写回磁盘。
-    ///
-    /// 成功时返回替换的处数，以及文件是否已打开。
-    ///
-    /// # Errors
-    ///
-    /// 替换失败时（例如文件无法读写）返回失败原因。
-    fn replace_in_path(
-        &mut self,
-        path: &Path,
-        query: &Query,
-        replacement: &str,
-        matches: &[LineMatch],
-    ) -> Result<(usize, bool), String> {
-        match self.document_at(path) {
-            Some(doc) => replace_in_document(doc, query, replacement, matches)
-                .map(|n| (n, true))
-                .map_err(str::to_owned),
-            None => replace_in_file(path, query, replacement, matches).map(|n| (n, false)),
-        }
-    }
-
     /// 替换第 `index` 个结果行：目录行替换其中各个文件剩余的全部匹配，文件行替换该文件中剩余的
     /// 全部匹配，匹配行只替换这一处。
     pub(super) fn replace_row(&mut self, index: usize) {
@@ -271,94 +284,211 @@ impl App {
             return;
         };
         let g = &self.panels.global;
-        let targets: Vec<(PathBuf, Vec<LineMatch>, Option<usize>)> = match row {
+        let (files, single): (Vec<Matches>, _) = match row {
             ResultRow::Match(f, m) => {
                 let file = &g.engine.results[f];
-                vec![(file.path.clone(), vec![file.matches[m].clone()], Some(m))]
+                let matches = vec![file.matches[m].clone()];
+                (vec![(file.path.clone(), matches)], Some(m))
             }
-            ResultRow::Dir(_) | ResultRow::File(_) => (g.row_files(row).into_iter())
-                .map(|f| &g.engine.results[f])
-                .map(|file| (file.path.clone(), file.matches.clone(), None))
-                .collect(),
+            ResultRow::Dir(_) | ResultRow::File(_) => {
+                let files = (g.row_files(row).into_iter())
+                    .map(|f| &g.engine.results[f])
+                    .map(|file| (file.path.clone(), file.matches.clone()));
+                (files.collect(), None)
+            }
         };
         let replacement = self.panels.global.replace.text().to_owned();
-        for (path, matches, m) in targets {
-            self.replace_matches((&query, &replacement), path, matches, m);
+        let (open, closed) = self.split_open(files.into_iter());
+        let mut written = Vec::new();
+        for (index, target) in open {
+            self.replace_open_result(index, &query, &replacement, &target);
+            written.extend(target.paths);
         }
+        self.replace_closed_results(query, replacement, closed, written, single);
         self.after_results_changed(index);
     }
 
-    /// 替换文件 `path` 中的 `matches`：`m` 是只替换其中一处时它的序号。
-    ///
-    /// 已打开的文件在文档中替换。没有打开的文件需要读取、替换并写回磁盘（最大可达 4 GB），
-    /// 在后台进行：这些匹配先从结果中移除，完成后由 [`App::row_replaced`] 提示结果，
-    /// 并在后台重新搜索该文件。
-    fn replace_matches(
+    /// 在第 `index` 个文档中替换 `target` 的匹配，并重新搜索指向它的各个结果。
+    fn replace_open_result(
         &mut self,
-        (query, replacement): (&Query, &str),
-        path: PathBuf,
-        matches: Vec<LineMatch>,
-        m: Option<usize>,
+        index: usize,
+        query: &Query,
+        replacement: &str,
+        target: &ReplaceTarget,
     ) {
-        if self.document_at(&path).is_none() {
-            // 已经关闭的未命名文档：没有可以替换的内容，移出结果。
-            if untitled_id(&path).is_some() {
-                self.panels.global.engine.remove_file(&path);
-                return;
-            }
-            if self
-                .panels
-                .global
-                .row_replacing
-                .iter()
-                .any(|(busy, _)| busy == &path)
-            {
-                self.flash(t!("workspace-replace-all-busy"));
-                return;
-            }
-            match m {
-                None => self.panels.global.engine.remove_file(&path),
-                Some(m) => self.panels.global.engine.remove_match(&path, m),
-            }
-            let (sender, receiver) = mpsc::channel();
-            self.panels
-                .global
-                .row_replacing
-                .push((path.clone(), receiver));
-            let (query, replacement) = (query.clone(), replacement.to_owned());
-            self.spawn_then(UserEvent::Replaced, move || {
-                let result = replace_in_file(&path, &query, &replacement, &matches);
-                let _ = sender.send((path, result));
-            });
-            return;
-        }
-        let result = self
-            .replace_in_path(&path, query, replacement, &matches)
-            .map(|(n, _)| n > 0);
-
-        match result {
-            Ok(true) => {}
-            Ok(false) => self.flash(t!("workspace-replace-stale")),
+        let doc = &mut self.editor.documents[index];
+        match replace_in_document(doc, query, replacement, &target.matches) {
+            Ok(0) => self.flash(t!("workspace-replace-stale")),
+            Ok(_) => {}
             Err(e) => self.notify(
                 NoticeKind::Error,
                 t!("workspace-replace-failed", error = e.to_string()),
             ),
         }
 
-        // 只重新搜索这一个文件，避免结果列表被整个清空再重建。
-        let rope = self.result_rope(&path);
-        self.panels.global.engine.refresh_file(&path, rope.as_ref());
+        // 只重新搜索这些文件，避免结果列表被整个清空再重建。
+        for path in &target.paths {
+            let rope = self.result_rope(path);
+            self.panels.global.engine.refresh_file(path, rope.as_ref());
+        }
     }
 
-    /// 后台替换完没有打开的文件 `path`：替换失败或匹配已经过时时提示，之后在后台重新搜索该文件。
-    fn row_replaced(&mut self, path: PathBuf, result: Result<usize, String>) {
-        match result {
-            Ok(0) => self.flash(t!("workspace-replace-stale")),
-            Ok(_) => {}
-            Err(e) => self.notify(NoticeKind::Error, t!("workspace-replace-failed", error = e)),
+    /// 替换没有打开的文件 `files`：`single` 是只替换其中一处时它的序号，`open` 是同一行中已在
+    /// 文档里替换的文件。
+    ///
+    /// 文件需要读取、替换并写回磁盘（最大可达 4 GB），在后台进行：这些匹配先从结果中移除，
+    /// 完成后由 [`App::row_replaced`] 提示结果，并在后台重新搜索这些文件。
+    fn replace_closed_results(
+        &mut self,
+        query: Query,
+        replacement: String,
+        mut files: Vec<Matches>,
+        open: Vec<PathBuf>,
+        single: Option<usize>,
+    ) {
+        let g = &mut self.panels.global;
+        let writing: HashSet<_> = g
+            .row_replacing
+            .iter()
+            .flat_map(|(job, _)| &job.paths)
+            .collect();
+        let mut busy = false;
+        files.retain(|(path, _)| {
+            // 已经关闭的未命名文档：没有可以替换的内容，移出结果。
+            if untitled_id(path).is_some() {
+                g.engine.remove_file(path);
+                return false;
+            }
+            if writing.contains(path) {
+                busy = true;
+                return false;
+            }
+            if let Some(m) = single {
+                g.engine.remove_match(path, m);
+            }
+            true
+        });
+        if !files.is_empty() {
+            let paths: Vec<_> = files.iter().map(|(path, _)| path.clone()).collect();
+            if single.is_none() {
+                g.engine.remove_files(&paths);
+            }
+            let replaced = Arc::new(ReplacedFiles::new(paths));
+            let running = g.row_replacing.iter().map(|(files, _)| files);
+            let earlier: Vec<_> = running.chain(&g.row_replaced).cloned().collect();
+            // 要等待前面的替换写完时不占用线程池。
+            let waits = !g.row_replacing.is_empty();
+            let (sender, receiver) = mpsc::channel();
+            let search_start = g.search_start;
+            g.row_replacing.push((Arc::clone(&replaced), receiver));
+            let job = move || {
+                let (targets, stale) = replace_targets(files, &open, &earlier);
+                let mut results = replace_in_files(&targets, &query, &replacement);
+                let written: Vec<&Path> = (targets.iter().zip(&results))
+                    .filter(|(_, result)| **result != Ok(0))
+                    .map(|(target, _)| target.paths[0].as_path())
+                    .collect();
+                replaced.finish(&written);
+                if stale > 0 {
+                    results.push(Ok(0));
+                }
+                let _ = sender.send((search_start, results));
+            };
+            match waits {
+                true => self.spawn_blocking_then(UserEvent::Replaced, job),
+                false => self.spawn_then(UserEvent::Replaced, job),
+            }
         }
-        self.panels.global.engine.refresh_files([(path, None)]);
+        if busy {
+            self.flash(t!("workspace-replace-all-busy"));
+        }
+    }
+
+    /// 后台替换完一个结果行中没有打开的文件：替换失败或匹配已经过时时提示，之后在后台重新搜索
+    /// 这些文件。
+    fn row_replaced(
+        &mut self,
+        replaced: Arc<ReplacedFiles>,
+        search_start: u64,
+        results: Vec<Result<usize, String>>,
+    ) {
+        let g = &mut self.panels.global;
+        if results.iter().any(|result| *result != Ok(0)) {
+            g.row_replaced.push(Arc::clone(&replaced));
+        }
+        if g.search_start == search_start {
+            self.refresh_results(&replaced.paths);
+        } else {
+            // 搜索范围已经改变时，只刷新新结果中仍有的文件。
+            self.results_touched(&replaced.paths);
+        }
+        for result in results {
+            match result {
+                Ok(0) => self.flash(t!("workspace-replace-stale")),
+                Ok(_) => {}
+                Err(e) => {
+                    self.notify(NoticeKind::Error, t!("workspace-replace-failed", error = e));
+                }
+            }
+        }
         self.request_redraw();
+    }
+
+    /// 重新搜索因单行替换而过时的其他结果，它们与写入的文件是同一个真实文件。查找在后台进行，同一
+    /// 时刻只有一次，期间完成的替换留到下一次。
+    fn poll_outdated_results(&mut self) {
+        let g = &mut self.panels.global;
+        if let Some((count, receiver)) = &g.outdated {
+            let Ok(paths) = receiver.try_recv() else {
+                return;
+            };
+            let count = *count;
+            g.outdated = None;
+            if !self.refresh_outdated_results(paths) {
+                return;
+            }
+            self.panels.global.row_replaced.drain(..count);
+        }
+        let g = &mut self.panels.global;
+        if g.row_replaced.is_empty() {
+            return;
+        }
+        let others = (g.engine.results.iter())
+            .map(|file| file.path.clone())
+            .filter(|path| untitled_id(path).is_none())
+            .collect();
+        let replaced = g.row_replaced.clone();
+        let (sender, receiver) = mpsc::channel();
+        g.outdated = Some((replaced.len(), receiver));
+        self.spawn_then(UserEvent::Replaced, move || {
+            let _ = sender.send(outdated_paths(&replaced, others));
+        });
+    }
+
+    /// 移除仍在列表中的过时结果 `paths` 并在后台重新搜索这些文件。整体搜索进行中时保持原样并返回
+    /// `false`。
+    fn refresh_outdated_results(&mut self, mut paths: Vec<PathBuf>) -> bool {
+        let g = &self.panels.global;
+        let selected = g.selected_row();
+        let listed: HashSet<_> = g.engine.results.iter().map(|file| &file.path).collect();
+        paths.retain(|path| listed.contains(path));
+        if paths.is_empty() {
+            return true;
+        }
+        if !self.refresh_results(&paths) {
+            return false;
+        }
+        self.panels.global.engine.remove_files(&paths);
+        self.engine_results_changed(selected);
+        true
+    }
+
+    /// 在后台重新搜索结果中的文件 `paths`，返回是否开始了搜索。
+    fn refresh_results(&mut self, paths: &[PathBuf]) -> bool {
+        let files: Vec<_> = (paths.iter())
+            .map(|path| (path.clone(), self.result_rope(path)))
+            .collect();
+        self.panels.global.engine.refresh_files(files)
     }
 
     /// 处理替换输入框中的 `↩`：选中的是一处匹配时替换它并跳到下一处；没有选中匹配时只选中下一处，
@@ -384,7 +514,9 @@ impl App {
                     if let ResultRow::Match(f, _) = self.panels.global.rows()[i] {
                         let g = &self.panels.global;
                         let writing = g.engine.results.get(f).is_some_and(|file| {
-                            g.row_replacing.iter().any(|(busy, _)| busy == &file.path)
+                            g.row_replacing
+                                .iter()
+                                .any(|(busy, _)| busy.paths.contains(&file.path))
                         });
                         if !writing {
                             self.open_result(i, false, false);

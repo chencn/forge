@@ -130,7 +130,12 @@ impl App {
     /// 对标签 `name` 执行 `op`；删除前先确认。
     pub(in crate::app) fn run_tag_op(&mut self, op: TagOp, name: String) {
         match op {
-            TagOp::NewBranch => self.open_branch_dialog(Some(name), None),
+            TagOp::NewBranch => {
+                // 与分支同名时写明是标签，否则按分支处理。
+                let shared = self.git.branches.iter().any(|b| b.name == name);
+                let from = if shared { format!("tags/{name}") } else { name };
+                self.open_branch_dialog(Some(from), None);
+            }
             TagOp::Merge => self.git_operate(
                 t!("git-op-merge", name = name.as_str()),
                 move |git, root| {

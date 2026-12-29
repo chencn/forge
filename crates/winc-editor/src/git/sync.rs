@@ -334,6 +334,42 @@ impl Git {
         Some(String::from_utf8_lossy(&stdout).trim().to_owned())
     }
 
+    /// 按提交号 `oid` 恢复储藏中的更改，已暂存的内容仍然暂存。成功后删除该条储藏。暂存的内容与
+    /// 工作区不同又未能恢复时保留储藏，更改已恢复而储藏仍在时返回说明原因的提示。
+    ///
+    /// 暂存区无法恢复时 `git` 不改动工作区，这时只恢复工作区中的内容。其他失败（例如未跟踪的文件
+    /// 已存在）可能已经恢复了一部分，不再重试。
+    ///
+    /// # Errors
+    ///
+    /// 恢复储藏失败时返回 Git 给出的原因。
+    pub fn restore_stash(&self, root: &Path, oid: &str) -> Result<Option<String>, String> {
+        if let Err(error) = self.operate(
+            root,
+            &["stash", "apply", "--index", "--end-of-options", oid],
+        ) {
+            let mut command = self.command(root);
+            command.args(["diff-index", "--quiet", "--ignore-submodules=all"]);
+            command.args(["HEAD", "--"]);
+            self.run(&mut command, STATUS_TIMEOUT, &Cancel::default())
+                .map_err(|_| error)?;
+            self.operate(root, &["stash", "apply", "--end-of-options", oid])?;
+            // 储藏的第二个父提交是当时的暂存区。
+            let mut command = self.command(root);
+            command.args(["diff-tree", "--quiet", &format!("{oid}^2"), oid, "--"]);
+            if self
+                .run(&mut command, STATUS_TIMEOUT, &Cancel::default())
+                .is_err()
+            {
+                return Ok(Some(winc_i18n::t!("git-switch-index-kept").to_owned()));
+            }
+        }
+        Ok(self
+            .stash(root, "drop", oid)
+            .err()
+            .map(|error| winc_i18n::t!("git-switch-drop-failed", error = error)))
+    }
+
     /// 是否工作区中有未合并（冲突）的文件；`git` 运行失败时按没有处理。
     ///
     /// 只看标准输出：`git` 在标准错误上的提示（例如换行符将被转换）不是文件名。不进入子模块：
@@ -397,8 +433,13 @@ impl Git {
         self.subjects(root, &range, limit, expected)
     }
 
-    /// 以完整引用名读取远程跟踪分支，避免计算标题、总数和推送条件时各自解析可变的分支名。
-    fn tracking_tip(&self, root: &Path, remote: &str, branch: &str) -> Result<String, String> {
+    /// 以完整引用名读取远程跟踪分支，避免计算标题、总数和推送条件时各自解析可变的分支名。没有该
+    /// 分支时返回空串。
+    ///
+    /// # Errors
+    ///
+    /// `branch` 是分支以外的引用，或 `git` 运行失败时返回原因。
+    pub fn tracking_tip(&self, root: &Path, remote: &str, branch: &str) -> Result<String, String> {
         let branch = match branch.strip_prefix("refs/heads/") {
             Some(name) => name,
             None if branch.starts_with("refs/") => {
@@ -513,7 +554,7 @@ impl Git {
     }
 
     /// 返回当前分支的名字；分离头指针时为 `None`。
-    pub(super) fn current_branch(&self, root: &Path, cancel: &Cancel) -> Option<String> {
+    pub fn current_branch(&self, root: &Path, cancel: &Cancel) -> Option<String> {
         self.head_ref(root, cancel)
             .ok()?
             .strip_prefix("refs/heads/")

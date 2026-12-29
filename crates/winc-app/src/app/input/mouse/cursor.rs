@@ -18,6 +18,16 @@ impl App {
             self.set_cursor_icon(CursorIcon::Default);
             return;
         }
+        if self.pointer.drag == Drag::PageCanvas {
+            self.set_cursor_icon(CursorIcon::Default);
+            return;
+        }
+        if matches!(self.pointer.drag, Drag::PageText { .. })
+            || matches!(self.pointer.drag, Drag::Field) && self.focus == Focus::PageField
+        {
+            self.set_cursor_icon(CursorIcon::Text);
+            return;
+        }
         if matches!(self.pointer.drag, Drag::DiffSplit { .. }) {
             self.set_cursor_icon(CursorIcon::ColResize);
             return;
@@ -30,6 +40,15 @@ impl App {
             } else {
                 CursorIcon::Default
             });
+            return;
+        }
+        if self.overlays.project_icon_dialog.is_some() {
+            let icon = if self.project_icon_dialog_hover(x, y) {
+                CursorIcon::Pointer
+            } else {
+                CursorIcon::Default
+            };
+            self.set_cursor_icon(icon);
             return;
         }
         if let Some(picker) = &self.overlays.color_picker
@@ -65,6 +84,7 @@ impl App {
             return;
         }
         if self.preview.table_layout.clear_filters_btn.contains(x, y)
+            || self.preview.table_layout.sheets_btn.contains(x, y)
             || self
                 .preview
                 .table_layout
@@ -77,6 +97,7 @@ impl App {
         }
         if let Some(popover) = &self.git.log.refs_popover
             && popover.rect.contains(x, y)
+            && !self.covered_by_overlay(x, y)
         {
             let on_hit = popover.hits.iter().any(|(r, _)| r.contains(x, y));
             self.set_cursor_icon(if on_hit {
@@ -92,9 +113,7 @@ impl App {
         }
         // 位于全屏查看的图片上时，工具栏按钮处显示手形指针，其余位置显示表示可拖动的抓手指针。
         if let Some(view) = &self.preview.markdown.diagram
-            && (view.area.contains(x, y) || view.grab.is_some())
-            && !self.settings.open
-            && !self.overlays.has_dialog()
+            && (self.diagram_takes_pointer(x, y) || view.grab.is_some())
         {
             let icon = if view.grab.is_some() {
                 CursorIcon::Grabbing
@@ -146,7 +165,7 @@ impl App {
                 DialogPart::Edge(_, 0) => CursorIcon::EwResize,
                 DialogPart::Edge(h, v) if h == v => CursorIcon::NwseResize,
                 DialogPart::Edge(..) => CursorIcon::NeswResize,
-                DialogPart::Query => CursorIcon::Text,
+                DialogPart::Query | DialogPart::Mask | DialogPart::Exclude => CursorIcon::Text,
                 _ => CursorIcon::Default,
             };
             self.set_cursor_icon(icon);
@@ -156,18 +175,27 @@ impl App {
         // 源代码、差异、Markdown 预览和日志详情仅在最上层的目标为文字时显示文本光标；拖选差异、
         // 预览和日志详情期间保持显示。
         let target = self.target_at(x, y);
-        let in_text = (self.active_shows_text() && self.layout.text.contains(x, y)
+        let in_text = ((self.active_shows_text() && self.layout.text.contains(x, y)
             || self.over_diff_text(x, y))
             && x < self.layout.editor.right() - SCROLLBAR_HIT
-            && matches!(target, Target::Editor | Target::InlineBlame(_));
+            || self.over_merge_side_text(x, y))
+            && matches!(
+                target,
+                Target::Editor | Target::InlineBlame(_) | Target::PluginNote(_)
+            );
         // 日志详情中可选择的文字上（不含可点击的提交号和文件）显示文本光标。
         let in_field = self.field_at(x, y).is_some()
+            || matches!(target, Target::PluginPage(at) if self.page_hit_is_field(at))
+            || (self.plugins.is_some()
+                && matches!(target, Target::None | Target::Editor | Target::Tree(_))
+                && self.page_text_hovered())
             || matches!(
                 self.pointer.drag,
                 Drag::LogText
                     | Drag::MarkdownText
                     | Drag::DiffSelect { .. }
                     | Drag::DiffSelectRead { .. }
+                    | Drag::MergeSelectSide { .. }
                     | Drag::DiffColumns { .. }
             )
             || matches!(target, Target::MarkdownText(None))
@@ -178,9 +206,14 @@ impl App {
         } else if matches!(self.pointer.drag, Drag::Scrollbar { .. }) {
             // 拖动滚动条期间鼠标经过文字和链接时保持箭头。
             CursorIcon::Default
-        } else if matches!(self.pointer.drag, Drag::ImageResize)
-            || self.pointer.hover == Hover::ImageHandle
-        {
+        } else if matches!(
+            self.pointer.drag,
+            Drag::ImageResize | Drag::MarkdownTocDivider { .. }
+        ) || matches!(
+            self.pointer.hover,
+            Hover::ImageHandle
+                | Hover::MarkdownToc(crate::app::preview::markdown::TocTarget::Divider)
+        ) {
             CursorIcon::ColResize
         } else if let Some(drag) = self.tree_dragging() {
             // 鼠标在文件树内但放置没有效果（目标在被拖项自身之内，或被拖项已在该目录中）时显示
@@ -191,17 +224,21 @@ impl App {
                 CursorIcon::Default
             }
         } else if let Some(drag) = self.commit_dragging() {
-            if drag.target.is_none() && self.commit_parts().list.contains(x, y) {
+            if self.terminal_drop_group(x, y).is_some() {
+                CursorIcon::Copy
+            } else if drag.target.is_none() && self.commit_parts().list.contains(x, y) {
                 CursorIcon::NotAllowed
             } else {
                 CursorIcon::Default
             }
         } else if matches!(
             self.pointer.drag,
-            Drag::OutlineDivider { .. } | Drag::CommitDrawerDivider { .. }
+            Drag::OutlineDivider { .. }
+                | Drag::SectionDivider { .. }
+                | Drag::CommitDrawerDivider { .. }
         ) || matches!(
             self.pointer.hover,
-            Hover::OutlineDivider | Hover::CommitDrawerDivider(_)
+            Hover::OutlineDivider | Hover::SectionDivider(_) | Hover::CommitDrawerDivider(_)
         ) {
             CursorIcon::RowResize
         } else if let Some(axis) = self.pane_divider_axis() {
@@ -217,8 +254,12 @@ impl App {
             }
         } else if self.active_terminal_list_edge().is_some() {
             CursorIcon::ColResize
-        } else if self.active_terminal_split().is_some() {
-            if self.terminal_group_right() {
+        } else if let Some(index) = self.active_terminal_split() {
+            if self
+                .terminal_pane_dividers()
+                .get(index)
+                .is_some_and(|d| d.column)
+            {
                 CursorIcon::RowResize
             } else {
                 CursorIcon::ColResize
@@ -246,6 +287,10 @@ impl App {
             } else {
                 CursorIcon::RowResize
             }
+        } else if matches!(self.pointer.drag, Drag::PluginPanelDivider { .. })
+            || self.pointer.hover == Hover::PluginPanelDivider
+        {
+            CursorIcon::ColResize
         } else if self.split_divider_active() {
             if self.split_position().vertical() {
                 CursorIcon::RowResize
@@ -292,8 +337,10 @@ impl App {
                 )
         ) || matches!(target, Target::BlameOpen(_))
             || matches!(target, Target::InlineBlame(_)) && self.command_held()
+            || matches!(target, Target::PluginNote(key) if self.plugin_note_clickable(key))
             || self.terminal.link.is_some()
             || self.pointer.link.is_some()
+            || self.page_link_hovered()
             || matches!(target, Target::Panel(Hover::Panel(PanelButton::OpenFolder)))
         {
             // 提交图中的线可点击（沿线跳转）；终端中命令块的色带和吸顶的命令行同样可点击。

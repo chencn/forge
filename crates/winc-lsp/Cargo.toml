@@ -9,9 +9,13 @@ repository.workspace = true
 homepage.workspace = true
 
 [dependencies]
+# 递归监视目录时跳过无法监视的子目录（`watch_tree`）。
+winc-watch.workspace = true
 globset.workspace = true
-notify.workspace = true
 ropey.workspace = true
+
+[target.'cfg(not(windows))'.dependencies]
+notify.workspace = true
 
 # 按进程组终止服务器及其派生的进程。
 [target.'cfg(unix)'.dependencies]
@@ -23,9 +27,13 @@ windows-sys = { workspace = true, features = [
   "Win32_Foundation",
   "Win32_Globalization",
   "Win32_Security",
+  "Win32_System_IO",
   "Win32_System_JobObjects",
+  "Win32_System_LibraryLoader",
   "Win32_System_Threading",
 ] }
+# 目录监视，版本与其他系统不同，原因见根目录的 `Cargo.toml`。
+notify = { version = "9.0.1", default-features = false }
 
 [lints]
 workspace = true

@@ -2,6 +2,23 @@
 
 use super::*;
 
+/// 返回删除 `rope` 中位于 `leaf`（字节范围）的表格 `text` 后留在原处的文字。
+///
+/// 表格前有引用标记、列表标记或缩进，且下一行不是空白行时保留末行的换行，避免下一行接到这些
+/// 标记之后。其余情况连同末行的空格和换行全部删除，避免留下空行。
+pub(super) fn after_table_removal<'a>(
+    rope: &ropey::Rope,
+    leaf: &std::ops::Range<usize>,
+    text: &'a str,
+) -> &'a str {
+    let line_start = rope.line_to_byte(rope.byte_to_line(leaf.start));
+    let next = crate::app::preview::line_text(rope, rope.byte_to_line(leaf.end));
+    if line_start == leaf.start || next.trim().is_empty() {
+        return "";
+    }
+    &text[text.trim_end_matches(['\r', '\n']).len()..]
+}
+
 impl App {
     /// 将文档中从 `start` 起的原文 `old` 替换为 `new`。
     ///

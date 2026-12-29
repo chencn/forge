@@ -2,11 +2,12 @@
 
 use super::*;
 use crate::app::{NoticeAction, NoticeKind};
+use winc_config::plugin::server_name;
 use winc_lsp::Failure;
 
 /// 生成停止说明，附退出码和最多三行标准错误。
 pub(super) fn detail(
-    key: &ServerKey,
+    (key, servers): (&ServerKey, &winc_config::plugin::Servers),
     failure: Option<Failure>,
     error: Option<&str>,
     code: Option<i32>,
@@ -18,11 +19,10 @@ pub(super) fn detail(
     };
     let mut message = match failure {
         Failure::Timeout => {
-            let name = configured::server_name(&key.program);
-            let args = winc_lsp::SERVERS
-                .iter()
-                .find(|s| s.name == name)
-                .and_then(|s| s.version);
+            let name = server_name(&key.program);
+            let args = servers
+                .named(&name)
+                .find_map(|server| server.version.as_ref());
             match args {
                 Some(args) => t!(
                     "lsp-timeout-command",

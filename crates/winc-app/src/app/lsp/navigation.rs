@@ -403,7 +403,7 @@ impl App {
         encoding: winc_lsp::PositionEncoding,
         name: &str,
     ) -> Option<Place> {
-        let path = self.lsp_uri_path(&location.uri)?;
+        let path = self.lsp_source_path(source.as_ref(), &location.uri)?;
         let target = ProtocolRange {
             source,
             encoding,
@@ -431,28 +431,28 @@ impl App {
         })
     }
 
-    /// 当前活动文档是否支持切换头文件/源文件（C/C++/Objective-C 文件或已接入 `clangd`）。
+    /// 当前活动文档是否支持切换头文件/源文件（C/C++/Objective-C 文件或已接入支持切换的服务器）。
     pub(in crate::app) fn switch_header_source_available(&self) -> bool {
         self.editor.active().is_some_and(|doc| {
             doc.path.as_deref().is_some_and(|path| {
-                header_source_role(path).is_some() || self.clangd_key(doc.id).is_some()
+                header_source_role(path).is_some() || self.header_switch_key(doc.id).is_some()
             })
         })
     }
 
-    /// 返回文档 `id` 已接入的 `clangd` 服务器键（如有）。
-    fn clangd_key(&self, id: DocumentId) -> Option<ServerKey> {
-        self.lsp
-            .keys(id)
-            .find(|key| {
-                key.program
-                    .file_stem()
-                    .is_some_and(|stem| stem.eq_ignore_ascii_case("clangd"))
-            })
-            .cloned()
+    /// 返回文档 `id` 已接入的、支持切换头文件/源文件的服务器键（如有）。
+    fn header_switch_key(&self, id: DocumentId) -> Option<ServerKey> {
+        let servers = self.lsp_servers();
+        let switches = |key: &&ServerKey| {
+            let name = winc_config::plugin::server_name(&key.program);
+            servers
+                .iter()
+                .any(|server| server.switches_header && server.name.eq_ignore_ascii_case(&name))
+        };
+        self.lsp.keys(id).find(switches).cloned()
     }
 
-    /// 切换当前 C/C++/Objective-C 文件对应的头文件或源文件：接入 `clangd` 时优先发
+    /// 切换当前 C/C++/Objective-C 文件对应的头文件或源文件：接入支持切换的服务器时优先发
     /// `textDocument/switchSourceHeader`，未接入或未返回结果时按同目录及 `include`/`src`
     /// 对应路径回退查找。
     pub(in crate::app) fn switch_header_source(&mut self) {
@@ -463,7 +463,7 @@ impl App {
         else {
             return;
         };
-        if let Some(key) = self.clangd_key(id)
+        if let Some(key) = self.header_switch_key(id)
             && self.request_lsp_to(id, key, features::Feature::SwitchSourceHeader, |_, _| {
                 Some(winc_lsp::Request::Interactive(
                     winc_lsp::InteractiveRequest::SwitchSourceHeader,

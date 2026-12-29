@@ -9,11 +9,13 @@ workspace-quoted-name = “{ $name }”
 ## File tree and sidebar
 
 workspace-tree-expand-limit = Too many folders. Only the first { $count } were expanded.
+workspace-tree-folder-hidden = This folder isn’t shown in the file tree
 workspace-tree-invalid-name = Invalid name
 workspace-tree-name-taken = An item with this name already exists
 workspace-tree-cannot-rename = This item can’t be renamed
 workspace-tree-cannot-move = This item can’t be moved
 workspace-tree-move-into-itself = Can’t move an item into itself
+workspace-tree-move-across-disks = The destination is on a different disk or file system. Copy the item there, then delete the original.
 workspace-tree-name-taken-in = “{ $folder }” already contains an item with this name
 workspace-tree-target-outside = The destination isn’t in the current folder
 workspace-tree-copy-into-itself = Can’t copy an item into itself
@@ -27,10 +29,12 @@ workspace-tree-tool-locate = Reveal active file
 workspace-sidebar-files = Files
 workspace-sidebar-search = Search
 workspace-outline-title = Outline
-workspace-aux-move-bottom = Move to Bottom Panel
+workspace-outline-show = Show Outline
+workspace-open-editors = Open Editors
+workspace-aux-move-bottom = Move to Terminal
 workspace-aux-move-right = Move to Right Panel
-workspace-aux-show-bottom = Show Bottom Panel
-workspace-aux-hide-bottom = Hide Bottom Panel
+workspace-aux-show-bottom = Show Terminal
+workspace-aux-hide-bottom = Hide Terminal
 workspace-aux-show-right = Show Right Panel
 workspace-aux-hide-right = Hide Right Panel
 workspace-outline-move-sidebar = Return Below File Tree
@@ -134,10 +138,16 @@ workspace-search-mask-apply = Apply file mask
 workspace-search-mask-pause = Pause file mask
 workspace-search-exclude-example = e.g. *.min.js, docs
 workspace-search-searching = Searching…
+workspace-search-searching-scanned = { $files ->
+        [one] { $files } file
+       *[other] { $files } files
+    } searched, searching…
+workspace-search-stopped = Search stopped before finding a match
 workspace-search-scope-project = In Project
 workspace-search-scope-directory = Directory
 workspace-search-scope-file = Current File
-workspace-search-dock-bottom = Show in Bottom Panel
+workspace-search-scope-open = Open Files
+workspace-search-dock-bottom = Show in Terminal
 workspace-search-dock-right = Show in Right Panel
 workspace-search-dock-tab = Search
 workspace-search-empty = Type to find in files
@@ -167,6 +177,7 @@ workspace-search-remote-failed = The search on the remote host didn’t finish
 workspace-search-remote-failed-hint = The results are incomplete; search again
 workspace-search-not-utf8 = Not UTF-8 encoded; can’t replace
 workspace-search-tool-refresh = Search again
+workspace-search-tool-stop = Stop searching
 workspace-search-tool-clear = Clear search results
 workspace-search-tool-open-in-editor = Open results in editor
 workspace-search-tool-copy-all = Copy all matching lines
@@ -311,6 +322,7 @@ workspace-remote-dialog-starting = Starting Server…
 workspace-remote-dialog-invalid-host = Invalid host name
 workspace-remote-dialog-invalid-port = Invalid port
 workspace-picker-remote-new = New Host…
+workspace-picker-remote-no-docker = The docker command was not found
 workspace-remote-menu = Connect to SSH Host…
 workspace-remote-submenu = Connect to SSH Host
 workspace-remote-other = Other Host…
@@ -319,6 +331,9 @@ workspace-start-remote = Connect to SSH Host
 workspace-remote-status-connected = SSH: { $host }
 workspace-remote-status-lost = SSH: { $host } (disconnected)
 workspace-remote-status-stalled = SSH: { $host } (not responding)
+workspace-remote-wsl-connected = WSL: { $distro }
+workspace-remote-wsl-lost = WSL: { $distro } (disconnected)
+workspace-remote-wsl-stalled = WSL: { $distro } (not responding)
 workspace-port-forward = Forward a Port…
 workspace-port-open = Open in Browser
 workspace-port-copy = Copy Local Address
@@ -401,6 +416,7 @@ workspace-picker-files = { $count ->
         [one] { $count } file
        *[other] { $count } files
     }
+workspace-picker-files-incomplete = { $files }, index incomplete
 workspace-picker-placeholder = Search files by name…
 workspace-picker-recent-files = { $count ->
         [one] { $count } recent file
@@ -408,6 +424,7 @@ workspace-picker-recent-files = { $count ->
     }
 workspace-picker-recent-files-placeholder = Filter recent files…
 workspace-picker-no-folder = Enter a full path to open a file, or > for commands
+workspace-picker-watch-disabled = Directory watching is disabled for this host. Enter a full path, or > for commands
 workspace-picker-indexing = Indexing files…
 workspace-restoring-tabs = Restoring tabs…
 workspace-picker-goto-line-column = Go to line { $line }, column { $column }
@@ -434,6 +451,8 @@ workspace-picker-no-symbols = No symbols found in this file
 workspace-picker-no-matching-symbols = No matching symbols
 workspace-picker-folders-placeholder = Search by name or path…
 workspace-picker-languages-placeholder = Select a language…
+workspace-project-icon-title = Change Project Icon
+workspace-project-icon-choose-file = Choose Image…
 workspace-picker-wsl-placeholder = Select a WSL distribution…
 workspace-picker-notices-placeholder = Filter notices…
 workspace-picker-folders-new-window = { $platform ->
@@ -506,7 +525,10 @@ workspace-status-words =
         [one] { $count } word
        *[other] { $count } words
     }
-workspace-status-words-selected = { $selected } / { $count } words
+workspace-status-words-selected = { $selected } / { $count ->
+        [one] { $count } word
+       *[other] { $count } words
+    }
 workspace-status-selections = { $count ->
         [one] { $count } selection
        *[other] { $count } selections
@@ -521,6 +543,7 @@ workspace-status-branch-running = { $task }…
 workspace-status-branch-operation = { $operation } in progress
 workspace-status-formatting = Formatting…
 workspace-status-fixing = Fixing…
+workspace-status-organizing-imports = Organizing imports…
 workspace-status-vim-insert = INSERT
 workspace-status-vim-visual = VISUAL
 workspace-status-vim-visual-line = VISUAL LINE
@@ -598,7 +621,7 @@ workspace-remote-terminal = Folders on a remote host open only in the built-in t
 workspace-terminal-app-fallback = Terminal
 workspace-open-app-failed = Couldn’t open “{ $app }”: { $error }
 workspace-deleted-on-disk-key = “{ $name }” was deleted from disk and wasn’t auto-saved; press { $key } to recreate it
-workspace-watch-limit = “{ $name }” has too many folders to watch live and updates when you return to the window; raise fs.inotify.max_user_watches in the distribution
+workspace-watch-limit = “{ $name }” has too many folders to watch live and updates when you return to the window; raise fs.inotify.max_user_watches
 workspace-deleted-on-disk = “{ $name }” was deleted from disk and wasn’t auto-saved; save it to recreate it
 workspace-save-as-dirty-elsewhere = Couldn’t save as “{ $name }”: that file has unsaved changes in another tab
 workspace-save-conflict = Couldn’t save “{ $name }”: the file was changed by another app; choose which version to keep first
@@ -673,11 +696,14 @@ workspace-backup-failed = Couldn’t back up unsaved changes: { $error }
 
 workspace-recent-clear = Clear
 workspace-recent-clear-title = Clear Recent?
-workspace-recent-clear-detail = Only recent records will be removed. Files and folders on disk will stay as they are.
+workspace-recent-clear-detail = Only recent records, including recently used commands, will be removed. Files and folders on disk will stay as they are.
 workspace-recent-more = More…
 workspace-recent-remote = { $name } ({ $host })
 
-workspace-picker-snippets = { $count } snippets
+workspace-picker-snippets = { $count ->
+    [one] { $count } snippet
+   *[other] { $count } snippets
+}
 workspace-picker-snippets-placeholder = Search snippets
 workspace-picker-no-matching-snippets = No matching snippets
 

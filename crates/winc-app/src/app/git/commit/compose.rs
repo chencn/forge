@@ -123,13 +123,13 @@ impl App {
 
     /// 收到提交前检查的结果：没有新增的 TODO 时随后提交；有时先确认。
     pub(super) fn todo_checked(&mut self, count: usize, root: &Path) {
-        self.git.commit.busy = false;
+        // 换过仓库：进行中的提交和推送的意图属于当前仓库，不改动。
         if self.git.root.as_deref() != Some(root) {
-            self.git.commit.drop_push_intent();
             return;
         }
+        self.git.commit.busy = false;
         if count == 0 {
-            self.git.commit.todo_passed = true;
+            self.pass_commit_checks();
             self.git_commit_resumed();
             return;
         }
@@ -145,11 +145,17 @@ impl App {
         }
     }
 
+    /// TODO 检查通过：检查在整理完之后才开始，两者都放行下一次尝试，不再整理一遍。
+    fn pass_commit_checks(&mut self) {
+        self.git.commit.reformat_passed = true;
+        self.git.commit.todo_passed = true;
+    }
+
     /// 新增 TODO 的确认框选了 `ok`（仍然提交）或取消。
     pub(in crate::app) fn todo_confirmed(&mut self, ok: bool) {
         self.git.commit.todo_asked = false;
         if ok {
-            self.git.commit.todo_passed = true;
+            self.pass_commit_checks();
             self.git_commit_resumed();
         } else {
             self.git.commit.drop_push_intent();
@@ -326,7 +332,7 @@ impl App {
     /// 返回一并提交的其他仓库各自的范围：勾选式下为勾选的文件，暂存区视图中为暂存区的内容。修改
     /// 上一次提交时，以及正在合并或变基的仓库，不一并提交。
     fn other_scopes(&self) -> Vec<PendingScope> {
-        if !self.commit_shows_others() || self.git.commit.amend {
+        if !self.commit_includes_others() {
             return Vec::new();
         }
         if self.git.commit.staging() {

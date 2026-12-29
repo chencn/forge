@@ -276,7 +276,7 @@ impl App {
             return;
         };
         if id == branch.started && branch.running.is_some() {
-            branch.declined = true;
+            branch.declined.store(true, Ordering::Relaxed);
             cancel.cancel();
         }
     }

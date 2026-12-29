@@ -21,6 +21,8 @@ pub enum Command {
         id: String,
         /// `-o`、`--output` 指定的插件目录，未给出时为当前目录中以标识命名的目录。
         output: Option<PathBuf>,
+        /// 是否给出了 `--code`：生成带页面和 Python 主进程的代码插件。
+        code: bool,
     },
     /// 检查插件目录并列出问题。
     Check {
@@ -106,6 +108,7 @@ pub fn parse(args: impl IntoIterator<Item = OsString>) -> Option<Result<Command,
 fn parse_verb(verb: Verb, args: &[OsString]) -> Result<Command, String> {
     let mut folder = None;
     let mut output = None;
+    let mut code = false;
     let mut options = true;
     let mut args = args.iter();
     while let Some(arg) = args.next() {
@@ -121,6 +124,10 @@ fn parse_verb(verb: Verb, args: &[OsString]) -> Result<Command, String> {
                         return Err(with_usage(t!("cmd-cli-plugin-output-needs-file")));
                     };
                     output = Some(PathBuf::from(file));
+                    continue;
+                }
+                Some("--code") if verb == Verb::New => {
+                    code = true;
                     continue;
                 }
                 Some(flag) if flag.starts_with('-') => {
@@ -146,7 +153,7 @@ fn parse_verb(verb: Verb, args: &[OsString]) -> Result<Command, String> {
             if !winc_config::plugin::valid_id(&id) {
                 return Err(with_usage(&t!("cmd-cli-plugin-new-invalid-id", id = id)));
             }
-            Command::New { id, output }
+            Command::New { id, output, code }
         }
         Verb::Check => Command::Check { folder },
         Verb::Pack => Command::Pack { folder, output },

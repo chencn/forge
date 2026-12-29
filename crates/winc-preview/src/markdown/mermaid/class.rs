@@ -4,7 +4,9 @@
 
 use std::collections::HashMap;
 
-use super::{Dir, Group, MAX_EDGES, direction, label, unquote};
+use super::{
+    Dir, Group, MAX_EDGES, MAX_GROUP_MEMBERS, MAX_GROUPS, MAX_NESTING, direction, label, unquote,
+};
 
 /// 类图。
 #[derive(Debug, Clone, PartialEq)]
@@ -72,7 +74,7 @@ pub struct Relation {
     pub to_card: String,
 }
 
-/// 解析类图的正文；没有任何类或关系数超过上限时返回 `None`。
+/// 解析类图的正文。没有任何类，或关系、`namespace` 的数量或层数超过上限时返回 `None`。
 pub(super) fn parse(lines: &[&str]) -> Option<Class> {
     let mut b = Builder {
         class: Class {
@@ -83,6 +85,7 @@ pub(super) fn parse(lines: &[&str]) -> Option<Class> {
         },
         ids: HashMap::new(),
         open: Vec::new(),
+        members: 0,
     };
     // 正在读取成员的类（`class A {` 之后、`}` 之前）。
     let mut body: Option<usize> = None;
@@ -98,10 +101,14 @@ pub(super) fn parse(lines: &[&str]) -> Option<Class> {
         if let Some(rest) = line.strip_prefix("direction ") {
             b.class.dir = direction(rest.trim());
         } else if let Some(rest) = line.strip_prefix("namespace ") {
+            if b.class.groups.len() >= MAX_GROUPS || b.open.len() >= MAX_NESTING {
+                return None;
+            }
             let title = rest.trim_end_matches('{').trim();
             b.class.groups.push(Group {
                 title: label(title),
                 members: Vec::new(),
+                dir: None,
             });
             b.open.push(b.class.groups.len() - 1);
         } else if line == "}" {
@@ -124,8 +131,11 @@ pub(super) fn parse(lines: &[&str]) -> Option<Class> {
         } else if !b.relation(line) {
             b.single_member(line);
         }
+        if b.members > MAX_GROUP_MEMBERS || b.class.relations.len() > MAX_EDGES {
+            return None;
+        }
     }
-    if b.class.classes.is_empty() || b.class.relations.len() > MAX_EDGES {
+    if b.class.classes.is_empty() {
         return None;
     }
     for g in &mut b.class.groups {
@@ -142,6 +152,8 @@ struct Builder {
     ids: HashMap<String, usize>,
     /// 尚未遇到 `}` 的 `namespace`，内容为 [`Class::groups`] 的序号。
     open: Vec<usize>,
+    /// 各 `namespace` 记入的成员总数，重复的也计入。
+    members: usize,
 }
 
 impl Builder {
@@ -161,6 +173,7 @@ impl Builder {
                 self.class.classes.len() - 1
             }
         };
+        self.members += self.open.len();
         for &g in &self.open {
             self.class.groups[g].members.push(i);
         }

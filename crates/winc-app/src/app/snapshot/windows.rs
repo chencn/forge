@@ -135,6 +135,27 @@ fn a_window_edited_after_agreeing_to_quit_is_asked_again() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// 退出询问期间新开的窗口也要询问，其中未保存的内容不随退出丢失。
+#[test]
+fn a_window_opened_while_quitting_is_asked_too() {
+    let (mut winc, a, b, dir) = two_windows("windows-quit-opened");
+    winc.app(b).config.hot_exit = Some(false);
+    winc.app(b).new_file();
+    winc.app(b).run(Command::Insert("x".into()));
+    winc.app(a).request_quit();
+    winc.settle_for_test();
+    assert!(winc.app(b).closing.prompt.is_some());
+
+    let c = winc.add_detached(blank_app(false));
+    winc.app(c).config.hot_exit = Some(false);
+    winc.app(c).new_file();
+    winc.app(c).run(Command::Insert("后来写的".into()));
+    winc.app(b).answer_save_prompt(SaveChoice::Discard);
+    let (_, exit) = winc.settle_for_test();
+    assert!(!exit && winc.app(c).closing.prompt.is_some());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 #[test]
 fn settings_written_back_keep_what_was_edited_in_the_file_meanwhile() {
     let (mut winc, a, b, dir) = two_windows("windows-config-edits");
@@ -286,6 +307,45 @@ fn tabs_moved_to_a_new_window_keep_unsaved_changes_and_undo() {
             .unwrap(),
         ""
     );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// 「复制到新窗口」在新窗口中打开所选标签的副本（含未保存内容与未命名文档），同时保留原窗口中的标签。
+#[test]
+fn tabs_copied_to_a_new_window_keep_source_and_unsaved_content() {
+    let (mut winc, a, _, dir) = two_windows("windows-tab-copy");
+    let app = winc.app(a);
+    let main = app.editor.active().unwrap().id;
+    app.select(0, 0);
+    app.run(Command::Insert("// 副本测试\n".into()));
+    app.new_file();
+    app.run(Command::Insert("未保存草稿".into()));
+    let draft = app.editor.active().unwrap().id;
+    app.tabs.marked = vec![main, draft];
+    app.open_context_menu(MenuTarget::Tab(draft), (0.0, 0.0));
+    assert!(menu_commands(app).contains(&(MenuCommand::CopyToNewWindow, true)));
+    app.run_menu_command(MenuCommand::CopyToNewWindow);
+
+    let (requests, _) = winc.settle_for_test();
+    let [Request::CopyToNewWindow(handoff)] = requests.as_slice() else {
+        panic!("{requests:?}");
+    };
+    let source = winc.app(a);
+    assert!(source.editor.document(main).is_some() && source.editor.document(draft).is_some());
+
+    let c = winc.add_detached(blank_app(false));
+    winc.app(c).adopt_documents(handoff.take());
+    let copied = winc.app(c);
+    let texts: Vec<String> = (copied.editor.tabs().iter())
+        .map(|d| d.text_range(0, usize::MAX).unwrap())
+        .collect();
+    assert!(texts[0].starts_with("// 副本测试\nfn main"), "{texts:?}");
+    assert_eq!(texts[1], "未保存草稿");
+    assert_eq!(
+        copied.editor.tabs()[0].path.as_deref(),
+        Some(dir.join("src/main.rs").as_path())
+    );
+    assert!(copied.editor.tabs().iter().all(|d| d.is_dirty()));
     let _ = std::fs::remove_dir_all(&dir);
 }
 

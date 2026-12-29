@@ -557,6 +557,8 @@ impl App {
             args,
             cwd: (project.relative_path != ".").then(|| project.relative_path.clone()),
             env: Vec::new(),
+            depends_on: Vec::new(),
+            depends_order: Default::default(),
         };
         if !self.maven.launched.contains(&title) {
             self.maven.launched.push(title);
@@ -568,6 +570,7 @@ impl App {
             install: None,
             plugin: None,
             debug: false,
+            code: false,
         };
         self.start_run(entry);
     }

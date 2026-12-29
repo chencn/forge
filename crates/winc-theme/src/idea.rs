@@ -19,6 +19,7 @@ const fn hex(rgb: u32) -> Color {
 pub static IDEA_ISLANDS_DARK: Palette = Palette::build(IDEA_TOKENS);
 
 pub(super) const IDEA_TOKENS: Tokens = Tokens {
+    overrides: custom::Overrides::NONE,
     dark: true,
     // 采用 Forge（IDEA Islands Dark）的配色：外框 #26282c、卡片 #191a1c。
     frame: hex(0x26282C),
@@ -43,6 +44,7 @@ pub(super) const IDEA_TOKENS: Tokens = Tokens {
     ],
     diff: [None; 3],
     tinted_tab: true,
+    tinted_rows: true,
     syntax: [
         hex(0xBCBEC4),
         hex(0xCF8E6D),

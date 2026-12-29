@@ -19,6 +19,7 @@ fn config(env: &[(&str, &str)]) -> RunConfig {
             .iter()
             .map(|&(name, value)| (name.to_owned(), value.to_owned()))
             .collect(),
+        ..RunConfig::default()
     }
 }
 
@@ -52,7 +53,7 @@ fn windows_commands_escape_special_characters() {
     let at = at(b"/home/me");
     assert_eq!(
         powershell(&at, &config(&[("A}", "it's")])),
-        "${env:A`}} = 'it''s'; make 'a b'"
+        "$env:COLORTERM = 'truecolor'; ${env:A`}} = 'it''s'; make 'a b'"
     );
     assert_eq!(
         cmd(&at, &config(&[("A", "a&b%c")])),

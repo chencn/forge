@@ -13,25 +13,46 @@ pub(super) fn header_tip(app: &App, hit: HeaderHit) -> Option<(Rect, String)> {
     match hit {
         hit @ HeaderHit::New => {
             let rect = app.terminal_hovered_hit(hit)?;
-            Some((rect, t!("terminal-new").to_owned()))
+            Some((
+                rect,
+                with_key(t!("terminal-new"), Some(Action::NewTerminal)),
+            ))
         }
-        // 标签：程序报告了状态时是那句话，竖向列表里没有时是标签名（可能被截短）。
+        // 标签：程序报告了状态时是那句话；拆分的横向标签提示全部窗格；竖向列表里没有时是标签名。
         hit @ HeaderHit::Tab(i) => {
             let rect = app.terminal_hovered_hit(hit)?;
             let tab = app.terminal_hovered_tab(i)?;
-            let text = tab.group_status_text();
-            let text = text.or_else(|| app.terminal_tab_list().map(|_| tab.label().to_owned()));
+            let text = tab.group_status_text().or_else(|| {
+                if tab.pane_count() > 1 && app.terminal_tab_list().is_none() {
+                    let at = tab.pane_at();
+                    let names: Vec<String> = tab
+                        .split_order()
+                        .iter()
+                        .enumerate()
+                        .map(|(k, p)| {
+                            if k == at {
+                                format!("● {}", p.label())
+                            } else {
+                                p.label().to_owned()
+                            }
+                        })
+                        .collect();
+                    Some(names.join(" | "))
+                } else {
+                    app.terminal_tab_list().map(|_| tab.label().to_owned())
+                }
+            });
             Some((rect, text?))
+        }
+        hit @ HeaderHit::TerminalPicker => {
+            let rect = app.terminal_hovered_hit(hit)?;
+            Some((rect, t!("terminal-switch").to_owned()))
         }
         hit @ HeaderHit::Pane(i, at) => {
             let rect = app.terminal_hovered_hit(hit)?;
             let tab = app.terminal_hovered_tab(i)?;
             let pane = *tab.split_order().get(at)?;
             Some((rect, pane.status_text()?))
-        }
-        hit @ HeaderHit::ShellMenu => {
-            let rect = app.terminal_hovered_hit(hit)?;
-            Some((rect, t!("terminal-shell-select").to_owned()))
         }
         hit @ HeaderHit::Find(part) => {
             use crate::app::terminal::FindPart;
@@ -46,16 +67,6 @@ pub(super) fn header_tip(app: &App, hit: HeaderHit) -> Option<(Rect, String)> {
             };
             let rect = app.terminal_hovered_hit(hit)?;
             Some((rect, label.to_owned()))
-        }
-        hit @ HeaderHit::Editor => {
-            let rect = app.terminal_hovered_hit(hit)?;
-            Some((
-                rect,
-                with_key(
-                    t!("terminal-move-to-editor"),
-                    Some(Action::MoveTerminalToEditor),
-                ),
-            ))
         }
         HeaderHit::Panel => Some((
             app.layout.terminal_return,
@@ -82,26 +93,9 @@ pub(super) fn header_tip(app: &App, hit: HeaderHit) -> Option<(Rect, String)> {
             let label = t!("cmd-split-terminal");
             Some((rect, with_key(label, Some(Action::SplitTerminal))))
         }
-        hit @ HeaderHit::Position => {
+        hit @ HeaderHit::More => {
             let rect = app.terminal_hovered_hit(hit)?;
-            let group = app.terminal_group_under_pointer()?;
-            // 显示辅助标签时按钮移动的是辅助标签。
-            let dock = app.terminal.group_dock(group);
-            let shown = app
-                .shown_aux_tab_in(dock)
-                .filter(|_| app.aux_tab_group(group));
-            let label = if let Some(tab) = shown {
-                if app.aux_tab_right(tab) {
-                    t!("workspace-aux-move-bottom")
-                } else {
-                    t!("workspace-aux-move-right")
-                }
-            } else if app.dock_right(app.terminal.group_dock(group)) {
-                t!("terminal-dock-bottom")
-            } else {
-                t!("terminal-dock-right")
-            };
-            Some((rect, label.to_owned()))
+            Some((rect, t!("terminal-more").to_owned()))
         }
         hit @ HeaderHit::OutlineFold => {
             let rect = app.terminal_hovered_hit(hit)?;

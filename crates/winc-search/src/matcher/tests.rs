@@ -12,9 +12,10 @@ fn replacement_expands_backslash_and_dollar_groups() {
             (r"\0 \10 \1x", "Test 2 Test0 Testx"),
             (r"\\1 \\\1 \9 \90", r"\1 \Test \9 \90"),
             (r"$2 ${word} <$9> $$\1 $\1", "2 Test <> $Test $Test"),
+            (r"$1_id $2级 $$1x", "Test_id 2级 $1x"),
             (r"甲\n\1\t\q\", "甲\r\nTest\t\\q\\"),
         ] {
-            let template = Replacement::new(template, "\r\n");
+            let template = Replacement::new(template, "\r\n", &regex);
             assert_eq!(
                 regex.expand_first("Test 2", &template).as_deref(),
                 Some(expected)
@@ -23,7 +24,7 @@ fn replacement_expands_backslash_and_dollar_groups() {
     }
 
     let regex = Pattern::new("(a)(b)(c)(d)(e)(f)(g)(h)(i)(j)", false, false).unwrap();
-    let template = Replacement::new(r"\10 \9 $10", "\n");
+    let template = Replacement::new(r"\10 \9 $10", "\n", &regex);
     assert_eq!(
         regex.expand_first("abcdefghij", &template).as_deref(),
         Some("a0 i j")
@@ -34,7 +35,7 @@ fn replacement_expands_backslash_and_dollar_groups() {
 fn replacement_distinguishes_missing_and_unmatched_groups() {
     for pattern in [r"(a)?b", r"(?=b)(a)?b"] {
         let regex = Pattern::new(pattern, false, false).unwrap();
-        let template = Replacement::new(r"<\1><\2><$2>", "\n");
+        let template = Replacement::new(r"<\1><\2><$2>", "\n", &regex);
         assert_eq!(
             regex.expand_first("b", &template).as_deref(),
             Some(r"<><\2><>")

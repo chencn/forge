@@ -3,11 +3,14 @@
 //! 文档可以同时使用多个服务器。悬停说明逐份显示，补全、代码操作与内联提示等全部应答后合并。
 //! 其余请求按顺序交给第一个支持的服务器，签名、导航和符号在结果为空或出错时改问下一个。
 
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use winc_lsp::{InteractiveResponse, PositionEncoding, Request, RequestError, RequestId, Response};
 
 use super::*;
+
+mod plugin;
+pub(in crate::app) use plugin::Attached;
 
 /// 交互请求的时限（秒，2）。
 ///
@@ -20,15 +23,13 @@ pub(super) const REQUEST_TIMEOUT: Duration = Duration::from_secs(2);
 /// 全工程的符号索引，耗时随项目规模增长，大型
 /// 项目常需数秒。重命名等待期间文档只读，用户可按 `Esc` 随时取消，因此取较长的上限，只防止
 /// 服务器无应答时一直等待。
-pub(super) const WORKSPACE_REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
+pub(in crate::app) const WORKSPACE_REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
 
 /// 待处理请求的键。同一类别的新查询替换旧查询。
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 pub(super) enum Lane {
     /// 定义和引用共享跳转位置。
     Navigation,
-    /// 格式化文档或选区。
-    Format,
     /// 查询鼠标或光标处的说明。
     Hover,
     /// 查询当前调用的签名。
@@ -47,10 +48,14 @@ pub(super) enum Lane {
     Rename,
     /// 重命名时符号在文档内的其他出现。
     Highlights,
+    /// 光标处的联动编辑范围。
+    Linked,
     /// 完整语义标记及增量。
     SemanticFull,
     /// 当前文档的符号。
     Symbols,
+    /// 当前文档的折叠范围。
+    Folding,
     /// 可见范围的语义标记。
     SemanticRange,
     /// 等待补齐的片段候选。
@@ -63,11 +68,28 @@ pub(super) enum Lane {
     Each(RequestId),
 }
 
+/// 语言服务器格式化、全文修复或整理导入任务所处的阶段。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(in crate::app) enum LspTaskStep {
+    /// 直接格式化全文或选区（`textDocument/formatting`、`textDocument/rangeFormatting`）。
+    Format,
+    /// 查询作用于全文的一类代码操作（`textDocument/codeAction`），以 `only` 限定为所带的类别，
+    /// 例如 `source.fixAll`。
+    Source(&'static str),
+    /// 延迟获取所选操作的编辑内容（`codeAction/resolve`），带有查询时的类别。
+    ResolveSource(&'static str),
+}
+
 /// 收到应答后要执行的操作。
 #[derive(Clone)]
 pub(super) enum Feature {
-    /// 应用格式化结果。
-    Format,
+    /// 语言服务器格式化或全文修复任务，携带 `FormatState` 分配的唯一序号。
+    FormatTask {
+        /// 任务在 `FormatState` 中的唯一标识。
+        token: u64,
+        /// 当前请求阶段。
+        step: LspTaskStep,
+    },
     /// 查询鼠标或光标处的说明。
     Hover,
     /// 查询当前调用的签名。
@@ -86,11 +108,11 @@ pub(super) enum Feature {
         index: usize,
     },
     /// 光标处可用的代码操作。
-    Actions,
+    Actions(actions::Revisions),
     /// 诊断卡片位置（字符偏移）上的代码操作，不要求光标未动。
-    CardActions(usize),
+    CardActions(usize, actions::Revisions),
     /// 延迟解析单项操作。
-    ResolveAction,
+    ResolveAction(actions::Revisions),
     /// 验证和提交符号名称。
     Rename,
     /// 查询名称的可编辑范围。
@@ -102,10 +124,14 @@ pub(super) enum Feature {
         /// 负责重命名的服务器。
         server: ServerKey,
     },
+    /// 查询光标处的联动编辑范围，应答后交给文档同步修改。
+    LinkedEditing,
     /// 更新完整语义标记。
     SemanticFull,
     /// 当前文档的符号。
     Symbols,
+    /// 当前文档的折叠范围。
+    Folding,
     /// 更新指定的可见行。
     SemanticRange(std::ops::Range<usize>),
     /// 放入指定行范围（从 0 起，末端不含）内的内联提示。
@@ -123,6 +149,15 @@ pub(super) enum Feature {
     },
     /// 切换 C/C++/Objective-C 头文件与源文件（`textDocument/switchSourceHeader`），无结果时回退到本地查找。
     SwitchSourceHeader,
+    /// 代码插件经 `winc/lspRequest` 发出的请求，应答交还给该插件。
+    Plugin {
+        /// 插件标识。
+        name: String,
+        /// 发出请求时插件进程的启动序号。
+        generation: u64,
+        /// 请求在该进程中的序号。
+        token: u64,
+    },
 }
 
 impl Feature {
@@ -130,20 +165,26 @@ impl Feature {
     fn lane(&self) -> Option<Lane> {
         let lane = match self {
             Self::Navigate { .. } | Self::SwitchSourceHeader => Lane::Navigation,
-            Self::Format => Lane::Format,
             Self::Hover => Lane::Hover,
             Self::Signature => Lane::Signature,
             Self::Completion => Lane::Completion,
-            Self::ResolveCompletion(_) | Self::PullDiagnostics => return None,
+            Self::FormatTask { .. }
+            | Self::ResolveCompletion(_)
+            | Self::PullDiagnostics
+            | Self::Plugin { .. } => {
+                return None;
+            }
             Self::ResolveSnippet(_) => Lane::ResolveSnippet,
             Self::CompletionDoc { .. } => Lane::CompletionDoc,
-            Self::Actions => Lane::Actions,
-            Self::CardActions(_) => Lane::CardActions,
-            Self::ResolveAction => Lane::ResolveAction,
+            Self::Actions(_) => Lane::Actions,
+            Self::CardActions(..) => Lane::CardActions,
+            Self::ResolveAction(_) => Lane::ResolveAction,
             Self::PrepareRename | Self::Rename => Lane::Rename,
             Self::Highlights { .. } => Lane::Highlights,
+            Self::LinkedEditing => Lane::Linked,
             Self::SemanticFull => Lane::SemanticFull,
             Self::Symbols => Lane::Symbols,
+            Self::Folding => Lane::Folding,
             Self::SemanticRange(_) => Lane::SemanticRange,
             Self::InlayHints(_) => Lane::InlayHints,
             Self::ResolveInlay(_) => Lane::ResolveInlay,
@@ -156,18 +197,30 @@ impl Feature {
     fn retries_content_modified(&self) -> bool {
         matches!(
             self,
-            Self::Hover | Self::Signature | Self::Navigate { .. } | Self::Symbols
+            Self::FormatTask { .. }
+                | Self::Hover
+                | Self::Signature
+                | Self::Navigate { .. }
+                | Self::Symbols
+                | Self::Folding
         )
     }
 
     /// 返回未指定服务器时请求的分派方式。
     fn mode(&self) -> Mode {
         match self {
-            Self::Completion | Self::Actions | Self::CardActions(_) | Self::InlayHints(_) => {
+            Self::Completion | Self::Actions(_) | Self::CardActions(..) | Self::InlayHints(_) => {
                 Mode::All
             }
             Self::Hover => Mode::Stream,
-            Self::Signature | Self::Navigate { .. } | Self::Symbols => Mode::One { retry: true },
+            Self::FormatTask {
+                step: LspTaskStep::Format | LspTaskStep::Source(_),
+                ..
+            }
+            | Self::Signature
+            | Self::Navigate { .. }
+            | Self::Symbols
+            | Self::Folding => Mode::One { retry: true },
             _ => Mode::One { retry: false },
         }
     }
@@ -216,6 +269,59 @@ pub(super) struct Group {
 ///
 /// 服务器加载项目或分析刚结束时，头几个请求常被拒绝；重新发出的请求通常立即得到结果。
 const CONTENT_RETRIES: u8 = 2;
+
+/// 查询失败后重新请求的首次等待时长（毫秒，360），之后每次加倍。
+const RETRY_DELAY: Duration = Duration::from_millis(360);
+
+/// 同一文档版本上失败后最多重新请求的次数，与语义标记的全文请求相同。
+const RETRIES: u32 = 4;
+
+/// 某一文档版本上连续失败的查询。
+#[derive(Default)]
+pub(super) struct Failures {
+    /// 查询失败的文档和版本。
+    source: Option<(DocumentId, u64)>,
+    /// 失败的次数。
+    count: u32,
+    /// 不早于此时重新请求。
+    until: Option<Instant>,
+}
+
+impl Failures {
+    /// 记下 `pending` 失败一次，返回是否应重新请求。
+    pub(super) fn retry(&mut self, pending: &Pending) -> bool {
+        let source = Some((pending.doc, pending.revision));
+        if self.source != source {
+            *self = Self {
+                source,
+                ..Self::default()
+            };
+        }
+        if self.count >= RETRIES {
+            return false;
+        }
+        self.until = Some(Instant::now() + RETRY_DELAY * (1 << self.count));
+        self.count += 1;
+        true
+    }
+
+    /// 返回文档 `id` 的版本 `revision` 可以重新请求的时间，没有失败时为 `None`。
+    pub(super) fn until(&self, id: DocumentId, revision: u64) -> Option<Instant> {
+        (self.source == Some((id, revision))).then_some(self.until)?
+    }
+
+    /// 清除文档 `id` 的失败记录，重新计数。
+    pub(super) fn forget(&mut self, id: DocumentId) {
+        if self.source.is_some_and(|source| source.0 == id) {
+            *self = Self::default();
+        }
+    }
+}
+
+/// 应答是否为服务器报告的错误或超时，稍后重新请求可能成功。
+pub(super) fn retryable(result: &Result<Response, RequestError>) -> bool {
+    matches!(result, Err(RequestError::Server(_) | RequestError::Timeout))
+}
 
 /// 一次待处理的查询及其对应的编辑器状态。
 pub(super) struct Pending {
@@ -267,6 +373,8 @@ impl App {
             self.lsp.signature = Default::default();
             self.lsp.actions = Default::default();
             self.lsp.card = Default::default();
+            self.lsp.folding = Default::default();
+            self.lsp.linked = Default::default();
             self.dismiss_lsp_completion();
             self.lsp.completion = Default::default();
             self.cancel_lsp_rename();
@@ -289,8 +397,9 @@ impl App {
         }
         let (mut hover, mut signature, mut completion) = (false, false, false);
         let (mut actions, mut semantic, mut symbols) = (false, false, false);
-        let mut inlays = false;
+        let (mut inlays, mut linked, mut folding) = (false, false, false);
         self.lsp_find(|_, caps| {
+            folding |= caps.interactive.folding;
             inlays |= caps.interactive.inlay_hints.is_some();
             hover |= caps.hover;
             signature |= caps.interactive.signature.is_some();
@@ -298,11 +407,16 @@ impl App {
             actions |= caps.interactive.code_actions;
             semantic |= caps.interactive.semantic.is_some();
             symbols |= caps.interactive.symbols;
+            linked |= caps.interactive.linked_editing;
             None::<()>
         });
+        if !linked && let Some(doc) = self.editor.active_mut() {
+            doc.clear_linked();
+        }
         let completion_active = completion
             || self.snippet_completion_available()
             || self.manifest_active()
+            || self.completion_plugin_declared()
             || self.lsp.completion.active();
         let a = (hover || self.config.preview_images_on_hover == Some(true))
             .then(|| self.lsp_hover_tick(now, hover))
@@ -314,6 +428,7 @@ impl App {
         let g = completion_active
             .then(|| self.lsp_completion_doc_tick(now))
             .flatten();
+        let j = self.lsp_completion_plugin_tick(now);
         let d = (actions || self.lsp_enabled() && self.active_config_fix().is_some())
             .then(|| self.lsp_action_tick(now))
             .flatten();
@@ -323,6 +438,8 @@ impl App {
             .then(|| self.lsp_inlay_tick(now))
             .flatten();
         let i = self.lsp_pull_tick(now);
+        let k = folding.then(|| self.lsp_folding_tick(now)).flatten();
+        let l = linked.then(|| self.lsp_linked_tick(now)).flatten();
         a.into_iter()
             .chain(b)
             .chain(c)
@@ -330,22 +447,26 @@ impl App {
             .chain(e)
             .chain(f)
             .chain(g)
+            .chain(j)
             .chain(h)
             .chain(i)
+            .chain(k)
+            .chain(l)
             .chain(manifest)
             .min()
     }
 
-    /// 按顺序对当前文档已关联的就绪服务器调用 `f`，返回第一个非空的结果。
-    pub(super) fn lsp_find<R>(
+    /// 按顺序对文档 `id` 已关联的就绪服务器调用 `f`，返回第一个非空的结果。
+    pub(in crate::app) fn lsp_find_in<R>(
         &self,
+        id: DocumentId,
         mut f: impl FnMut(&ServerKey, &Capabilities) -> Option<R>,
     ) -> Option<R> {
         let hub = self.link.shared.lsp.borrow();
         if !hub.running() {
             return None;
         }
-        let doc = self.editor.active().filter(|doc| doc.lsp_attached())?;
+        let doc = self.editor.document(id).filter(|doc| doc.lsp_attached())?;
         self.lsp.keys(doc.id).find_map(|key| {
             let server = hub.get(key).filter(|server| !server.stopping)?;
             let sent = self.lsp.sessions.get(key)?.documents.get(&doc.id)?;
@@ -354,8 +475,46 @@ impl App {
         })
     }
 
+    /// 按顺序对当前文档已关联的就绪服务器调用 `f`，返回第一个非空的结果。
+    pub(super) fn lsp_find<R>(
+        &self,
+        f: impl FnMut(&ServerKey, &Capabilities) -> Option<R>,
+    ) -> Option<R> {
+        let id = self.editor.active()?.id;
+        self.lsp_find_in(id, f)
+    }
+
+    /// 格式化/修复请求 `token` 是否仍在等待任一服务器的应答。
+    pub(in crate::app) fn lsp_format_task_waiting(&self, token: u64) -> bool {
+        self.lsp.sessions.values().any(|session| {
+            session.requests.values().any(|pending| {
+                matches!(pending.feature, Feature::FormatTask { token: t, .. } if t == token)
+            })
+        })
+    }
+
+    /// 取消格式化/修复请求 `token`，并返回对应的服务器键。
+    pub(in crate::app) fn lsp_format_task_cancel(&mut self, token: u64) -> Option<ServerKey> {
+        let mut found = None;
+        for (key, session) in &mut self.lsp.sessions {
+            let lane = session.requests.iter().find_map(|(&lane, pending)| {
+                matches!(pending.feature, Feature::FormatTask { token: t, .. } if t == token)
+                    .then_some(lane)
+            });
+            if let Some(pending) = lane.and_then(|lane| session.requests.remove(&lane)) {
+                found = Some((key.clone(), pending.id));
+                break;
+            }
+        }
+        if let Some((key, id)) = found {
+            self.lsp_hub().borrow_mut().cancel(&key, id);
+            return Some(key);
+        }
+        None
+    }
+
     /// 返回服务器 `key` 协商的能力；服务器未就绪或正在关闭时返回 `None`。
-    pub(super) fn lsp_server_caps(&self, key: &ServerKey) -> Option<Rc<Capabilities>> {
+    pub(in crate::app) fn lsp_server_caps(&self, key: &ServerKey) -> Option<Rc<Capabilities>> {
         let hub = self.link.shared.lsp.borrow();
         hub.get(key).filter(|s| !s.stopping)?.caps.clone()
     }
@@ -381,6 +540,56 @@ impl App {
             return false;
         };
         self.request_lsp_in(id, feature, make)
+    }
+
+    /// 服务器 `key` 返回的文档编辑 `(uri, version)` 是否作用于当前仍保持已同步版本的文档 `id`。
+    pub(in crate::app) fn lsp_edit_targets_doc(
+        &self,
+        key: &ServerKey,
+        id: DocumentId,
+        uri: &str,
+        version: Option<i32>,
+    ) -> bool {
+        let Some(doc) = self.editor.document(id) else {
+            return false;
+        };
+        let Some(sent) = self
+            .lsp
+            .sessions
+            .get(key)
+            .and_then(|s| s.documents.get(&id))
+        else {
+            return false;
+        };
+        let same_uri = sent.uri == uri
+            || (doc.path.is_some()
+                && winc_editor::shell::lsp_path(&key.root, uri).is_some_and(|given| {
+                    Some(&self.editor.document_path(&given)) == doc.path.as_ref()
+                }));
+        same_uri && !sent.has_unsent_edits(doc) && !sent.version_stale(version)
+    }
+
+    /// 按文档 `id` 发出语言服务器格式化或全文修复任务请求。
+    pub(in crate::app) fn request_lsp_format_task(
+        &mut self,
+        id: DocumentId,
+        token: u64,
+        step: LspTaskStep,
+        make: impl Fn(&Document, &Capabilities) -> Option<Request> + 'static,
+    ) -> bool {
+        self.request_lsp_in(id, Feature::FormatTask { token, step }, make)
+    }
+
+    /// 向指定服务器 `key` 发出文档 `id` 的格式化或全文修复后续请求（如 `codeAction/resolve`）。
+    pub(in crate::app) fn request_lsp_format_task_to(
+        &mut self,
+        id: DocumentId,
+        key: ServerKey,
+        token: u64,
+        step: LspTaskStep,
+        make: impl Fn(&Document, &Capabilities) -> Option<Request> + 'static,
+    ) -> bool {
+        self.request_lsp_to(id, key, Feature::FormatTask { token, step }, make)
     }
 
     /// 按文档 `id` 的状态构造请求并按功能分派，发送前同步已捕获的修改。
@@ -550,9 +759,14 @@ impl App {
             return;
         }
         if let Some((rest, make)) = &pending.retry
-            && unanswered(&result)
-            && (self.editor.document(pending.doc))
-                .is_some_and(|doc| doc.revision == pending.revision)
+            && unanswered(&pending.feature, &result)
+            && let Some(doc) = self.editor.document(pending.doc)
+            && doc.revision == pending.revision
+            && (doc.selection == pending.selection
+                || !matches!(
+                    pending.feature,
+                    Feature::Navigate { .. } | Feature::Signature
+                ))
         {
             let mode = Mode::One { retry: true };
             let feature = pending.feature.clone();
@@ -611,14 +825,17 @@ impl App {
             self.lsp_inlays_result(&pending, parts);
             return;
         }
-        if let Feature::CardActions(at) = pending.feature {
+        if let Feature::CardActions(at, revisions) = pending.feature {
             let key = (pending.doc, pending.revision, at);
-            self.lsp_card_actions_result(key, code_actions(parts));
+            self.lsp_card_actions_result(key, code_actions(parts, revisions));
             return;
         }
+        let completion =
+            matches!(pending.feature, Feature::Completion) && self.lsp.completion.has_lsp_pending();
         if !self.editor.active().is_some_and(|doc| {
-            (doc.id, doc.revision, doc.selection)
-                == (pending.doc, pending.revision, pending.selection)
+            doc.id == pending.doc
+                && (completion
+                    || (doc.revision, doc.selection) == (pending.revision, pending.selection))
         }) {
             return;
         }
@@ -634,7 +851,7 @@ impl App {
                     .collect();
                 self.lsp_completion_result(lists);
             }
-            Feature::Actions => self.lsp_actions_result(code_actions(parts)),
+            Feature::Actions(revisions) => self.lsp_actions_result(code_actions(parts, revisions)),
             _ => {}
         }
     }
@@ -663,14 +880,36 @@ impl App {
                 self.lsp_pulled(&key, wake, &pending, result);
                 return;
             }
+            Feature::Plugin {
+                name,
+                generation,
+                token,
+            } => {
+                self.code_language_answer(&name, (generation, token), result);
+                return;
+            }
             Feature::Symbols => {
-                if let Ok(Response::Interactive(InteractiveResponse::Symbols(symbols))) = result {
+                if retryable(&result) {
+                    self.lsp_symbols_failed(&pending);
+                } else if let Ok(Response::Interactive(InteractiveResponse::Symbols(symbols))) =
+                    result
+                {
                     self.accept_lsp_symbols(pending.doc, pending.revision, encoding, symbols);
                 }
                 return;
             }
+            Feature::Folding => {
+                let part = Part {
+                    key,
+                    wake,
+                    encoding,
+                    result,
+                };
+                self.lsp_folding_result(pending.doc, pending.revision, part);
+                return;
+            }
             // 卡片位置与光标无关，由卡片的查询依据核对。
-            Feature::CardActions(at) => {
+            Feature::CardActions(at, revisions) => {
                 let place = (pending.doc, pending.revision, at);
                 let parts = vec![Part {
                     key,
@@ -678,7 +917,7 @@ impl App {
                     encoding,
                     result,
                 }];
-                self.lsp_card_actions_result(place, code_actions(parts));
+                self.lsp_card_actions_result(place, code_actions(parts, revisions));
                 return;
             }
             // 主编辑已经插入，附加修改映射过此后的输入，不要求版本和选区未变。
@@ -730,6 +969,10 @@ impl App {
                 self.lsp_rename_response(wake, pending.doc, edit);
                 return;
             }
+            Feature::FormatTask { token, step } => {
+                self.lsp_format_task_answered(key, token, step, encoding, result);
+                return;
+            }
             feature => feature,
         };
         let pending = Pending { feature, ..pending };
@@ -757,10 +1000,12 @@ impl App {
         // 差异的光标在右侧文件中时，请求来自该文件的文档（见 `App::in_diff_navigation`）。
         let in_diff = self.diff_navigation_doc();
         let from_diff = in_diff.is_some();
+        let completion =
+            matches!(pending.feature, Feature::Completion) && self.lsp.completion.has_lsp_pending();
         if !in_diff.or_else(|| self.editor.active()).is_some_and(|doc| {
             doc.id == pending.doc
-                && doc.revision == pending.revision
-                && doc.selection == pending.selection
+                && (completion
+                    || (doc.revision == pending.revision && doc.selection == pending.selection))
         }) {
             return;
         }
@@ -779,7 +1024,8 @@ impl App {
             Feature::SemanticFull
             | Feature::SemanticRange(_)
             | Feature::Symbols
-            | Feature::CardActions(_)
+            | Feature::Folding
+            | Feature::CardActions(..)
             | Feature::ResolveCompletion(_)
             | Feature::ResolveSnippet(_)
             | Feature::CompletionDoc { .. }
@@ -787,6 +1033,8 @@ impl App {
             | Feature::InlayHints(_)
             | Feature::ResolveInlay(_)
             | Feature::PullDiagnostics
+            | Feature::Plugin { .. }
+            | Feature::FormatTask { .. }
             | Feature::Rename => unreachable!(),
             Feature::PrepareRename => {
                 let target = match result {
@@ -795,20 +1043,27 @@ impl App {
                 };
                 self.lsp_rename_target(key, encoding, target);
             }
-            Feature::Actions => {
+            Feature::LinkedEditing => {
+                if let Ok(Response::Interactive(InteractiveResponse::LinkedEditing(linked))) =
+                    result
+                {
+                    self.lsp_linked_result(encoding, linked);
+                }
+            }
+            Feature::Actions(revisions) => {
                 let parts = vec![Part {
                     key,
                     wake,
                     encoding,
                     result,
                 }];
-                self.lsp_actions_result(code_actions(parts));
+                self.lsp_actions_result(code_actions(parts, revisions));
             }
-            Feature::ResolveAction => {
+            Feature::ResolveAction(revisions) => {
                 if let Ok(Response::Interactive(InteractiveResponse::ResolvedAction(action))) =
                     result
                 {
-                    self.apply_lsp_action(wake, *action);
+                    self.apply_lsp_action(wake, *action, revisions);
                 } else {
                     self.hint_at_name(t!("lsp-edit-failed"));
                 }
@@ -838,15 +1093,6 @@ impl App {
                 }
             }
 
-            Feature::Format => {
-                if let Ok(Response::Interactive(InteractiveResponse::Format(edits))) = result
-                    && self.lsp_format_result(encoding, edits).is_some()
-                {
-                    return;
-                }
-                self.hint_at_name(t!("lsp-format-failed"));
-            }
-
             Feature::Navigate { goal, name } => {
                 self.lsp_navigation_result(key, goal, name, wake, encoding, result);
             }
@@ -860,7 +1106,7 @@ impl App {
 /// 应答是否没有可用的结果，可以改问下一个服务器：服务器出错、不支持，或结果为空。
 ///
 /// 超时不改问：已经等待了一个请求时限，再问下一个会使等待加倍。
-fn unanswered(result: &Result<Response, RequestError>) -> bool {
+fn unanswered(feature: &Feature, result: &Result<Response, RequestError>) -> bool {
     match result {
         Err(RequestError::Timeout) => false,
         Err(_) => true,
@@ -875,12 +1121,20 @@ fn unanswered(result: &Result<Response, RequestError>) -> bool {
         }
         Ok(Response::Interactive(InteractiveResponse::Signature(signature))) => signature.is_none(),
         Ok(Response::Interactive(InteractiveResponse::Symbols(symbols))) => symbols.is_empty(),
+        Ok(Response::Interactive(InteractiveResponse::Folding(ranges))) => ranges.is_empty(),
+        Ok(Response::Interactive(InteractiveResponse::Actions(actions))) => match feature {
+            Feature::FormatTask {
+                step: LspTaskStep::Source(kind),
+                ..
+            } => !(actions.iter()).any(|action| action.edits_within(kind, true)),
+            _ => actions.is_empty(),
+        },
         Ok(_) => false,
     }
 }
 
 /// 把各服务器的代码操作按顺序合在一起，每项带有给出它的服务器此次运行的唤醒标识。
-fn code_actions(parts: Vec<Part>) -> Vec<(u64, winc_lsp::CodeAction)> {
+fn code_actions(parts: Vec<Part>, revisions: actions::Revisions) -> actions::Found {
     let actions = parts.into_iter().flat_map(|part| {
         let actions = match part.result {
             Ok(Response::Interactive(InteractiveResponse::Actions(actions))) => actions,
@@ -888,5 +1142,8 @@ fn code_actions(parts: Vec<Part>) -> Vec<(u64, winc_lsp::CodeAction)> {
         };
         actions.into_iter().map(move |action| (part.wake, action))
     });
-    actions.collect()
+    actions::Found {
+        items: actions.collect(),
+        revisions,
+    }
 }

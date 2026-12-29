@@ -5,6 +5,22 @@ use winc_editor::DEFAULT_EXCLUDE;
 use super::*;
 
 impl App {
+    /// 重新列出调试页的各行：插件提供的适配器的类型。
+    pub(in crate::app) fn refresh_debug_rows(&mut self) {
+        let types = self.contributions().map(|active| active.debugger_types());
+        let types = types.into_iter().flatten().map(winc_layout::kept).collect();
+        self.settings.listed.debug_adapters = types;
+    }
+
+    /// 设置停在不再列出的页时改到「模块」页；放弃尚未提交的输入，避免半截文字写入配置。
+    pub(in crate::app) fn leave_unlisted_settings_page(&mut self) {
+        let page = self.settings.selected.page();
+        if self.settings.open && !SettingsPage::listed(self.settings_modules()).any(|p| p == page) {
+            self.settings_cancel_field();
+            self.settings_show_page(SettingsPage::Modules);
+        }
+    }
+
     /// 提交长行参考线的列号并写回配置；清空表示不显示。
     ///
     /// 无法识别时留在输入框中并说明原因，配置不变。
@@ -26,10 +42,17 @@ impl App {
 
     /// 提交排除的条目并写回配置，随即重新列出文件树、文件表和搜索结果；清空表示全部列出。
     ///
-    /// 未设置时与默认名单相同的内容不写入配置，默认名单以后更新时随之更新。
+    /// 未设置时与默认名单相同的内容不写入配置，默认名单以后更新时随之更新。内容与显示的文字
+    /// 相同时不改动配置，条目自身含有的逗号因此不会被当作分隔符。
     pub(super) fn settings_commit_exclude(&mut self, value: Option<String>) {
         self.settings_close_field();
-        let patterns = parse_exclude(value.as_deref().unwrap_or(""));
+        let text = value.as_deref().unwrap_or("");
+        let shown = exclude_text(&self.config.files_exclude);
+        if text == shown.as_deref().unwrap_or("").trim() {
+            self.request_redraw();
+            return;
+        }
+        let patterns = parse_exclude(text);
         let default = self.config.files_exclude.is_none() && patterns == DEFAULT_EXCLUDE;
         let patterns = (!default).then_some(patterns);
         if self.config.files_exclude != patterns {
@@ -83,13 +106,52 @@ pub(crate) fn exclude_text(patterns: &Option<Vec<String>>) -> Option<String> {
 }
 
 /// 解析设置中输入的排除的条目：各项以逗号或顿号分隔（写法中可以有空格），去掉空项和重复项，
-/// 保持原有顺序（`!` 开头的写法要排在它重新收录的条目之后）。
+/// 保持原有顺序（`!` 开头的写法要排在它重新收录的条目之后）。成对的花括号中和反斜杠之后的逗号
+/// 与顿号属于条目本身，例如 `*.{js,map}`。
 fn parse_exclude(text: &str) -> Vec<String> {
     let mut patterns: Vec<String> = Vec::new();
-    for part in text.split([',', '，', '、']).map(str::trim) {
+    let mut add = |part: &str| {
+        let part = part.trim();
         if !part.is_empty() && !patterns.iter().any(|p| p == part) {
             patterns.push(part.to_owned());
         }
+    };
+    let (mut start, mut depth, mut escaped) = (0, 0, false);
+    for (i, c) in text.char_indices() {
+        if std::mem::take(&mut escaped) {
+            continue;
+        }
+        match c {
+            '\\' => escaped = true,
+            '{' if depth > 0 || brace_closes(&text[i + 1..]) => depth += 1,
+            '}' if depth > 0 => depth -= 1,
+            ',' | '，' | '、' if depth == 0 => {
+                add(&text[start..i]);
+                start = i + c.len_utf8();
+            }
+            _ => {}
+        }
     }
+    add(&text[start..]);
     patterns
+}
+
+/// 左花括号之后的文字 `rest` 中是否有与它成对的右花括号。
+fn brace_closes(rest: &str) -> bool {
+    let (mut depth, mut escaped) = (1, false);
+    for c in rest.chars() {
+        if std::mem::take(&mut escaped) {
+            continue;
+        }
+        match c {
+            '\\' => escaped = true,
+            '{' => depth += 1,
+            '}' => depth -= 1,
+            _ => {}
+        }
+        if depth == 0 {
+            return true;
+        }
+    }
+    false
 }

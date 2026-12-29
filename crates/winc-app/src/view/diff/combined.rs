@@ -32,6 +32,8 @@ pub(in crate::view) fn draw_combined(app: &mut App, frame: &mut Frame<'_>, index
     let starts = app.combined_starts();
     let mut hits: Vec<(Rect, CombinedHit)> = Vec::new();
     let mut section_hits = Vec::new();
+    let mut caret = None;
+    let mut animated = false;
     let count = app.combined_tab().map_or(0, |t| t.sections.len());
     let y_of = |row: f64| parts.body.y + ((row - scroll) * f64::from(lh)) as f32;
     app.note_combined_hover();
@@ -46,9 +48,13 @@ pub(in crate::view) fn draw_combined(app: &mut App, frame: &mut Frame<'_>, index
         let mut diff_hits = Vec::new();
         if app.combined_section_area(i).is_some() {
             app.update_combined_blame(i);
-            app.draw_combined_section(i, |app| {
+            let sliding = app.draw_combined_section(i, |app| {
                 draw_section_body(app, frame, (index, i), &mut diff_hits)
             });
+            if let Some((section_caret, section_animated)) = sliding {
+                caret = section_caret.or(caret);
+                animated |= section_animated;
+            }
         }
         section_hits.push((i, diff_hits));
         let Some(section) = app.combined_tab().and_then(|t| t.sections.get(i)) else {
@@ -75,6 +81,9 @@ pub(in crate::view) fn draw_combined(app: &mut App, frame: &mut Frame<'_>, index
         let header = Rect::new(parts.body.x, top, parts.body.w, app.combined_header(i));
         draw_section_header(app, frame, i, header, parts.body, false, &mut hits);
     }
+
+    let id = app.editor.documents[index].id;
+    super::caret::draw_sliding(app, frame, id, caret, animated);
 
     // 视口顶边所在那一段的段头已经滚出去时，贴在顶边，看得出正在看哪个文件。段头的那一行
     // 还没滚过顶边（顶边落在它上面的间隔里）时不贴：贴上的一份会和它本身叠在一起。
@@ -114,14 +123,15 @@ pub(in crate::view) fn draw_combined(app: &mut App, frame: &mut Frame<'_>, index
 /// [`draw_diff`]，不含标题栏、滚动条和吸顶的行）。
 ///
 /// 悬停在这一段的部件上时临时换成差异自己的悬停目标，展开按钮、追溯一格的高亮照常绘制。
+/// 返回这一段中播放移动动画的光标，以及这一段是否启用光标移动动画，由调用方在各段画完之后绘制。
 fn draw_section_body(
     app: &mut App,
     frame: &mut Frame<'_>,
     (index, section): (usize, usize),
     hits: &mut Vec<(Rect, DiffTarget)>,
-) {
+) -> (Option<super::caret::Sliding>, bool) {
     let Some(mut view) = app.editor.documents[index].diff.take() else {
-        return;
+        return (None, false);
     };
     let hovered = app.combined_tab().and_then(|t| t.hovered) == Some(section);
     let hover = app.pointer.hover;
@@ -140,7 +150,7 @@ fn draw_section_body(
         image::draw(app, frame, image, &parts, band, hits);
         app.pointer.hover = hover;
         app.editor.documents[index].diff = Some(view);
-        return;
+        return (None, false);
     }
     let visible = f64::from(parts.body.h / app.fonts.line_height);
     let scroll = Scroll {
@@ -164,6 +174,7 @@ fn draw_section_body(
     } else {
         edit.searched = None;
     }
+    edit.slide = super::caret::slide_key(app, &view, &edit);
     let id = app.editor.documents[index].id;
     let key = app
         .combined_tab()
@@ -179,19 +190,23 @@ fn draw_section_body(
             line_height: app.fonts.line_height,
         });
     let scroll = (scroll, shift.as_ref());
-    let drawn = draw_body(app, frame, &mut view, &parts, scroll, pos, &edit, hits);
+    let (drawn, caret) = draw_body(app, frame, &mut view, &parts, scroll, pos, &edit, hits);
     if let Some(key) = key {
         let blame = |side| crate::app::git::blame::BlameKey::Section(id, key, side);
         blame::draw(app, frame, (blame, &view), &parts, &drawn, hits);
     }
     hits.extend(split::hit(&parts));
     app.pointer.hover = hover;
+    let group = key.unwrap_or_default() as usize;
+    let animated = edit.slide.is_some();
+    let caret = super::caret::Sliding::new(&view, &parts, group, edit.slide, caret);
     app.editor.documents[index].diff = Some(view);
+    (caret, animated)
 }
 
 /// 绘制第 `i` 段的段头（在 `rect`，裁到 `clip`），排法同提交视图的文件行：左边是折叠箭头、
-/// 文件图标、文件名和所在目录，右边是增删行数（不显示内容时是原因）和状态字母；悬停时增删行数
-/// 左边出现「打开文件」和「在差异标签中打开」。`pinned` 为真时是吸顶的那一份，分隔线画在下面。
+/// 文件图标、文件名和所在目录，右边是「打开文件」「在差异标签中打开」、增删行数（不显示内容时
+/// 是原因）和状态字母。`pinned` 为真时是吸顶的那一份，分隔线画在下面。
 fn draw_section_header(
     app: &App,
     frame: &mut Frame<'_>,
@@ -240,7 +255,7 @@ fn draw_section_header(
     let name = (section.path.file_name())
         .map(|n| n.to_string_lossy().into_owned())
         .unwrap_or_default();
-    let x = draw_file_icon(frame, p, (rect.x + ICON_X, cy), &name, clip) + 8.0;
+    let x = draw_file_icon(frame, app, (rect.x + ICON_X, cy), &name, clip) + 8.0;
 
     // 右端自右向左：状态字母、删除和新增的行数（为 0 的不写），不显示内容时是原因。
     let small = app.fonts.ui_small;
@@ -269,20 +284,28 @@ fn draw_section_header(
         right -= STAT_GAP;
     }
     hits.push((rect.intersect(clip), CombinedHit::Header(i)));
-    // 悬停时的按钮在统计左边，统计的位置不随悬停变化。
-    if active {
-        let y = rect.y + (rect.h - BUTTON) / 2.0;
-        for hit in [CombinedHit::OpenDiff(i), CombinedHit::OpenFile(i)] {
-            let button = Rect::new(right - BUTTON, y, BUTTON, BUTTON);
-            right = button.x - 2.0;
-            draw_button(frame, p, button, clip, hovered(hit), false);
-            let color = if hovered(hit) { p.text } else { p.text_muted };
-            match hit {
-                CombinedHit::OpenFile(_) => icons::open_file(frame, center(button), color, clip),
-                _ => icons::external(frame, center(button), color, clip),
-            }
-            hits.push((button.intersect(clip), hit));
+    // 「打开文件」和「在差异标签中打开」常驻在统计左侧，静息时淡色、悬停时提亮。
+    let y = rect.y + (rect.h - BUTTON_SMALL) / 2.0;
+    right -= 2.0;
+    for hit in [CombinedHit::OpenDiff(i), CombinedHit::OpenFile(i)] {
+        if right - BUTTON_SMALL < x + 48.0 {
+            break;
         }
+        let button = Rect::new(right - BUTTON_SMALL, y, BUTTON_SMALL, BUTTON_SMALL);
+        right = button.x - BUTTON_GAP;
+        draw_button(frame, p, button, clip, hovered(hit), false);
+        let color = if hovered(hit) {
+            p.text
+        } else if active {
+            p.text_muted
+        } else {
+            p.text_dim
+        };
+        match hit {
+            CombinedHit::OpenFile(_) => icons::open_file(frame, center(button), color, clip),
+            _ => icons::split(frame, center(button), color, clip),
+        }
+        hits.push((button.intersect(clip), hit));
     }
 
     // 文件名，后面是仓库内的目录（淡色、小一号，过长时从中间截短）。
@@ -463,8 +486,8 @@ fn draw_combined_scrollbar(
 
 /// 在 `gap` 画两个文件之间的间隔：上下各一条分隔线，中间是 45° 的细斜线纹。
 ///
-/// 斜线逐条描、端点对齐到物理像素：每条形状相同，滚动时只取渲染器缓存的蒙版贴上，不逐像素
-/// 重新计算整条间隔。
+/// 斜线逐条或成对描、端点对齐到物理像素：每次形状相同，滚动时只取渲染器缓存的蒙版贴上，
+/// 不逐像素重新计算整条间隔。
 fn draw_gap(frame: &mut Frame<'_>, p: &Palette, gap: Rect, clip: Rect) {
     let clip = gap.intersect(clip);
     if clip.h <= 0.0 {
@@ -480,12 +503,24 @@ fn draw_gap(frame: &mut Frame<'_>, p: &Palette, gap: Rect, clip: Rect) {
     let (top, bottom) = (snap(gap.y), snap(gap.bottom()));
     let rise = bottom - top;
     let color = p.separator.alpha(p.separator.a * 0.8);
+    // 蒙版不超过渲染器的缓存上限（64 × 64 物理像素）时两条一起描，贴的次数减半。9 是线宽、
+    // 抗锯齿和取整占去的余量。
+    let paired = ((rise + HATCH) * scale + 9.0) * (rise * scale + 9.0) <= 64.0 * 64.0;
+    let mut held = None;
     let mut x = snap(gap.x - rise);
     while x < clip.right() {
         if x + rise > clip.x {
-            frame.stroke(&[Stroke::Line(x, bottom, x + rise, top)], 1.0, color, clip);
+            let line = Stroke::Line(x, bottom, x + rise, top);
+            match held.take() {
+                Some(previous) => frame.stroke(&[previous, line], 1.0, color, clip),
+                None if paired => held = Some(line),
+                None => frame.stroke(&[line], 1.0, color, clip),
+            }
         }
         x += HATCH;
+    }
+    if let Some(line) = held {
+        frame.stroke(&[line], 1.0, color, clip);
     }
     for y in [gap.y, gap.bottom() - 1.0] {
         frame.rect_clipped(Rect::new(gap.x, y, gap.w, 1.0), 0.0, p.separator, clip);

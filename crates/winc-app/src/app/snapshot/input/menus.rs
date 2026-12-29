@@ -325,6 +325,25 @@ fn the_tab_menu_renames_a_file_even_outside_the_open_folder() {
 }
 
 #[test]
+fn renaming_untitled_tab_updates_language_and_save_name() {
+    let mut app = App::for_test(
+        winc_editor::Editor::default(),
+        winc_config::Config::default(),
+    );
+    app.new_file();
+    let id = app.editor.active().unwrap().id;
+    app.open_tab_rename(id);
+    app.tabs.rename.as_mut().unwrap().1.set_text("probe_2486.c");
+    app.finish_tab_rename(true);
+
+    let doc = app.editor.document(id).unwrap();
+    assert!(doc.title.is_none());
+    assert_eq!(doc.untitled_name.as_deref(), Some("probe_2486.c"));
+    assert_eq!(doc.highlighter.language().id, "c");
+    assert_eq!(app.save_name(id), "probe_2486.c");
+}
+
+#[test]
 fn tab_context_menu_closes_others_right_and_saved() {
     let dir = search_folder("ctx-tabs");
     let mut app = app_with(&dir, false);
@@ -405,7 +424,7 @@ fn a_binary_file_can_be_reopened_with_an_encoding() {
     use winc_editor::encoding::CHOICES;
     let dir = sample_folder("reopen-binary-menu");
     let path = dir.join("wide.txt");
-    let wide: Vec<u8> = "中文 ok\n"
+    let wide: Vec<u8> = "中文文件内容\n"
         .encode_utf16()
         .flat_map(u16::to_le_bytes)
         .collect();
@@ -429,7 +448,7 @@ fn a_binary_file_can_be_reopened_with_an_encoding() {
     app.run_status_command(MenuCommand::ReopenEncoding(le), id);
     let doc = app.editor.active().unwrap();
     assert_eq!(doc.encoding, Encoding::Utf16Le);
-    assert_eq!(doc.text().rope().unwrap().to_string(), "中文 ok\n");
+    assert_eq!(doc.text().rope().unwrap().to_string(), "中文文件内容\n");
     assert!(doc.readonly_reason().is_none());
     let _ = std::fs::remove_dir_all(&dir);
 }
@@ -467,9 +486,10 @@ fn the_tab_limit_closes_the_least_recently_used_tabs() {
     app.frame.dirty = false;
     app.enforce_tab_limit();
     app.close_tabs(Vec::new());
-    app.request_close(crate::app::lifecycle::closing::CloseRequest::Tabs(vec![
-        DocumentId(u64::MAX),
-    ]));
+    app.request_close(crate::app::lifecycle::closing::CloseRequest::Tabs(
+        app.editor.panes.focused,
+        vec![DocumentId(u64::MAX)],
+    ));
     assert!(!app.frame.dirty);
     assert_eq!(names(&app).len(), 2);
 
@@ -484,4 +504,25 @@ fn the_tab_limit_closes_the_least_recently_used_tabs() {
     app.enforce_tab_limit();
     assert_eq!(names(&app).len(), 2);
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// 选中两个标签时比较它们未保存的内容，左右按标签顺序，与选中的先后无关。
+#[test]
+fn compare_selected_tabs_uses_unsaved_text_in_tab_order() {
+    let dir = sample_folder("tab-selection-compare");
+    let mut app = app_with(&dir.join("a.txt"), false);
+    app.run(Command::Insert("left edit\n".into()));
+    let left = app.editor.active().unwrap().id;
+    app.open_path(&dir.join("short.rs"));
+    app.run(Command::Insert("right edit\n".into()));
+    let right = app.editor.active().unwrap().id;
+    app.tabs.marked = vec![right, left];
+    app.open_context_menu(MenuTarget::Tab(left), (350.0, 24.0));
+    assert!(menu_commands(&app).contains(&(MenuCommand::CompareFiles, true)));
+    app.run_menu_command(MenuCommand::CompareFiles);
+    app.poll_file_compares();
+    let diff = app.editor.active().unwrap().diff.as_ref().unwrap();
+    assert!(diff.old.text.to_string().starts_with("left edit"));
+    assert!(diff.new.text.to_string().starts_with("right edit"));
+    std::fs::remove_dir_all(dir).unwrap();
 }

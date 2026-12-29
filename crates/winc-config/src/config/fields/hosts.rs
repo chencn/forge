@@ -1,5 +1,5 @@
 //! 各台远端主机的设置（`remote.hosts`）：按主机给出语言服务器和格式化命令、终端的 shell、环境
-//! 变量、服务程序的安装目录和连上后转发的端口。
+//! 变量、服务程序的安装目录、目录监视和连上后转发的端口。
 
 use super::*;
 
@@ -9,6 +9,7 @@ pub(in crate::config) const FIELDS: &[&str] = &[
     "shell",
     "env",
     "serverDir",
+    "watch",
     "forwardPorts",
 ];
 pub(in crate::config) const PORT_FIELDS: &[&str] = &["local", "remote"];
@@ -18,7 +19,8 @@ pub(in crate::config) const PORT_FIELDS: &[&str] = &["local", "remote"];
 ///
 /// 键去掉首尾空白后须是有效的连接目标（见 `winc_backend::Target`），去掉空白后相同的两个键只取
 /// 第一个。每一项可以写 `lspCommands`、`formatCommands`（读法同 `lsp.commands`、
-/// `format.commands`）、`shell`、`env` 和 `serverDir`。写错的部分略过，其余仍然生效。
+/// `format.commands`）、`shell`、`env`、`serverDir`、`watch` 和 `forwardPorts`。
+/// 写错的部分略过，其余仍然生效。
 pub(super) fn read_hosts(
     value: &Json,
     name: &str,
@@ -59,6 +61,7 @@ pub(super) fn read_hosts(
                 "shell" => read.shell = read_trimmed(value, &item, problems),
                 "env" => read.env = read_env(value, &item, problems),
                 "serverDir" => read.server_dir = read_trimmed(value, &item, problems),
+                "watch" => read.watch = read_bool(value, &item, problems),
                 "forwardPorts" => read.forward_ports = read_forward_ports(value, &item, problems),
                 _ => problems.unknown(
                     field,
@@ -206,6 +209,7 @@ pub(super) fn hosts_json(hosts: &BTreeMap<String, RemoteHost>) -> Option<Json> {
             (host.shell.clone()).map(|shell| ("shell", Json::String(shell))),
             env.map(|value| ("env", value)),
             (host.server_dir.clone()).map(|dir| ("serverDir", Json::String(dir))),
+            host.watch.map(|watch| ("watch", Json::Bool(watch))),
             (!host.forward_ports.is_empty())
                 .then(|| ("forwardPorts", forward_ports_json(&host.forward_ports))),
         ];

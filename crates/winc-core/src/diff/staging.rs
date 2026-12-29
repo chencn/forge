@@ -62,7 +62,22 @@ pub fn stage(
     hunk: &LineHunk,
     line: Option<StageLine>,
 ) -> String {
-    let unstaged = line_hunks_with(index, work, indent_heuristic);
+    if line.is_none()
+        && let Some(next) = replace_untouched(
+            [head, index, work],
+            (&hunk.old, &hunk.new),
+            indent_heuristic,
+        )
+    {
+        return next;
+    }
+    // 上次提交一侧的行在暂存区中的位置，已不在暂存区中时无需处理。
+    let old_at = match line {
+        Some(StageLine::Old(at)) => {
+            carried(&line_hunks_with(head, index, indent_heuristic), at, true)
+        }
+        _ => None,
+    };
     let all = |len: usize| (0..len).collect::<BTreeSet<usize>>();
     let pick = |h: &LineHunk| match line {
         None if touches(&h.new, &hunk.new) => Pick::Apply,
@@ -74,24 +89,21 @@ pub fn stage(
                 new,
             })
         }
-        Some(StageLine::Old(at)) => {
-            // 该行在暂存区中的位置；已不在暂存区中时无需处理。
-            match carried(&line_hunks_with(head, index, indent_heuristic), at, true) {
-                Some(at) if h.old.contains(&at) => {
-                    let mut old = all(h.old.len());
-                    old.remove(&(at - h.old.start));
-                    Pick::Lines(LineSet {
-                        old,
-                        new: all(h.new.len()),
-                    })
-                }
-                _ => Pick::Skip,
+        Some(StageLine::Old(_)) => match old_at {
+            Some(at) if h.old.contains(&at) => {
+                let mut old = all(h.old.len());
+                old.remove(&(at - h.old.start));
+                Pick::Lines(LineSet {
+                    old,
+                    new: all(h.new.len()),
+                })
             }
-        }
+            _ => Pick::Skip,
+        },
         _ => Pick::Skip,
     };
-    pick_changes(index, work, indent_heuristic, |_, old| {
-        (unstaged.iter().find(|h| h.old == old)).map_or(Pick::Skip, pick)
+    rebuild(index, work, false, indent_heuristic, |_, old, new| {
+        pick(&LineHunk { old, new })
     })
 }
 
@@ -106,7 +118,22 @@ pub fn unstage(
     hunk: &LineHunk,
     line: Option<StageLine>,
 ) -> String {
-    let staged = line_hunks_with(head, index, indent_heuristic);
+    if line.is_none()
+        && let Some(next) = replace_untouched(
+            [work, index, head],
+            (&hunk.new, &hunk.old),
+            indent_heuristic,
+        )
+    {
+        return next;
+    }
+    // 工作区一侧的行在暂存区中的位置，尚未进入暂存区时无需处理。
+    let new_at = match line {
+        Some(StageLine::New(at)) => {
+            carried(&line_hunks_with(index, work, indent_heuristic), at, false)
+        }
+        _ => None,
+    };
     let one = |at: usize| BTreeSet::from([at]);
     let pick = |h: &LineHunk| match line {
         None if touches(&h.old, &hunk.old) => Pick::Skip,
@@ -114,21 +141,48 @@ pub fn unstage(
             old: one(at - h.old.start),
             new: BTreeSet::new(),
         }),
-        Some(StageLine::New(at)) => {
-            // 该行在暂存区中的位置；尚未进入暂存区时无需处理。
-            match carried(&line_hunks_with(index, work, indent_heuristic), at, false) {
-                Some(at) if h.new.contains(&at) => Pick::Lines(LineSet {
-                    old: BTreeSet::new(),
-                    new: one(at - h.new.start),
-                }),
-                _ => Pick::Apply,
-            }
-        }
+        Some(StageLine::New(_)) => match new_at {
+            Some(at) if h.new.contains(&at) => Pick::Lines(LineSet {
+                old: BTreeSet::new(),
+                new: one(at - h.new.start),
+            }),
+            _ => Pick::Apply,
+        },
         _ => Pick::Apply,
     };
-    pick_changes(head, index, indent_heuristic, |_, old| {
-        (staged.iter().find(|h| h.old == old)).map_or(Pick::Apply, pick)
+    rebuild(head, index, false, indent_heuristic, |_, old, new| {
+        pick(&LineHunk { old, new })
     })
+}
+
+/// 把暂存区中对应 `from` 的行换成目标文本的 `to`，其余内容保持不变。取消暂存时交换源文本和目标
+/// 文本。
+///
+/// 暂存区与目标文本的差异可能把选中的一段和旁边的改动合成一段，因此按源文本中的位置替换。
+/// `from` 的行在暂存区中有改动时返回 `None`。
+fn replace_untouched(
+    [base, index, target]: [&str; 3],
+    (from, to): (&Range<usize>, &Range<usize>),
+    indent_heuristic: bool,
+) -> Option<String> {
+    let mapping = line_hunks_with(base, index, indent_heuristic);
+    // 两段都是插入时位置相同即为同一处，其余情况相接不算重叠。
+    if mapping.iter().any(|h| {
+        from.is_empty() && h.old == *from || h.old.start < from.end && from.start < h.old.end
+    }) {
+        return None;
+    }
+    let start = mapping
+        .iter()
+        .take_while(|h| h.old.end <= from.start)
+        .fold(from.start, |at, h| at + h.new.len() - h.old.len());
+    let (current, wanted) = (lines(index), lines(target));
+    let middle = wanted.get(to.clone())?;
+    let (before, after) = (current.get(..start)?, current.get(start + from.len()..)?);
+    // 只有文件的末行可以没有换行符，拼接后在中间时会与下一行连在一起。
+    let parts = [before, middle, after].concat();
+    let inner = &parts[..parts.len().saturating_sub(1)];
+    (inner.iter().all(|line| line.ends_with(['\n', '\r']))).then(|| parts.concat())
 }
 
 /// 返回在 `old` 上采纳 `old` 到 `new` 的一段改动 `hunk` 之后的文本，其余改动都不采纳；`line`
@@ -201,10 +255,9 @@ pub fn drop_hunk(
 
 /// 第 `line` 行是否落在 `hunks` 中某段改动的旧侧（`old` 为真）或新侧之内。
 fn covers(hunks: &[LineHunk], line: usize, old: bool) -> bool {
-    hunks.iter().any(|h| {
-        let range = if old { &h.old } else { &h.new };
-        range.contains(&line)
-    })
+    let range = |h: &LineHunk| if old { h.old.clone() } else { h.new.clone() };
+    let at = hunks.partition_point(|h| range(h).end <= line);
+    hunks.get(at).is_some_and(|h| range(h).start <= line)
 }
 
 /// 两个行区间是否属于同一处改动：都不为空时须有重叠；有一个为空（只是插入位置）时相接即可。
@@ -348,6 +401,26 @@ mod tests {
         );
         assert_eq!(stage(HEAD, index, work, true, &hunks[0], None), work);
         assert_eq!(unstage(HEAD, index, work, true, &hunks[0], None), HEAD);
+    }
+
+    #[test]
+    fn toggling_a_hunk_preserves_adjacent_index_changes() {
+        let head = "a\nb\nc\n";
+        // 只勾选一段改动。相邻行在暂存区中可能不同于上次提交和工作区。
+        for (work, before, after) in [
+            ("a\nB\nc\n", "A\nb\nc\n", "A\nB\nc\n"),
+            ("a\nB\nc\n", "a\nb\nC\n", "a\nB\nC\n"),
+            ("a\nB\nc\n", "a\nX\nb\nc\n", "a\nX\nB\nc\n"),
+            ("a\nB\nB2\nc\n", "A\nb\nC\n", "A\nB\nB2\nC\n"),
+            ("b\nc\n", "a\nB\nc\n", "B\nc\n"),
+            ("a\nb\nB2\nc\n", "a\nB\nc\n", "a\nB\nB2\nc\n"),
+        ] {
+            for indent in [false, true] {
+                let hunk = &line_hunks_with(head, work, indent)[0];
+                assert_eq!(stage(head, before, work, indent, hunk, None), after);
+                assert_eq!(unstage(head, after, work, indent, hunk, None), before);
+            }
+        }
     }
 
     #[test]

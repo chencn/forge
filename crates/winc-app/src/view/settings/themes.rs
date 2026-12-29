@@ -1,6 +1,6 @@
-//! 设置中的主题与图标网格及配色缩略图。
+//! 设置中的主题网格及配色缩略图。
 
-use winc_layout::{ICON_MARGIN, icon_thumb, icon_tile, theme_thumb, theme_tile};
+use winc_layout::{theme_thumb, theme_tile};
 
 use super::*;
 
@@ -68,46 +68,6 @@ pub(super) fn draw_theme_grid(app: &App, frame: &mut Frame<'_>, row: &SettingRow
         // 缩略图自带一圈很淡的边，和组底色相近的缩略图（深色放在深色上）也有清楚的轮廓。
         outline(frame, p.popup_border, thumb, THUMB_RADIUS, clip);
         draw_tile_label(app, frame, tile, thumb, theme.name(), selected, clip);
-    }
-}
-
-/// 绘制应用图标的各个款式：每个款式一个图标，下方是名称。
-///
-/// 图标按当前缩放从款式的 SVG 渲染，与屏幕像素一一对应，留存到关闭设置。选定的款式外圈是
-/// 2 像素的强调色，和图标之间隔一圈组底色；悬停的外圈是一道淡边。
-pub(super) fn draw_icon_grid(app: &mut App, frame: &mut Frame<'_>, row: &SettingRow, clip: Rect) {
-    let palette = std::sync::Arc::clone(&app.palette);
-    let chosen = app.app_icon();
-    for (i, icon) in winc_config::AppIcon::ALL.into_iter().enumerate() {
-        let tile = icon_tile(row.control, i);
-        if tile.inset(-3.0, -3.0).intersect(clip).h <= 0.0 {
-            continue;
-        }
-        let thumb = icon_thumb(tile);
-        let size = (thumb.w * frame.scale()).round() as u32;
-        let selected = chosen == icon;
-        let hovered = app.settings.hover == Some(SettingsPart::AppIcon(icon));
-        // 图标四周有透明边，圆环贴着可见的底板画。
-        let margin = thumb.w * ICON_MARGIN;
-        let body = thumb.inset(margin, margin);
-        let radius = body.w * 222.0 / 920.0;
-        draw_tile_ring(frame, &palette, body, radius, 3.0, selected, hovered, clip);
-        frame.pixels(
-            (thumb.x, thumb.y),
-            size,
-            size,
-            app.icon_thumb(i, size),
-            clip,
-        );
-        draw_tile_label(
-            app,
-            frame,
-            tile,
-            thumb,
-            winc_layout::app_icon_label(icon),
-            selected,
-            clip,
-        );
     }
 }
 

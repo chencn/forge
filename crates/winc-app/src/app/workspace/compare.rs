@@ -63,13 +63,24 @@ impl Default for FileCompares {
 /// 返回 `path` 的文本内容用于比较；文件过大、是二进制文件或读取失败时返回提示文字。
 ///
 /// 耗时与文件大小成正比；`path` 是虚拟路径时等待远端的应答，应在后台线程调用。
-fn read_for_compare(path: &Path) -> Result<String, String> {
+pub(in crate::app) fn read_for_compare(
+    path: &Path,
+    access: Option<&winc_backend::fs::FileAccess<'_>>,
+) -> Result<String, String> {
     let name = display_name(path);
-    // 先看大小：过大的文件不读进内存。
-    if winc_backend::fs::metadata(path).is_ok_and(|m| m.len > LARGE_FILE) {
-        return Err(t!("workspace-compare-too-large", name = name));
+    let bytes = match access {
+        Some(access) => access.transfer(path, None),
+        None => {
+            if winc_backend::fs::metadata(path).is_ok_and(|m| m.len > LARGE_FILE) {
+                return Err(t!("workspace-compare-too-large", name = name));
+            }
+            winc_backend::fs::read(path)
+        }
     }
-    let bytes = winc_backend::fs::read(path).map_err(|e| {
+    .map_err(|e| {
+        if e.kind() == std::io::ErrorKind::FileTooLarge {
+            return t!("workspace-compare-too-large", name = &*name);
+        }
         t!(
             "workspace-compare-read-failed",
             name = &*name,
@@ -86,29 +97,37 @@ fn read_for_compare(path: &Path) -> Result<String, String> {
 }
 
 /// 已打开的文档：（标识，版本号），以及它的内容。
-type OpenedText = ((DocumentId, u64), Rope);
+pub(in crate::app) type OpenedText = ((DocumentId, u64), Rope);
 
-/// 返回比较 `left` 与 `right` 的差异，两栏的标题为 `titles`；读取失败时返回
-/// 提示文字。
+/// 比较两侧文件，在读取之间及计算差异前检查请求是否已取消。
 ///
-/// `opened` 是已打开的文档的标识、版本和内容，比较它们而不读文件；其余一侧读取对应文件，
-/// 调用条件同 [`read_for_compare`]。
-fn compare_view(
+/// # Errors
+///
+/// 读取失败时返回说明，请求已取消时返回空串。
+pub(in crate::app) fn compare_view_cancellable(
     paths: [PathBuf; 2],
     titles: [String; 2],
     opened: [Option<OpenedText>; 2],
+    access: Option<&winc_backend::fs::FileAccess<'_>>,
     indent_heuristic: bool,
 ) -> Result<DiffView, String> {
+    let cancelled = || access.is_some_and(|access| (access.cancelled)());
     let versions = opened
         .each_ref()
         .map(|o| o.as_ref().map(|(version, _)| *version));
     let read = |opened: Option<OpenedText>, path: &Path| match opened {
         Some((_, text)) => Ok(text.to_string()),
-        None => read_for_compare(path),
+        None => read_for_compare(path, access),
     };
     let [old, new] = opened;
     let old = read(old, &paths[0])?;
+    if cancelled() {
+        return Err(String::new());
+    }
     let new = read(new, &paths[1])?;
+    if cancelled() {
+        return Err(String::new());
+    }
     let language = winc_syntax::detect(&display_name(&paths[1]));
     let [left_title, right_title] = titles;
     let mut view = DiffView::new_with(
@@ -126,7 +145,7 @@ fn compare_view(
 }
 
 /// 返回两侧名字为 `names` 的比较标签的标题，形式为「左 ↔ 右」。
-fn title_of([left, right]: &[String; 2]) -> String {
+pub(in crate::app) fn title_of([left, right]: &[String; 2]) -> String {
     format!("{left} ↔ {right}")
 }
 
@@ -141,8 +160,18 @@ impl App {
 
     /// 标签 `id` 的菜单中比较的几项：与当前标签比较（只有一个标签时没有；`id` 就是当前标签时不可用），
     /// 以及「与其他标签比较」子菜单，列出 `id` 和当前标签以外能比较的标签（没有时不出现）。
-    pub(in crate::app) fn compare_tab_entries(&self, id: DocumentId) -> Vec<MenuEntry> {
+    ///
+    /// `targets` 是菜单作用的标签的下标，正好是两个能比较的标签时，只有比较这两个标签的一项。
+    pub(in crate::app) fn compare_tab_entries(
+        &self,
+        id: DocumentId,
+        targets: &[usize],
+    ) -> Vec<MenuEntry> {
         let docs = self.editor.tabs();
+        if targets.len() == 2 && targets.iter().all(|&i| comparable(&docs[i])) {
+            let compare = MenuEntry::Item(MenuCommand::CompareFiles, true);
+            return vec![MenuEntry::Separator, compare];
+        }
         let active = self
             .editor
             .active()
@@ -253,7 +282,7 @@ impl App {
         let indent_heuristic = self.editor.diff_indent_heuristic;
         self.spawn_then(UserEvent::FilesCompared, move || {
             for (left, right, titles, paths, opened) in titled {
-                let view = compare_view(paths, titles, opened, indent_heuristic);
+                let view = compare_view_cancellable(paths, titles, opened, None, indent_heuristic);
                 let names = [&left, &right].map(|path| display_name(path).into_owned());
                 let compared = Compared {
                     origin,

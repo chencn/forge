@@ -52,15 +52,25 @@ pub(crate) fn joined_matches(
     if limit == 0 {
         return out;
     }
+    // 同一行有多处匹配时复用该行的结尾与行首缩进，避免在超长行上重复扫描换行符与前导空白。
+    let mut cached: Option<(usize, usize, usize)> = None;
     matcher.scan_joined(text, starts, |m| {
-        let line_end = memchr::memchr(b'\n', &text.as_bytes()[m.line_byte..])
-            .map_or(text.len(), |at| m.line_byte + at);
+        let (line_end, indent) = match cached {
+            Some((line_byte, end, indent)) if line_byte == m.line_byte => (end, indent),
+            _ => {
+                let end = memchr::memchr(b'\n', &text.as_bytes()[m.line_byte..])
+                    .map_or(text.len(), |at| m.line_byte + at);
+                let indent = line_indent(&text[m.line_byte..end]);
+                cached = Some((m.line_byte, end, indent));
+                (end, indent)
+            }
+        };
         let line = &text[m.line_byte..line_end];
         let (s, e) = (
             m.bytes.0 - m.line_byte,
             m.bytes.1.min(line_end) - m.line_byte,
         );
-        let (preview, highlight) = preview(line, s, e);
+        let (preview, highlight) = preview(line, indent, s, e);
         let start = starts[m.line];
         out.push(LineMatch {
             line: m.line,
@@ -111,14 +121,16 @@ pub(crate) fn collect(
     }
 
     // 把字节偏移换算为字符列。匹配按位置排序且互不重叠，从左到右增量计数即可，超长的行也
-    // 不会反复计数：`byte` 处的字符列是 `col`。
+    // 不会反复计数：`byte` 处的字符列是 `col`。行首缩进同样只在首次命中时计算一次。
     let bytes = line.as_bytes();
     let (mut byte, mut col) = (0, 0);
+    let mut indent = None;
 
     matcher.find_all(line, |s, e| {
         let start = col + count_chars(&bytes[byte..s]);
         (byte, col) = (e, start + count_chars(&bytes[s..e]));
-        let (preview, highlight) = preview(line, s, e);
+        let indent = *indent.get_or_insert_with(|| line_indent(line));
+        let (preview, highlight) = preview(line, indent, s, e);
         out.push(LineMatch {
             line: index,
             cols: start..col,
@@ -134,16 +146,21 @@ pub(crate) fn collect(
     })
 }
 
+/// 返回行首空白的字节数。
+fn line_indent(line: &str) -> usize {
+    line.len() - line.trim_start().len()
+}
+
 /// 返回匹配所在的预览文本，以及匹配在预览中的字节范围。
 ///
-/// `start`、`end` 是匹配在 `line` 中的字节范围。预览去掉行首空白；匹配之前超过
-/// [`PREVIEW_BEFORE`] 个字符时截去前面的部分并以「…」代替；总长有上限（[`PREVIEW_CHARS`]）。
+/// `indent` 是 `line` 行首空白的字节数，`start`、`end` 是匹配在 `line` 中的字节范围。预览去掉
+/// 行首空白；匹配之前超过 [`PREVIEW_BEFORE`] 个字符时截去前面的部分并以「…」代替；总长有上限
+/// （[`PREVIEW_CHARS`]）。
 ///
 /// # Panics
 ///
 /// `start` 或 `end` 不在 `line` 的字符边界上时 panic。
-fn preview(line: &str, start: usize, end: usize) -> (String, Range<usize>) {
-    let indent = line.len() - line.trim_start().len();
+fn preview(line: &str, indent: usize, start: usize, end: usize) -> (String, Range<usize>) {
     let start = start.max(indent);
     let end = end.max(start);
 

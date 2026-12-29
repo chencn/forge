@@ -50,6 +50,7 @@ impl App {
                 AuxTab::Outline => Some(AuxKind::Outline),
                 AuxTab::Debug | AuxTab::Problems => None,
                 AuxTab::Result(tab) => self.saved_result_kind(tab),
+                AuxTab::Page(_) => None,
             });
             AuxPanel {
                 open: state.open,
@@ -63,8 +64,6 @@ impl App {
             bookmarks: bookmarks.then(|| self.pinned_bookmarks_file()).flatten(),
             bottom: panel(false),
             right: panel(true),
-            height: self.terminal.height,
-            width: self.terminal.width,
             tabs,
         })
     }
@@ -111,29 +110,26 @@ impl App {
                     AuxTab::Outline => Some(AuxKind::Outline),
                     AuxTab::Debug | AuxTab::Problems => None,
                     AuxTab::Result(tab) => self.saved_result_kind(tab),
+                    AuxTab::Page(_) => None,
                 };
                 kind.is_some() && kind == panel.shown
             });
             let shown = saved.or(spare);
+            if dock == Dock::Primary {
+                self.hide_dock_page();
+            }
             match shown {
                 Some(AuxTab::Outline) => self.panels.outline.in_panel = true,
                 Some(AuxTab::Debug) => self.debug.panel.in_panel = true,
                 Some(AuxTab::Problems) => self.lsp.panel.in_panel = true,
                 Some(AuxTab::Result(tab)) => self.show_restored_result(tab),
+                Some(AuxTab::Page(doc)) => self.select_dock_page(Some(doc)),
                 None => {}
             }
             self.ensure_terminal_dock_group(dock);
             self.terminal.dock_mut(dock).maximized = panel.maximized;
             self.set_dock_open(dock, panel.open);
             self.terminal.dock_mut(dock).motion = None;
-        }
-        if let Some(session) = session {
-            if session.height > 0.0 {
-                self.terminal.height = session.height;
-            }
-            if session.width > 0.0 {
-                self.terminal.width = session.width;
-            }
         }
         // 现场里记成开着的空面板不打开；上一个目录的辅助标签关掉后空了的面板收起。
         self.collapse_empty_docks(false);

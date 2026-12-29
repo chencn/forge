@@ -7,6 +7,7 @@ use std::borrow::Cow;
 use super::popover::{EDGE, PAD_X, RULE_GAP, edge_above, edge_below, pad_y, rule_y, text_box};
 use super::popup_menu::SEPARATOR_INSET;
 use super::*;
+use crate::app::animation::TipIcon;
 use crate::app::git::blame::BlameCardHit;
 use crate::app::lsp::hover::{HoverLine, TipKey, TipLayout, TipRow};
 use crate::app::lsp::tip::{TextMap, TipCard, TipHit, TipSection, TipSource, TipSpan};
@@ -17,6 +18,10 @@ use crate::app::{COMMIT_ROW, CommitTarget, HistoryTarget, ResultRow};
 /// 鼠标在按钮上停留满 `TOOLTIP_DELAY`（500 毫秒）才显示，避免鼠标扫过时闪现。提示位于按钮
 /// 下方并水平居中；下方放不下时（状态栏上的按钮）改在上方；概览标尺上的提示位于标尺左侧。
 pub(super) fn draw_tooltip(app: &mut App, frame: &mut Frame<'_>) {
+    // 菜单打开时不绘制悬停提示，避免盖在菜单后方或与菜单重叠。
+    if app.popup().is_some() || app.overlays.has_native_menu() {
+        return;
+    }
     // 停留时间不足时不拼接提示文字，也不查找命中框。
     let delay = app.tooltip_delay();
     let rested = app
@@ -76,8 +81,9 @@ pub(super) fn draw_tooltip(app: &mut App, frame: &mut Frame<'_>) {
         return;
     }
     // 鼠标刚离开的提示在原处淡出。
-    if let Some((button, label, place, clock)) = &app.overlays.tooltip.leaving {
-        draw_tip(app, frame, (*button, label, *place), clock.fade_out());
+    if let Some((button, label, place, clock, icon)) = &app.overlays.tooltip.leaving {
+        let tip = (*button, label.as_str(), *place);
+        draw_tip(app, frame, tip, icon.as_ref(), clock.fade_out());
     }
     if !rested {
         return;
@@ -92,6 +98,7 @@ pub(super) fn draw_tooltip(app: &mut App, frame: &mut Frame<'_>) {
         .or_else(|| workspace::search_dialog::tooltip(app, frame))
         .or_else(|| git_tip(app))
         .or_else(|| button_tip(app))
+        .or_else(|| app.page_tip().map(|(rect, tip)| (rect, tip.to_string())))
         .or_else(|| link_tip(app))
         .or_else(|| log_tip(app))
         .or_else(|| app.hits.name_tip.clone())
@@ -116,6 +123,9 @@ pub(super) fn draw_tooltip(app: &mut App, frame: &mut Frame<'_>) {
         | Hover::Commit(CommitTarget::File(_) | CommitTarget::Dir(_) | CommitTarget::Sticky(..)) => {
             TipPlace::Pointer
         }
+        Hover::PluginPage(index) if app.page_tree_row(index, app.mouse()).is_some() => {
+            TipPlace::Pointer
+        }
         _ => TipPlace::Below,
     };
     let blame = match app.pointer.hover {
@@ -132,8 +142,12 @@ pub(super) fn draw_tooltip(app: &mut App, frame: &mut Frame<'_>) {
         (None, _) => (button, place),
     };
     let preview = blame.map(|line| app.inline_blame_preview(line));
+    let icon = match app.pointer.hover {
+        Hover::PluginNote(key) => app.plugin_note_tip_icon(key),
+        _ => None,
+    };
     let (card, open) = frame.with_opacity(app.tooltip_opacity(), |frame| {
-        draw_tip_card(app, frame, button, &label, place, preview)
+        draw_tip_card(app, frame, button, &label, place, (icon.as_ref(), preview))
     });
     if let (Some(line), Some(open)) = (blame, open) {
         let (top, bottom) = match card.y >= button.bottom() {
@@ -149,7 +163,7 @@ pub(super) fn draw_tooltip(app: &mut App, frame: &mut Frame<'_>) {
             open,
         });
     }
-    *app.overlays.tooltip.last.borrow_mut() = Some((button, label, place));
+    *app.overlays.tooltip.last.borrow_mut() = Some((button, label, place, icon));
 }
 
 /// 用提示框显示长名称时，把本帧本应展开全名的行改记为提示，不再展开。
@@ -629,11 +643,12 @@ fn draw_tip(
     app: &App,
     frame: &mut Frame<'_>,
     tip: (Rect, &str, crate::app::animation::TipPlace),
+    icon: Option<&TipIcon>,
     opacity: f32,
 ) {
     let (button, label, place) = tip;
     frame.with_opacity(opacity, |frame| {
-        draw_tip_card(app, frame, button, label, place, None);
+        draw_tip_card(app, frame, button, label, place, (icon, None));
     });
 }
 
@@ -645,18 +660,21 @@ pub(super) fn draw_instant_tip(app: &App, frame: &mut Frame<'_>, anchor: Rect, l
         anchor,
         label,
         crate::app::animation::TipPlace::Below,
-        None,
+        (None, None),
     );
 }
 
-/// 绘制一张常规悬停提示。
+/// 绘制一张常规悬停提示，给出 `icon` 时画在第一行文字之前。
 fn draw_tip_card(
     app: &App,
     frame: &mut Frame<'_>,
     button: Rect,
     label: &str,
     place: crate::app::animation::TipPlace,
-    blame: Option<Option<winc_editor::git::BlamePreview<'_>>>,
+    (icon, blame): (
+        Option<&TipIcon>,
+        Option<Option<winc_editor::git::BlamePreview<'_>>>,
+    ),
 ) -> (Rect, Option<Rect>) {
     let p = &*app.palette;
     // 提示分「名称   快捷键」两栏，快捷键以淡色显示在右侧，两栏间距至少 16 逻辑像素。含 `\n` 时
@@ -676,7 +694,8 @@ fn draw_tip_card(
     // 提示宽度不超过 `TOOLTIP_MAX_WIDTH`，也不超出窗口（左右各留 4 逻辑像素边距）；
     // 文字区再减去左右各 10 逻辑像素的内边距。
     let max_width = TOOLTIP_MAX_WIDTH.min(app.layout.window.w - 8.0);
-    let room = max_width - 20.0;
+    let icon_w = if icon.is_some() { TIP_ICON } else { 0.0 };
+    let room = max_width - 20.0 - icon_w;
     let lines = tip_lines(name, room, key_w, |piece| {
         frame.measure(Font::ui(size), piece)
     });
@@ -687,7 +706,7 @@ fn draw_tip_card(
     // 行尾追溯卡片在提交信息下面还有改动预览和「查看提交」。
     let section = blame.map(|preview| blame::Section::new(app, frame, preview, room));
     let (extra_w, extra_h) = section.as_ref().map_or((0.0, 0.0), |s| (s.width, s.height));
-    let width = ((name_w + key_w).max(extra_w) + 20.0).min(max_width);
+    let width = ((icon_w + name_w + key_w).max(extra_w) + 20.0).min(max_width);
     // 单行高 26 逻辑像素，每多一行增加 18。
     let height = 8.0 + TIP_LINE * lines.len() as f32 + extra_h;
     let rect = tip_rect(
@@ -702,7 +721,12 @@ fn draw_tip_card(
     for (i, &(line, body)) in lines.iter().enumerate() {
         let row = tip_row(rect, i);
         let color = if body { p.text } else { p.text_dim };
-        ui_text_small(frame, app, rect.x + 10.0, row, line, color, rect);
+        ui_text_small(frame, app, rect.x + 10.0 + icon_w, row, line, color, rect);
+    }
+    if let Some((symbol, color)) = icon {
+        let row = tip_row(rect, 0);
+        let center = (rect.x + 10.0 + 7.0, row.y + row.h / 2.0);
+        app.draw_page_tab_symbol(frame, symbol, center, *color, rect);
     }
     let open = section.map(|s| s.draw(app, frame, rect, tip_row(rect, lines.len()).y));
     if let Some(key) = key {
@@ -724,6 +748,9 @@ fn draw_tip_card(
 ///
 /// 容纳小号界面字体和等宽说明文字，同时让多行说明保持紧凑。
 pub(in crate::view) const TIP_LINE: f32 = 18.0;
+
+/// 悬停提示中图标左边缘到文字左边缘的距离（逻辑像素）。
+const TIP_ICON: f32 = 20.0;
 
 /// 返回一张提示卡中指定行的文字区域。
 fn tip_row(card: Rect, line: usize) -> Rect {
@@ -901,7 +928,11 @@ fn draw_language_tip(
     }
     let view_h = layout.height.min(max_h);
     let width = (layout.width + 2.0 * PAD_X).min(max_width).ceil();
-    let rect = language_rect(app, anchor, above, (width, 2.0 * pad_y + view_h));
+    let size = (width, 2.0 * pad_y + view_h);
+    let rect = match signature.then_some(app.hits.suggest_card).flatten() {
+        Some(suggest) => signature_rect(app, anchor, suggest, size),
+        None => language_rect(app, anchor, above, size),
+    };
     let view = Rect::new(rect.x, rect.y + pad_y, rect.w, view_h);
     let hit = TipHit {
         card,
@@ -1046,9 +1077,41 @@ pub(in crate::view) fn language_rect(
         _ if anchor.y - bounds.y > bounds.bottom() - anchor.bottom() => up,
         _ => down,
     };
+    Rect::new(language_x(app, anchor, w), y.round(), w, h)
+}
+
+/// 补全列表 `suggest` 同时打开时计算签名帮助卡片的位置，避开补全列表所在一侧，避免两张卡片重叠。
+fn signature_rect(app: &App, anchor: Rect, suggest: Rect, (w, h): (f32, f32)) -> Rect {
+    let bounds = app.layout.text;
+    let y = if suggest.y >= anchor.y {
+        let up = edge_above(anchor.y) - h;
+        if up - EDGE >= bounds.y {
+            up
+        } else {
+            let below_suggest = edge_below(suggest.bottom());
+            if below_suggest + h + EDGE <= bounds.bottom() {
+                below_suggest
+            } else {
+                up.max(bounds.y + EDGE)
+            }
+        }
+    } else {
+        let down = edge_below(anchor.bottom());
+        let above_suggest = edge_above(suggest.y) - h;
+        if down + h + EDGE <= bounds.bottom() {
+            down
+        } else if above_suggest - EDGE >= bounds.y {
+            above_suggest
+        } else {
+            down.min(bounds.bottom() - h - EDGE)
+        }
+    };
+    Rect::new(language_x(app, anchor, w), y.round(), w, h)
+}
+
+fn language_x(app: &App, anchor: Rect, w: f32) -> f32 {
     let right = (app.layout.window.right() - w - 4.0).max(4.0);
-    let x = (anchor.x - PAD_X).clamp(4.0, right).round();
-    Rect::new(x, y.round(), w, h)
+    (anchor.x - PAD_X).clamp(4.0, right).round()
 }
 
 /// 返回说明中一行使用的字体：代码行为等宽字体，其余为界面字体；`size` 为字号（逻辑像素）。

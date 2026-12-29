@@ -274,23 +274,69 @@ fn shifting_a_list_preserves_blank_lines_and_selection_history() {
 
 #[test]
 fn pinned_toc_prevents_wide_table_left_bleed() {
-    let md = "# Heading 1\n\n## Heading 2\n\n| A | B | C | D | E | F |\n| --- | --- | --- | --- | --- | --- |\n| 1111111111 | 2222222222 | 3333333333 | 4444444444 | 5555555555 | 6666666666 |\n";
+    let md = "---\nname: agent\ndescription: A long YAML front matter value that renders as a wide metadata table at the top of the document.\n---\n\n# Heading 1\n\n## Heading 2\n\n| A | B | C | D | E | F |\n| --- | --- | --- | --- | --- | --- |\n| 1111111111 | 2222222222 | 3333333333 | 4444444444 | 5555555555 | 6666666666 |\n";
     let (mut app, dir) = live_doc("md-pinned-toc-bleed", md);
     app.panels.sidebar.visible = false;
     app.config.markdown_line_numbers = Some(false);
 
-    // 未钉住目录时，宽表格可向两侧留白延伸。
+    // 关闭大纲指示条且无行号、块手柄时，宽表格与 YAML 头信息表格可向两侧留白延伸。
+    app.config.markdown_outline = Some(false);
     app.state.markdown_toc_pinned = false;
     paint(&mut app);
     let bleed = app.preview.markdown.layout.as_ref().unwrap().key.bleed;
     assert!(bleed.0 > 0.0 && bleed.1 > 0.0);
 
-    // 钉住目录后，目录紧贴正文左侧，宽表格不再向左延伸以免与目录重叠，右侧仍可延伸。
+    // 显示大纲指示条（无论是否钉住目录）时，指示条紧贴正文左侧，表格不再向左延伸以免重叠，右侧仍可延伸。
+    app.config.markdown_outline = None;
+    paint(&mut app);
+    let bleed = app.preview.markdown.layout.as_ref().unwrap().key.bleed;
+    assert_eq!(bleed.0, 0.0);
+    assert!(bleed.1 > 0.0);
+
     app.state.markdown_toc_pinned = true;
     paint(&mut app);
     let bleed = app.preview.markdown.layout.as_ref().unwrap().key.bleed;
     assert_eq!(bleed.0, 0.0);
     assert!(bleed.1 > 0.0);
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// 宽于预览区域的图：全屏按钮在露出的部分内。全屏查看时按住主修饰键滚动缩放图，不改变字号。
+#[test]
+fn a_wide_diagram_opens_and_zooms_in_the_full_view() {
+    use crate::app::preview::markdown::laid::EXPAND;
+    use winit::event::TouchPhase;
+
+    let row: String = (0..24)
+        .map(|i| format!("  A{i}[Node number {i}] --> A{}\n", i + 1))
+        .collect();
+    let md = format!("# T\n\n```mermaid\nflowchart LR\n{row}```\n");
+    let (mut app, dir) = live_doc("md-wide-diagram", &md);
+    let area = app.preview.markdown.area;
+    let diagram = app.hits.markdown_codes[0];
+    assert!(diagram.right() > area.right());
+    app.pointer.mouse = (area.x + area.w / 2.0, diagram.y + 10.0);
+    paint(&mut app);
+    let button = (app.hits.markdown_links.iter())
+        .find(|(_, url, ..)| url.as_str() == EXPAND)
+        .unwrap()
+        .0;
+    assert!(button.x >= area.x && button.right() <= area.right());
+
+    click(&mut app, (button.x + 14.0, button.y + 14.0));
+    paint(&mut app);
+    let zoom = |app: &App| app.preview.markdown.diagram.as_ref().unwrap().zoom;
+    let (before, size) = (zoom(&app), app.config.markdown_size);
+    app.pointer.mouse = (area.x + area.w / 2.0, area.y + area.h / 2.0);
+    app.pointer.modifiers = if cfg!(target_os = "macos") {
+        ModifiersState::SUPER
+    } else {
+        ModifiersState::CONTROL
+    };
+    app.on_wheel_event(MouseScrollDelta::LineDelta(0.0, 1.0), TouchPhase::Moved);
+    assert_ne!(zoom(&app), before);
+    assert_eq!(app.config.markdown_size, size);
 
     let _ = std::fs::remove_dir_all(&dir);
 }

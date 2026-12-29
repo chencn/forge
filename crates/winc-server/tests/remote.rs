@@ -748,7 +748,8 @@ fn the_server_watches_a_folder_and_reports_changes() {
     // 服务进程以 `watch <目录>` 再次运行自身；先报告开始监视，再逐条报告发生变化的路径。
     let watch = remote::Exec::this_server()
         .arg("watch")
-        .arg(dir.as_os_str().as_bytes());
+        .arg(dir.as_os_str().as_bytes())
+        .keep_stdin();
     let running = remote::spawn(&far, &watch).unwrap();
     let stopper = running.stopper();
     let mut messages = BufReader::new(running).split(0).map(Result::unwrap);

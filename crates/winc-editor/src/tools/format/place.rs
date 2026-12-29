@@ -19,31 +19,23 @@ pub enum ToolPlace {
     /// 本机。
     #[default]
     Local,
-    /// WSL 发行版，参数为发行版名称。
-    Wsl(String),
-    /// 经 SSH 连接的远端主机。
+    /// 经连接的远端主机（SSH、Docker 或 WSL）。
     Remote(Target),
 }
 
 impl ToolPlace {
     /// 返回格式化 `file` 时工具运行的位置；只看路径，不访问磁盘。
     pub fn of(file: &Path) -> Self {
-        if let Some(at) = winc_backend::locate(file) {
-            return Self::Remote(at.target);
-        }
-        match crate::wsl::locate_here(file) {
-            Some(at) => Self::Wsl(at.distro),
+        match winc_backend::locate(file) {
+            Some(at) => Self::Remote(at.target),
             None => Self::Local,
         }
     }
 
-    /// 是否与 `other` 是同一位置：发行版名称不区分大小写。
+    /// 是否与 `other` 是同一位置。
     #[must_use]
     pub fn same(&self, other: &Self) -> bool {
-        match (self, other) {
-            (Self::Wsl(a), Self::Wsl(b)) => a.eq_ignore_ascii_case(b),
-            _ => self == other,
-        }
+        self == other
     }
 
     /// 是否为 Windows 远端主机：命令中的路径按 Windows 写法解释。
@@ -62,9 +54,6 @@ impl ToolPlace {
         let windows = exact || self.windows();
         let absolute = match self {
             Self::Local => (windows || name.contains('/')) && Path::new(name).is_absolute(),
-            Self::Wsl(_) => {
-                name.starts_with('/') || crate::wsl::locate_here(Path::new(name)).is_some()
-            }
             Self::Remote(_) => {
                 name.starts_with('/') || windows && host_path::from_windows_text(name).is_some()
             }
@@ -72,7 +61,9 @@ impl ToolPlace {
         if absolute {
             return Some(Program::Path(PathBuf::from(name)));
         }
-        if !name.contains('/') && !(windows && name.contains('\\')) {
+        // 本机 Windows 上没有 `/` 的绝对路径仍在 `PATH` 中查找，由查找补全扩展名。
+        let backslash = windows || self.windows_programs() && !Path::new(name).is_absolute();
+        if !name.contains('/') && !(backslash && name.contains('\\')) {
             return None;
         }
         let path = match self {
@@ -91,17 +82,17 @@ impl ToolPlace {
     ///
     /// 外层 `None` 表示无法检查，内层 `None` 表示不存在、不能运行或不在该位置上。本机以外的
     /// 位置要访问文件，在后台线程上调用。
-    pub(super) fn locate_path(&self, file: &Path, path: &Path) -> Option<Option<PathBuf>> {
+    pub(super) fn locate_path(&self, path: &Path) -> Option<Option<PathBuf>> {
         if *self == Self::Local {
             return Some(is_executable(path).then(|| path.to_path_buf()));
         }
-        self.check_path(file, path, Metadata::is_executable)
+        self.check_path(path, Metadata::is_executable)
     }
 
-    /// 检查该位置上的路径 `path` 是否存在且是文件，`file` 是该位置上的任一路径。外层 `None`
-    /// 表示无法检查。要访问文件，在后台线程上调用。
-    pub(super) fn has_file(&self, file: &Path, path: &Path) -> Option<bool> {
-        let found = self.check_path(file, path, Metadata::is_file)?;
+    /// 检查该位置上的路径 `path` 是否存在且是文件。外层 `None` 表示无法检查。要访问文件，在后台
+    /// 线程上调用。
+    pub(super) fn has_file(&self, path: &Path) -> Option<bool> {
+        let found = self.check_path(path, Metadata::is_file)?;
         Some(found.is_some())
     }
 
@@ -109,27 +100,11 @@ impl ToolPlace {
     /// [`ToolPlace::locate_path`]。
     fn check_path(
         &self,
-        file: &Path,
         path: &Path,
         accept: impl Fn(&Metadata) -> bool,
     ) -> Option<Option<PathBuf>> {
         let (access, native) = match self {
             Self::Local => (path.to_path_buf(), path.to_path_buf()),
-            Self::Wsl(distro) => {
-                let at = crate::wsl::locate_here(file)?;
-                if let Some(tool) = crate::wsl::locate_here(path) {
-                    if !tool.distro.eq_ignore_ascii_case(distro) {
-                        return Some(None);
-                    }
-                    (path.to_path_buf(), PathBuf::from(tool.path))
-                } else {
-                    let text = path.to_str()?;
-                    if !text.starts_with('/') {
-                        return Some(None);
-                    }
-                    (at.windows_path(text), path.to_path_buf())
-                }
-            }
             Self::Remote(target) => {
                 let windows = winc_backend::remote::host(target)?.is_windows();
                 let wire = if let Some(at) = winc_backend::locate(path) {
@@ -215,7 +190,7 @@ impl Formatter {
     }
 
     /// 丢弃查到的结果（见 [`Formatter::forget_tools`]），并让 `place` 重新取得查找程序所用的
-    /// `PATH`：本机重新运行登录 shell，WSL 发行版和远端主机忘记记下的登录 `PATH`。用于安装
+    /// `PATH`：本机重新运行登录 shell，WSL 发行版和远端主机忘记记下的登录环境。用于安装
     /// 程序之后。
     ///
     /// 本机要运行登录 shell，其他位置在下一次查找时才查询，应在后台线程调用。Windows 远端主机
@@ -224,8 +199,7 @@ impl Formatter {
         self.forget_tools();
         match place {
             ToolPlace::Local => self.0.shell.refresh(),
-            ToolPlace::Wsl(distro) => crate::wsl::forget_login_path(distro),
-            ToolPlace::Remote(target) => crate::remote_env::forget_login_path(target),
+            ToolPlace::Remote(target) => crate::remote_env::forget_login_env(target),
         }
     }
 
@@ -301,10 +275,6 @@ impl Formatter {
             ToolPlace::Local => {
                 let found = |name: &String| self.in_path(name).or_else(|| self.xcrun(name));
                 Some(names.iter().map(found).collect())
-            }
-            ToolPlace::Wsl(distro) => {
-                let path = crate::wsl::login_path(distro);
-                crate::wsl::find_programs(distro, path.as_deref(), names)
             }
             ToolPlace::Remote(target) => crate::remote_env::find_programs(target, names),
         }

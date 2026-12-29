@@ -1,7 +1,7 @@
 //! `winc plugin pack`：检查插件目录，没有错误时把插件可用的文件写成可安装的 zip 压缩包。
 //!
-//! 包中只有 `plugin.json`、`locales/` 中的语言文件、清单引用的文件（包括命令、列出候选值的
-//! 命令和进程权限以 `${plugin:dir}/` 引用的文件）、顶层的 `OVERVIEW.md` 与
+//! 包中只有 `plugin.json`、`locales/` 中的语言文件、清单引用的文件（包括主进程入口、命令、
+//! 列出候选值的命令和进程权限以 `${plugin:dir}/` 引用的文件）、顶层的 `OVERVIEW.md` 与
 //! `OVERVIEW.<语言>.md`（例如 `OVERVIEW.zh-CN.md`），以及顶层以 `README`、`CHANGELOG`、
 //! `LICENSE` 开头的文件，都位于包的根目录。以点号开头的文件、符号链接及其后的文件不打包。
 //! 条目按路径排序，修改时间固定，相同的文件总是得到相同的压缩包。
@@ -47,7 +47,7 @@ pub(super) fn run(
         || PathBuf::from(format!("{}-{}.zip", plugin.id, plugin.version)),
         Path::to_path_buf,
     );
-    let packed = files(&report.root, plugin).and_then(|names| {
+    let packed = files(&report.root, plugin, &report.commands).and_then(|names| {
         let bytes = archive(&report.root, &names)?;
         fs::write(&output, &bytes).map_err(|error| {
             let path = output.display().to_string();
@@ -81,7 +81,7 @@ pub(super) fn run(
 /// # Errors
 ///
 /// 清单引用的文件无法打包、两个路径仅大小写不同或目录无法读取时返回说明。
-fn files(root: &Path, plugin: &Plugin) -> Result<Vec<String>, String> {
+fn files(root: &Path, plugin: &Plugin, commands: &[PathBuf]) -> Result<Vec<String>, String> {
     let mut names = BTreeSet::from([MANIFEST_FILE.to_owned()]);
     for name in plain_files(root)? {
         let upper = name.to_ascii_uppercase();
@@ -100,13 +100,13 @@ fn files(root: &Path, plugin: &Plugin) -> Result<Vec<String>, String> {
     // 清单直接引用的须是可打包的普通文件；命令引用的真实目录跳过不打包，其余须是可打包的普通文件。
     for path in referenced(plugin) {
         let name = path.to_string_lossy().replace('\\', "/");
-        if classify(root, path) != PackEntry::File {
+        if !regular_file(root, path) {
             return Err(t!("cmd-cli-plugin-pack-unpackable", file = name));
         }
         names.insert(name);
     }
-    for path in plugin.command_files() {
-        match classify(root, &path) {
+    for path in commands {
+        match classify(root, path) {
             PackEntry::File => {
                 names.insert(path.to_string_lossy().replace('\\', "/"));
             }
@@ -160,8 +160,15 @@ enum PackEntry {
     Unpackable,
 }
 
-/// 检查 `root` 之下的 `path`：每一段都不以点号开头，途经的都是真实目录而非符号链接，
-/// 区分末端是普通文件、真实目录还是不可打包。
+pub(super) fn directory(root: &Path, path: &Path) -> bool {
+    classify(root, path) == PackEntry::Dir
+}
+
+pub(super) fn regular_file(root: &Path, path: &Path) -> bool {
+    classify(root, path) == PackEntry::File
+}
+
+/// 路径的每一段都不能以点号开头，途经的都是真实目录而非符号链接。
 fn classify(root: &Path, path: &Path) -> PackEntry {
     let mut current = root.to_path_buf();
     let mut parts = path.components().peekable();

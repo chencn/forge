@@ -442,6 +442,8 @@ pub enum Action {
     RepeatSubstituteAll,
     /// `gd`：转到光标处名字的定义。
     Definition,
+    /// `grn`：重命名光标处的名字。
+    Rename,
     /// `g/`：在打开的目录中查找。
     SearchFiles,
     /// `gf`：打开光标处的路径。
@@ -468,7 +470,7 @@ pub enum Action {
     Later,
     /// `Q`：进入 Ex 模式。
     ExMode,
-    /// `K`：查询光标处的关键字。
+    /// `K`、`gh`：查询光标处的关键字。
     Keyword,
     /// `U`：撤销最近对一行的全部修改。
     UndoLine,

@@ -33,6 +33,13 @@ pub(crate) struct SwitchList {
     held: ModifiersState,
 }
 
+impl TabSwitch {
+    /// 返回各文档最近一次成为当前标签页的先后，最近的在前，其中可能有已关闭的文档。
+    pub(in crate::app) fn recent(&self) -> &[DocumentId] {
+        &self.recent
+    }
+}
+
 impl App {
     /// 记下当前标签页为最近使用的；列表打开期间不记录，选择过程不改变顺序。
     ///

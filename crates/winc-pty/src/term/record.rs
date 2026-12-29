@@ -3,7 +3,7 @@
 
 use super::Terminal;
 use super::perform::sgr_params;
-use super::width::char_width;
+use super::width::cells;
 use crate::protocol::{Attrs, Line, Marks, Style};
 
 /// 最多保存的行数（行）：主屏幕连同回滚缓冲末尾的这些行。
@@ -59,20 +59,21 @@ fn line_bytes(line: &Line) -> String {
     let mut runs = line.runs.iter().peekable();
     let (mut pen, mut style) = (Style::default(), Style::default());
     let mut col = 0;
-    for c in line.text.chars() {
-        while let Some(run) = runs.next_if(|run| usize::from(run.start) <= col) {
-            style = Style {
-                link: 0,
-                ..run.style
-            };
+    for (c, width) in cells(&line.text) {
+        // 不占格的字符跟着前一个字符的样式。
+        if width > 0 {
+            while let Some(run) = runs.next_if(|run| usize::from(run.start) <= col) {
+                style = Style {
+                    link: 0,
+                    ..run.style
+                };
+            }
+            col += width;
         }
-        let width = char_width(c);
-        col += width;
         if style.attrs.has(Attrs::FILLER) {
             continue;
         }
-        // 组合字符跟着前一个字符的样式。
-        if width > 0 && style != pen {
+        if style != pen {
             out.push_str("\x1b[");
             out.push_str(&sgr_params(&style));
             out.push('m');

@@ -315,11 +315,16 @@ pub(super) fn draw_details(
         .map_or(0, |d| d.as_secs() as i64);
     let time_style = (size, p.text_muted, false, None);
     let time_text = (commit.local.as_str(), AUTHOR_BLOCK + 2, 0);
-    let end = selectable(app, frame, runs, (x, row), time_text, time_style, area);
+    let mut end = selectable(app, frame, runs, (x, row), time_text, time_style, area);
     // 「今天」「昨天」「N 分钟前」比日期多给出信息时才写；只有日期就不重复。
     if is_relative_time(commit, now) {
         let relative = display_time(commit, now);
-        ui_text_small(frame, app, end + 8.0, row, &relative, p.text_dim, area);
+        end = ui_text_small(frame, app, end + 8.0, row, &relative, p.text_dim, area);
+    }
+    // 上面是作者时间，提交者时间与它不同（拣选、变基或修改过的提交）时另外注明。
+    if let Some(time) = &commit.committed_local {
+        let committed = t!("git-log-details-committed", time = time.as_str());
+        ui_text_small(frame, app, end + 8.0, row, &committed, p.text_dim, area);
     }
     y += 22.0;
 

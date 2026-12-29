@@ -5,9 +5,10 @@
 //! 应用包带上它们（见 `dmg.rs`）。
 //!
 //! Linux 的目标静态链接 musl，不依赖远端的系统库；没有 C 代码，用 Rust 自带的链接器即可在任何
-//! 系统上构建。macOS 的两个目标要 Apple 的 SDK 才能链接，只能在 macOS 上构建；Windows 的两个
-//! 目标要 MSVC 的链接器，只能在 Windows 上构建；其他系统上跳过。发布时由 macOS 和 Windows 的
-//! 构建机分别产出。
+//! 系统上构建。macOS 的两个目标要 Apple 的 SDK 才能链接，在 macOS 上可直接构建，在 Linux 等
+//! 系统上配置好对应的交叉链接器（`CARGO_TARGET_*_APPLE_DARWIN_LINKER`）时也可构建；Windows
+//! 的两个目标要 MSVC 的链接器，只能在 Windows 上构建；不满足条件的目标会跳过。发布时由 Linux
+//! 和 Windows 的构建机分别产出。
 
 use std::path::PathBuf;
 use std::process::Command;
@@ -56,6 +57,11 @@ fn linker_env(target: &str) -> String {
     )
 }
 
+/// 返回当前主机是否已配置 `target` 的交叉链接器（如通过 `macos-cross-action` 导出的变量）。
+fn has_cross_linker(target: &str) -> bool {
+    std::env::var_os(linker_env(target)).is_some_and(|value| !value.is_empty())
+}
+
 /// 返回是否要构建这个目标：`only` 为空时全部构建，否则只构建目标或文件名中含有其中一项的（如
 /// `cargo xtask server darwin`），不分大小写。
 fn wanted(target: &str, name: &str, only: &[String]) -> bool {
@@ -82,8 +88,11 @@ pub fn build(only: &[String]) -> Result<PathBuf, String> {
         if !wanted(target, name, only) {
             continue;
         }
-        if needs_macos(target) && !cfg!(target_os = "macos") {
-            println!("跳过 {name}：链接 Mach-O 需要 Apple 的 SDK，只能在 macOS 上构建");
+        if needs_macos(target) && !cfg!(target_os = "macos") && !has_cross_linker(target) {
+            println!(
+                "跳过 {name}：链接 Mach-O 需要 Apple 的 SDK（在 macOS 上构建，或配置 {}）",
+                linker_env(target)
+            );
             continue;
         }
         if needs_windows(target) && !cfg!(windows) {

@@ -246,8 +246,10 @@ fn renaming_a_repository_invalidates_stale_menu_caches_and_log_follow() {
         log_root: None,
         target: MenuTarget::BranchOps(0),
         entries: Vec::new(),
+        providers: None,
         branches: Vec::new(),
         stashes: Vec::new(),
+        tags: Vec::new(),
         recent: Vec::new(),
         popup: None,
     });
@@ -271,6 +273,103 @@ fn renaming_a_repository_invalidates_stale_menu_caches_and_log_follow() {
     // P2：在旧文件历史标签上触发 follow_log_root 不会重新激活已消失的仓库 A。
     app.follow_log_root();
     assert_ne!(app.git.root.as_ref(), Some(&repo_a));
+
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn multi_repo_push_only_pushes_checked_repositories() {
+    use crate::app::git::form::FormKind;
+    use winc_layout::DialogPart;
+
+    let dir = search_folder("git-multi-repo-push");
+    let remotes = dir.join("_remotes");
+    std::fs::create_dir_all(&remotes).unwrap();
+
+    let git_out = |path: &Path, args: &[&str]| {
+        String::from_utf8(
+            std::process::Command::new("git")
+                .arg("-C")
+                .arg(path)
+                .args(args)
+                .output()
+                .unwrap()
+                .stdout,
+        )
+        .unwrap()
+        .trim()
+        .to_owned()
+    };
+    let setup = |name: &str| -> Option<(PathBuf, PathBuf, String)> {
+        let repo = repo_at(&dir.join(name))?;
+        let bare = remotes.join(format!("{name}.git"));
+        git_in(&remotes, &["init", "--bare", bare.to_str().unwrap()]);
+        git_in(&repo, &["remote", "add", "origin", bare.to_str().unwrap()]);
+        let branch = git_out(&repo, &["branch", "--show-current"]);
+        git_in(&repo, &["push", "-u", "origin", &branch]);
+        Some((repo, bare, format!("refs/heads/{branch}")))
+    };
+
+    let Some((frontend, frontend_bare, frontend_ref)) = setup("frontend") else {
+        return;
+    };
+    let Some((backend, backend_bare, backend_ref)) = setup("backend") else {
+        return;
+    };
+
+    for (repo, file, msg) in [
+        (&frontend, "ui.txt", "feat: web dashboard"),
+        (&backend, "api.txt", "feat: add user api"),
+    ] {
+        std::fs::write(repo.join(file), "v1\n").unwrap();
+        git_in(repo, &["add", file]);
+        git_in(repo, &["commit", "-m", msg]);
+    }
+    let backend_remote_before = git_out(&backend_bare, &["rev-parse", &backend_ref]);
+
+    let Some(mut app) = open_shallow(&dir) else {
+        return;
+    };
+    settle(&mut app, |app| {
+        app.git.repositories.contains(&frontend)
+            && app.git.repositories.contains(&backend)
+            && app.git.status.is_some()
+    });
+    app.git_set_root(Some(frontend.clone()));
+    settle(&mut app, |app| {
+        app.git.status.is_some() && !app.git.branches.is_empty() && !app.git.remotes.is_empty()
+    });
+
+    // 打开推送对话框，取消勾选 backend，仅推送 frontend；未勾选的仓库绝不能被误推。
+    app.push_to();
+    settle(&mut app, |app| app.overlays.form_dialog.is_some());
+    let backend_idx = {
+        let FormKind::Transfer(form) = &app.overlays.form_dialog.as_ref().unwrap().kind else {
+            panic!("expected transfer form");
+        };
+        form.repos.iter().position(|r| r.name == "backend").unwrap()
+    };
+    let layout = app.dialog_layout();
+    let row = layout
+        .options
+        .iter()
+        .find(|(p, _)| *p == DialogPart::PushRepo(backend_idx))
+        .unwrap()
+        .1;
+    app.click_form_dialog(row.x + 8.0, row.y + row.h / 2.0);
+    app.submit_form_dialog();
+    settle(&mut app, |app| {
+        app.overlays.form_dialog.is_none() && app.git.branch.running.is_none()
+    });
+
+    assert_eq!(
+        git_out(&frontend, &["rev-parse", "HEAD"]),
+        git_out(&frontend_bare, &["rev-parse", &frontend_ref])
+    );
+    assert_eq!(
+        git_out(&backend_bare, &["rev-parse", &backend_ref]),
+        backend_remote_before
+    );
 
     std::fs::remove_dir_all(&dir).unwrap();
 }

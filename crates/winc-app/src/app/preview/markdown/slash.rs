@@ -305,12 +305,15 @@ impl App {
 
     /// 执行命令 `command`：先删去已输入的 `/命令名`（从字符位置 `start` 到光标）。
     pub(super) fn run_slash(&mut self, command: Slash, start: usize) {
-        let Some(doc) = self.editor.active_mut() else {
+        let Some(doc) = self.editor.active() else {
             return;
         };
         let caret = doc.selection.head;
-        doc.selection = winc_core::Selection::new(start, caret);
-        self.run(winc_editor::Command::Insert(String::new()));
+        self.run_in_range(
+            winc_core::Selection::new(start, caret),
+            winc_editor::Command::Insert(String::new()),
+            |_| {},
+        );
         let Some((line, _, _)) = self.selected_lines() else {
             return;
         };

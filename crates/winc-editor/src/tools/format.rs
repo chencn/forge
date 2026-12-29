@@ -10,6 +10,7 @@ mod fragment;
 mod install;
 pub mod json;
 mod large;
+mod passed;
 mod place;
 mod required;
 mod temp;
@@ -22,7 +23,7 @@ pub use install::{
 };
 pub use place::ToolPlace;
 pub use required::ProgramDirs;
-pub use tools::{Auto, PRESETS, Preset, Survey, presets, presets_for};
+pub use tools::{Auto, PRESETS, Preset, Survey, has_signs, presets, presets_for};
 pub(crate) use tools::{find_in_bins, find_in_project};
 
 /// 把可以任选其一的工具名写成一句话中的并列项：最后两个之间写「或」，其余用顿号（英文逗号）。
@@ -38,6 +39,7 @@ pub fn tool_list(names: &[&str]) -> String {
 
 use std::borrow::Cow;
 use std::ffi::OsString;
+use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::{Arc, Mutex, PoisonError};
@@ -46,7 +48,8 @@ use std::time::Duration;
 use ropey::Rope;
 use winc_config::Json;
 use winc_core::diff;
-use winc_core::{Change, EditKind, LineEnding, Selection, Transaction, indent};
+use winc_core::text::keeps_words;
+use winc_core::{Change, EditKind, LineEnding, Lines, Selection, Transaction, indent};
 use winc_i18n::t;
 use winc_syntax::Language;
 
@@ -56,6 +59,7 @@ use crate::tools::shell::process::{self, MAX_OUTPUT, RunError};
 use crate::tools::shell::{Shell, is_executable};
 use crate::{Document, display_name};
 use fragment::Fragment;
+use passed::{Snapshot, is_passed_file, passes_file};
 use tools::Detected;
 
 /// `ESLint` 的这个参数使它输出 JSON 报告而不是修好的全文。
@@ -219,7 +223,7 @@ pub struct Plan {
 impl Plan {
     /// 为格式化 `file` 创建计划：使用 `configured`（设置里写的命令），没有写则自动选择工具。
     ///
-    /// `root` 是打开的目录，命令中的相对路径从该目录起算。
+    /// `root` 是打开的目录，命令中的相对路径从该目录起算，`{winc-dir}` 替换为存放 winc 的目录。
     /// 逐级检查项目中的文件，应在后台线程调用。
     ///
     /// # Errors
@@ -290,10 +294,13 @@ impl Plan {
         let dir = file.parent().unwrap_or(Path::new("/"));
         let home = command_home(command, file);
         let mut args = command::split(command, home.as_deref()).map_err(FormatError::Failed)?;
+        let place = ToolPlace::of(file);
+        if !plugin {
+            command::expand_winc_dir(&mut args, &place)?;
+        }
         let Some(name) = args.first_mut().filter(|name| !name.is_empty()) else {
             return Err(FormatError::Failed(t!("format-command-empty").to_owned()));
         };
-        let place = ToolPlace::of(file);
         let exact_program = plugin && place.windows_programs();
         if exact_program {
             *name = winc_config::plugin::windows_program(name).into_owned();
@@ -339,6 +346,11 @@ impl Plan {
     /// （见 [`Formatter::resolve`]）。
     pub fn is_guess(&self) -> bool {
         !self.guesses.is_empty()
+    }
+
+    /// 是否因项目中有使用该工具的迹象而自动选中。
+    pub fn has_sign(&self) -> bool {
+        matches!(self.auto, Some((_, Some(_))))
     }
 
     /// 返回自动选择需要按 `PATH` 查找的候选程序。
@@ -474,7 +486,7 @@ impl Plan {
     /// 是否 `command` 把 `{file}` 当成要处理的文件交给了工具（`gofmt {file}`），而不是某个
     /// 选项的值（`--stdin-filepath {file}`）。
     ///
-    /// 是则工具会读取磁盘上的文件，而不是编辑器里的内容。
+    /// 是则工具从文件读取内容：本机的文件交给它临时副本，远端的文件读到的是磁盘上的内容。
     pub fn reads_file_from_disk(command: &str) -> bool {
         passes_file(&command::split(command, None).unwrap_or_default())
     }
@@ -588,25 +600,19 @@ enum Origin<'a> {
 }
 
 /// 返回展开命令 `command` 中开头的 `~/` 所用的主目录：文件 `file` 在远端主机上时是那台主机上
-/// 用户的主目录（那台主机上的写法），否则是本机的 `HOME`。
+/// 用户的主目录（那台主机上的写法），否则是本机用户的主目录。
 ///
 /// 远端的主目录只在命令中有 `~` 时查询，第一次要等远端应答。不允许等待的线程上、Windows 主机
 /// 上或问不出来时返回 `None`，`~` 原样保留。
 fn command_home(command: &str, file: &Path) -> Option<PathBuf> {
     if !winc_backend::is_remote(file) {
-        return std::env::var_os("HOME").map(PathBuf::from);
+        return (std::env::var_os("HOME").map(PathBuf::from)).or_else(std::env::home_dir);
     }
     if !command.contains('~') || !winc_backend::remote::may_block() {
         return None;
     }
     let home = winc_backend::locate(&crate::remote_env::home_dir(file)?)?;
     String::from_utf8(home.path).ok().map(PathBuf::from)
-}
-
-/// 拆分后的命令 `args` 是否把 `{file}` 当成要处理的文件，见 [`Plan::reads_file_from_disk`]。
-fn passes_file(args: &[String]) -> bool {
-    args.windows(2)
-        .any(|pair| pair[1] == command::FILE && !pair[0].starts_with('-'))
 }
 
 /// 拆分后的命令 `args` 是否用了 `{temp-file}`：工具改写临时文件，结果从中读回。
@@ -632,6 +638,8 @@ pub struct FormatRange {
     start_offset: usize,
     /// 区段终点的偏移（UTF-16 码元，从 0 起，不含该位置）。
     end_offset: usize,
+    /// 区段在文本中的字符偏移。
+    chars: Range<usize>,
 }
 
 impl FormatRange {
@@ -647,25 +655,34 @@ impl FormatRange {
         if to > from && end > start && to == text.line_to_char(end) {
             end -= 1;
         }
-        let last = text.line(end);
-        let last_len = last.chars().filter(|c| !matches!(c, '\n' | '\r')).count();
-        // 送给工具的内容统一为 LF，因此每个 `\r\n` 少算一个字符。
-        let utf16 = |pos: usize| {
-            let before = text.slice(..pos);
-            let crlf = before
-                .chars()
-                .zip(before.chars().skip(1))
-                .filter(|&(a, b)| a == '\r' && b == '\n')
-                .count();
-            before.chars().map(char::len_utf16).sum::<usize>() - crlf
-        };
+        // 送给工具的内容统一为 LF。Rope 的块边界不会拆开 CRLF，逐块扣除多计的码元。
+        let mut start_offset = text.char_to_utf16_cu(from);
+        let mut end_offset = text.char_to_utf16_cu(to);
+        let first = text.char_to_byte(from);
+        let mut byte = 0;
+        for chunk in text.slice(..to).chunks() {
+            let bytes = chunk.as_bytes();
+            for i in memchr::memchr_iter(b'\r', bytes) {
+                if bytes.get(i + 1) == Some(&b'\n') {
+                    start_offset -= usize::from(byte + i + 1 < first);
+                    end_offset -= 1;
+                }
+            }
+            byte += bytes.len();
+        }
         FormatRange {
             start_line: start + 1,
             end_line: end + 1,
-            end_column: last_len + 1,
-            start_offset: utf16(from),
-            end_offset: utf16(to),
+            end_column: text.line_len(end) + 1,
+            start_offset,
+            end_offset,
+            chars: from..to,
         }
+    }
+
+    /// 返回区段在创建时的文本中的字符偏移。
+    pub fn chars(&self) -> Range<usize> {
+        self.chars.clone()
     }
 
     fn expand(&self, arg: &str) -> String {
@@ -723,6 +740,17 @@ pub struct Formatted {
     pub tool: String,
 }
 
+impl Formatted {
+    /// 工具 `tool` 没有改动任何内容时的结果。
+    fn unchanged(tool: String) -> Formatted {
+        Formatted {
+            changes: Vec::new(),
+            lines: 0,
+            tool,
+        }
+    }
+}
+
 /// 运行格式化工具所用的环境（用户 shell 的 [`Shell`]，加上 macOS 上 xcrun 的查询结果），
 /// 各线程共用同一个实例；克隆得到的是同一个实例。
 #[derive(Debug, Clone)]
@@ -732,7 +760,7 @@ pub struct Formatter(Arc<Shared>);
 struct Shared {
     /// 用户 shell 的环境：在 `PATH` 里找工具、运行工具都用它。
     shell: Shell,
-    /// 已通过 xcrun 查询过的程序及其结果，每个程序只查询一次。
+    /// 已通过 xcrun 查询过的程序及其最近一次的结果，查到路径后不再查询。
     xcrun: Mutex<Vec<(String, Option<PathBuf>)>>,
     /// 本轮在 WSL 发行版和远端主机上查找程序的结果，见 [`place`]。
     places: Mutex<place::Probes>,
@@ -772,16 +800,19 @@ impl Formatter {
 
     /// 在后台获取环境并更新 `PATH` 的清单，完成后调用 `done`。
     ///
-    /// 环境已取到时重新列出清单，反映期间安装或卸载的工具。同时通过 xcrun 查询需要查询才能
+    /// 环境已取到时重新列出清单，反映期间安装或卸载的工具。Windows 上安装程序会改动系统记录的
+    /// `PATH`，取环境也不运行 shell，因此连同环境一起重新读取。同时通过 xcrun 查询需要查询才能
     /// 确定是否安装的工具，使设置页能显示 C 和 Swift 所用的工具。
     pub fn prepare(&self, done: impl FnOnce() + Send + 'static) {
         let formatter = self.clone();
         crate::background::spawn(move || {
             // 第一次取到环境时已列出清单，不必再列一次。
-            if formatter.is_ready() {
-                formatter.0.shell.list();
-            } else {
+            if !formatter.is_ready() {
                 formatter.0.shell.resolve();
+            } else if cfg!(windows) {
+                formatter.0.shell.refresh();
+            } else {
+                formatter.0.shell.list();
             }
             for name in ["clang-format", "swift-format"] {
                 if tools::needs_xcrun(name) && formatter.in_path(name).is_none() {
@@ -844,7 +875,7 @@ impl Formatter {
             return None;
         };
         ToolPlace::of(&plan.file)
-            .locate_path(&plan.file, path)
+            .locate_path(path)
             .map(|path| path.is_some())
     }
 
@@ -852,9 +883,7 @@ impl Formatter {
     fn locate_for(&self, plan: &Plan) -> Option<Option<PathBuf>> {
         let place = ToolPlace::of(&plan.file);
         match &plan.program {
-            Program::Project { path, .. } | Program::Path(path) => {
-                place.locate_path(&plan.file, path)
-            }
+            Program::Project { path, .. } | Program::Path(path) => place.locate_path(path),
             Program::Search(name) if plan.exact_program => match place {
                 ToolPlace::Local => Some(self.0.shell.find_exact(name)),
                 ToolPlace::Remote(target) => crate::remote_env::find_programs_mode(
@@ -863,7 +892,6 @@ impl Formatter {
                     true,
                 )?
                 .pop(),
-                ToolPlace::Wsl(_) => self.find_for(&place, name),
             },
             Program::Search(name) => self.find_for(&place, name),
         }
@@ -884,11 +912,12 @@ impl Formatter {
     }
 
     fn xcrun(&self, name: &str) -> Option<PathBuf> {
-        if let Some(path) = self.xcrun_asked(name) {
-            return path;
+        if let Some(Some(path)) = self.xcrun_asked(name) {
+            return Some(path);
         }
         let path = tools::find_with_xcrun(name);
         let mut asked = self.0.xcrun.lock().unwrap_or_else(PoisonError::into_inner);
+        asked.retain(|(known, _)| known != name);
         asked.push((name.to_owned(), path.clone()));
         path
     }
@@ -917,15 +946,15 @@ impl Formatter {
             })
     }
 
-    /// 展开命令参数并构造本机/WSL/远端可执行命令。
+    /// 展开命令参数并构造本机/远端可执行命令。
     fn build_command(
         &self,
         plan: &Plan,
         program: &Path,
         file: &Path,
         temp: Option<&Path>,
+        snapshot: Option<&Path>,
         range_args: &[String],
-        place: Option<&crate::wsl::Location>,
     ) -> (std::process::Command, Vec<OsString>) {
         let remote = winc_backend::is_remote(&plan.file);
         let dir = plan.file.parent().unwrap_or(Path::new("/"));
@@ -935,35 +964,28 @@ impl Formatter {
             .any(|arg| arg.contains(command::RUST_EDITION))
             .then(|| tools::rust_edition(dir))
             .flatten();
-        let args: Vec<_> = plan.args[1..]
-            .iter()
-            .chain(range_args)
-            .map(|arg| command::expand(arg, file, temp, edition.as_deref()))
+        let args: Vec<_> = (plan.args.iter().enumerate().skip(1))
+            .map(|(at, arg)| match snapshot {
+                Some(snapshot) if is_passed_file(&plan.args, at) => (snapshot, arg),
+                _ => (file, arg),
+            })
+            .chain(range_args.iter().map(|arg| (file, arg)))
+            .map(|(file, arg)| command::expand(arg, file, temp, edition.as_deref()))
             .collect();
         let cwd = dir
             .ancestors()
             .find(|d| winc_backend::fs::is_dir(d))
             .unwrap_or(Path::new("/"));
 
-        let mut command = match place.zip(crate::wsl::locate_here(cwd)) {
-            Some((place, cwd)) => {
-                let mut command = self.0.shell.command(Path::new("wsl.exe"));
-                let path = crate::wsl::login_path(&place.distro);
-                crate::wsl::enter_login(&mut command, &place.distro, &cwd.path, path.as_deref());
-                command.env("WSLENV", crate::wsl::FORMAT_ENV).arg(program);
-                command
-            }
-            None if remote => {
-                let mut command = std::process::Command::new(program);
-                command.current_dir(cwd);
-                command.envs(crate::remote_env::tool_env(cwd, true));
-                command
-            }
-            None => {
-                let mut command = self.0.shell.command(program);
-                command.current_dir(cwd);
-                command
-            }
+        let mut command = if remote {
+            let mut command = std::process::Command::new(program);
+            command.current_dir(cwd);
+            command.envs(crate::remote_env::tool_env(cwd));
+            command
+        } else {
+            let mut command = self.0.shell.command(program);
+            command.current_dir(cwd);
+            command
         };
         command
             .args(&args)
@@ -990,18 +1012,17 @@ impl Formatter {
         };
         let program = self.locate_program(plan, &tool)?;
 
-        // 发行版内的工具只接受发行版内的路径，远端主机上的工具只接受那台主机上的路径。
+        // 远端主机上的工具只接受那台主机上的路径。
         let remote = winc_backend::is_remote(&plan.file);
-        let place = crate::wsl::locate_here(&plan.file);
-        let file = match &place {
-            Some(place) => PathBuf::from(&place.path),
-            None if remote => PathBuf::from(winc_backend::native_lossy(&plan.file).into_owned()),
-            None => plan.file.clone(),
+        let file = if remote {
+            PathBuf::from(winc_backend::host_text(&plan.file))
+        } else {
+            plan.file.clone()
         };
         // 工具收到的内容统一为 LF，使只用 CR 换行的旧文件不会被当作一整行；输出再转换回文件
         // 原有的换行符。`old` 留着和输出比较；送去格式化的输入直接移交给写标准输入的线程。
         let old = job.text.to_string();
-        let unified = unify_newlines(&old, "\n");
+        let unified = crate::normalize_newlines(&old, "\n");
         let range = plan.range.as_ref().filter(|_| plan.fragment);
         let fragment = range.map(|range| Fragment::cut(&unified, range));
         // 只交出所选内容时留着全文，输出放回原处时要用。
@@ -1013,7 +1034,7 @@ impl Formatter {
         // 用临时文件的命令把内容交给文件而不是标准输入，结果也从文件读回；只有本机的文件能这样
         // 处理。
         let temp = if uses_temp_file(&plan.args) {
-            if remote || place.is_some() {
+            if remote {
                 let message = t!("format-temp-file-local-only", tool = tool.as_str());
                 return Err(FormatError::Failed(message));
             }
@@ -1022,18 +1043,17 @@ impl Formatter {
         } else {
             None
         };
-        // 读磁盘文件的命令可能直接改写那个文件，并只在标准输出里打印提示。运行前记下文件内容，
-        // 运行后比较。
-        let on_disk = (passes_file(&plan.args) && !remote && place.is_none())
-            .then(|| winc_backend::fs::read(&plan.file).ok())
-            .flatten();
+        let snapshot = match &temp {
+            Some(_) => None,
+            None => Snapshot::create(plan, &input)?,
+        };
         let (mut command, args) = self.build_command(
             plan,
             &program,
             &file,
             temp.as_ref().map(temp::TempFile::path),
+            snapshot.as_ref().map(Snapshot::path),
             &range_args,
-            place.as_ref(),
         );
 
         let input = if temp.is_some() {
@@ -1044,17 +1064,14 @@ impl Formatter {
         let output = process::run(&mut command, input, job.timeout, cancel)
             .map_err(|e| map_run_error(e, &tool, job.timeout))?;
 
-        if on_disk.is_some_and(|before| winc_backend::fs::read(&plan.file).ok() != Some(before)) {
-            return Err(FormatError::Failed(t!(
-                "format-tool-edited-file",
-                tool = tool.as_str()
-            )));
-        }
-
-        let stderr = if place.is_none() && !winc_backend::is_remote(&plan.file) {
+        let stderr = if !winc_backend::is_remote(&plan.file) {
             winc_backend::local::decode_console_output(&output.stderr)
         } else {
             String::from_utf8_lossy(&output.stderr)
+        };
+        let stderr = match &snapshot {
+            Some(snapshot) => snapshot.restore_name(stderr, &plan.file),
+            None => stderr,
         };
         let name = display_name(&plan.file);
         let transcript = || build_transcript(&tool, &args, &name, output.status, &stderr);
@@ -1072,12 +1089,19 @@ impl Formatter {
                 transcript(),
             ));
         }
-        // 用临时文件的命令在标准输出里只打印处理情况，结果在临时文件里。
+        // 用临时文件或改写了副本的命令在标准输出里只打印处理情况，结果在文件里。
+        let rewritten = (snapshot.as_ref().map(Snapshot::rewritten).transpose()?).flatten();
+        let printed = temp.is_none() && rewritten.is_none() && passes_file(&plan.args);
         let stdout = match &temp {
             Some(temp) => temp.read().map_err(|e| temp_file_failed(&e))?,
-            None => output.stdout,
+            None => rewritten.unwrap_or(output.stdout),
         };
-        if stdout.is_empty() && !old.is_empty() {
+        let empty = stdout.is_empty() || stdout == winc_search::text::UTF8_BOM;
+        // 副本没有被改写、也没有输出：原地改写的工具没有需要改动的地方。
+        if empty && printed && snapshot.is_some() {
+            return Ok(Formatted::unchanged(tool));
+        }
+        if empty && !old.is_empty() {
             let message = t!("format-no-output", tool = tool.as_str());
             return Err(if stderr.trim().is_empty() {
                 FormatError::Failed(message)
@@ -1094,15 +1118,25 @@ impl Formatter {
         };
 
         let formatted = if eslint {
-            eslint_output(&formatted, &unify_newlines(&old, "\n"), &tool)?
+            eslint_output(&formatted, &crate::normalize_newlines(&old, "\n"), &tool)?
         } else {
             formatted
         };
         let formatted = formatted.strip_prefix('\u{feff}').unwrap_or(&formatted);
+        if printed && !keeps_words(&old, formatted) {
+            // 有副本时原文件没有变化；远端的命令直接处理原文件，是否改写过无从得知。
+            return match snapshot {
+                Some(_) => Ok(Formatted::unchanged(tool)),
+                None => Err(FormatError::Failed(t!(
+                    "format-output-unrelated",
+                    tool = tool.as_str()
+                ))),
+            };
+        }
         let joined =
             (fragment.zip(whole)).map(|(fragment, whole)| fragment.join(&whole, formatted));
         let formatted = joined.as_deref().unwrap_or(formatted);
-        let new = unify_newlines(formatted, job.line_ending.as_str());
+        let new = crate::normalize_newlines(formatted, job.line_ending.as_str());
         let changes = diff::line_changes(&old, &new);
         let lines = changes
             .iter()
@@ -1236,19 +1270,6 @@ fn eslint_output(json: &str, input: &str, tool: &str) -> Result<String, FormatEr
         return Err(FormatError::Failed(message));
     }
     Ok(input.to_owned())
-}
-
-/// 把 `\r\n`、`\r`、`\n` 都换成 `ending`。
-fn unify_newlines<'a>(text: &'a str, ending: &str) -> Cow<'a, str> {
-    if !text.contains('\r') && ending == "\n" {
-        return Cow::Borrowed(text);
-    }
-    let unified = text.replace("\r\n", "\n").replace('\r', "\n");
-    Cow::Owned(if ending == "\n" {
-        unified
-    } else {
-        unified.replace('\n', ending)
-    })
 }
 
 fn line_count(text: &str) -> usize {
@@ -1415,7 +1436,6 @@ impl Document {
     /// `top` 是窗口第一行的行首位置（字符偏移），与选区一起换算，返回换算后的位置。
     ///
     /// 内容与送去格式化时不一样（期间又被修改，或从磁盘重新加载过）时不做任何改动，返回 `None`。
-    /// 不能用撤销记录的版本号判断：重新加载会清空撤销记录，版本号可能回到原来的值。
     pub fn apply_formatted(
         &mut self,
         sent: &Rope,

@@ -10,6 +10,7 @@ use super::*;
 
 mod diagnostics;
 mod interactive;
+mod plugin;
 mod remote;
 mod rename;
 mod snippet;
@@ -66,6 +67,9 @@ while IFS=' ' read -r header length && IFS= read -r blank; do
             [ "$fail" = nosync ] && sync='"textDocumentSync":{"openClose":true,"change":0,"save":true}'
             edits='"documentFormattingProvider":true,"documentRangeFormattingProvider":true,"renameProvider":{"prepareProvider":true}'
             fix='"codeActionProvider":{"resolveProvider":true},"executeCommandProvider":{"commands":["sample.fix"]}'
+            case "$uri" in
+                *lsp-fixall*) fix='"codeActionProvider":{"resolveProvider":true,"codeActionKinds":["quickfix","source.fixAll.fake"]},"executeCommandProvider":{"commands":["sample.fix"]}' ;;
+            esac
             cards='"hoverProvider":true,"documentHighlightProvider":true,"completionProvider":{"resolveProvider":true,"triggerCharacters":["."]},"signatureHelpProvider":{"triggerCharacters":["(",","]}'
             symbols='"workspaceSymbolProvider":true,"documentSymbolProvider":true,"semanticTokensProvider":{"legend":{"tokenTypes":["parameter","function"],"tokenModifiers":[]},"full":{"delta":true},"range":true}'
             inlays=''
@@ -152,12 +156,32 @@ while IFS=' ' read -r header length && IFS= read -r blank; do
             reply "{\"changes\":{\"$uri\":$edit,\"$other\":$edit}}"
             ;;
         *'"method":"textDocument/codeAction"'*)
+            case "$body" in
+                *'"only":["source.fixAll"]'*)
+                    unrelated="{\"title\":\"Unrelated\",\"edit\":{\"changes\":{\"$uri\":[{\"range\":{\"start\":{\"line\":1,\"character\":4},\"end\":{\"line\":1,\"character\":11}},\"newText\":\"dbg\"}]}}}"
+                    reply "[$unrelated,{\"title\":\"Fix all issues\",\"kind\":\"source.fixAll.fake\",\"edit\":null,\"data\":2}]"
+                    continue
+                    ;;
+            esac
             organize='{"title":"Organize declarations","kind":"source.organizeImports","command":{"command":"sample.fix","title":"Organize declarations"}}'
             extract='{"title":"Extract into function","kind":"refactor.extract","disabled":{"reason":"Select a complete expression"}}'
             replace='{"title":"Replace name with a preferred form","kind":"quickfix","isPreferred":true,"data":1}'
             reply "[$organize,$extract,$replace]"
             ;;
         *'"method":"codeAction/resolve"'*)
+            case "$body" in
+                *'"data":2'*)
+                    case "$uri" in
+                        *disabled.rs*)
+                            reply "{\"title\":\"Fix all issues\",\"kind\":\"source.fixAll.fake\",\"disabled\":{\"reason\":\"No applicable fixes\"},\"edit\":{\"changes\":{\"$uri\":[{\"range\":{\"start\":{\"line\":1,\"character\":4},\"end\":{\"line\":1,\"character\":11}},\"newText\":\"eprint\"}]}}}"
+                            ;;
+                        *)
+                            reply "{\"title\":\"Fix all issues\",\"kind\":\"source.fixAll.fake\",\"edit\":{\"changes\":{\"$uri\":[{\"range\":{\"start\":{\"line\":1,\"character\":4},\"end\":{\"line\":1,\"character\":11}},\"newText\":\"eprint\"}]}}}"
+                            ;;
+                    esac
+                    continue
+                    ;;
+            esac
             reply '{"title":"Replace name with a preferred form","command":{"command":"sample.fix","title":"Replace name with a preferred form"}}'
             ;;
         *'"method":"workspace/executeCommand"'*)

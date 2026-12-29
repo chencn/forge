@@ -6,7 +6,7 @@
 //! 记录其使用的条目（[`Memo::take_touched`]），修改前的旧结果由 [`Memo::sweep`] 清理。
 
 use std::collections::hash_map::DefaultHasher;
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::hash::{Hash, Hasher};
 use std::sync::Arc;
 
@@ -15,11 +15,14 @@ use winc_preview::markdown::Inline;
 
 use super::{Cx, Flow, Item, Para, Span};
 
-/// 清理前允许保留的旧条目数（条）。
-///
-/// 缓存条目超过当前排版使用的条目数加上该值时清理。每条平均约 0.6 KB（观测值），旧条目
-/// 最多占用约 0.6 MB。
+/// 允许保留的旧条目数。
 const SLACK: usize = 1024;
+/// 排版缓存的总字节上限。
+const BUDGET: usize = 32 << 20;
+/// 单条排版结果的字节上限。
+const PIECE_LIMIT: usize = 512 << 10;
+/// 测量结果及散列表的预留字节。
+const MEASURE_BYTES: usize = 64;
 
 /// 跨次排版留着的排版缓存，见模块说明。
 #[derive(Default)]
@@ -32,11 +35,71 @@ pub struct Memo {
     pub(crate) lines: HashMap<u64, Arc<Piece>>,
     /// 量出的（最长词宽，整段宽，最宽的不可拆分单元宽），都是逻辑像素。
     pub(crate) measures: HashMap<u64, (f32, f32, f32)>,
+    /// 段落和代码行的缓存占用。
+    bytes: usize,
+    /// 按插入顺序记录缓存项 `(0=flow, 1=line, 2=measure, key)`，用于超预算时增量淘汰。
+    order: VecDeque<(u8, u64)>,
     /// 上次调用 [`Memo::take_touched`] 之后读取或写入的条目。
     touched: Vec<u64>,
+    /// 当前排版中图片的逻辑边长上限。
+    pub(crate) image_edge: Option<u16>,
 }
 
 impl Memo {
+    fn reserve(&mut self, bytes: usize) -> bool {
+        if bytes > PIECE_LIMIT {
+            return false;
+        }
+        while self.bytes + self.measures.len() * MEASURE_BYTES + bytes > BUDGET {
+            let Some((kind, key)) = self.order.pop_front() else {
+                self.flows.clear();
+                self.lines.clear();
+                self.measures.clear();
+                self.bytes = 0;
+                break;
+            };
+            match kind {
+                0 => {
+                    if let Some(old) = self.flows.remove(&key) {
+                        self.bytes -= old.bytes();
+                    }
+                }
+                1 => {
+                    if let Some(old) = self.lines.remove(&key) {
+                        self.bytes -= old.bytes();
+                    }
+                }
+                _ => {
+                    self.measures.remove(&key);
+                }
+            }
+        }
+        true
+    }
+
+    /// 缓存一个段落或代码行，超过单条上限时只用于本次排版。
+    pub(crate) fn remember(&mut self, key: u64, piece: &Arc<Piece>, line: bool) {
+        let bytes = piece.bytes();
+        if self.reserve(bytes) {
+            let map = if line {
+                &mut self.lines
+            } else {
+                &mut self.flows
+            };
+            if let Some(old) = map.insert(key, Arc::clone(piece)) {
+                self.bytes -= old.bytes();
+            } else {
+                self.order.push_back((u8::from(line), key));
+            }
+            self.bytes += bytes;
+        }
+    }
+
+    /// 限制图片的逻辑边长，在准备本次排版之后设置。
+    pub fn limit_image_edge(&mut self, edge: u16) {
+        self.image_edge = Some(edge.max(1));
+    }
+
     /// 返回三项缓存的条目总数。
     pub fn len(&self) -> usize {
         self.flows.len() + self.lines.len() + self.measures.len()
@@ -90,6 +153,13 @@ impl Memo {
         self.flows.retain(|k, _| live.contains(k));
         self.lines.retain(|k, _| live.contains(k));
         self.measures.retain(|k, _| live.contains(k));
+        self.order.retain(|(_, k)| live.contains(k));
+        self.bytes = self
+            .flows
+            .values()
+            .chain(self.lines.values())
+            .map(|p| p.bytes())
+            .sum();
         self.flows.shrink_to_fit();
         self.lines.shrink_to_fit();
         self.measures.shrink_to_fit();
@@ -107,6 +177,46 @@ pub struct Piece {
     pub(crate) first_baseline: Option<f32>,
     /// 排这段时它在原文中的位置（相对顶层块）；移动到其他位置时，文字的原文位置按差值平移。
     pub(crate) source: u32,
+}
+
+impl Piece {
+    /// 共享的段落文字与块文字分别计量，其他共享数据按每次引用计量。
+    fn bytes(&self) -> usize {
+        size_of::<Self>()
+            + 80
+            + 2 * self.text.capacity()
+            + self.items.capacity() * (size_of::<Item>() + 64)
+            + self
+                .items
+                .iter()
+                .map(|item| match item {
+                    Item::Text { text, span, .. } => {
+                        text.len()
+                            + span.as_ref().map_or(0, |s| {
+                                size_of_val(s.advances.as_ref())
+                                    + s.jumps.as_deref().map_or(0, size_of_val)
+                            })
+                    }
+                    Item::Link {
+                        url, text, title, ..
+                    } => {
+                        url.len()
+                            + text.as_deref().map_or(0, str::len)
+                            + title.as_deref().map_or(0, str::len)
+                    }
+                    Item::Image { path, title, .. } => {
+                        path.capacity() + title.as_deref().map_or(0, str::len)
+                    }
+                    Item::Code { text, .. } => text.len(),
+                    Item::Table { cols, rows, .. } => {
+                        size_of_val(cols.as_ref()) + size_of_val(rows.as_ref())
+                    }
+                    Item::Path { strokes, .. } => size_of_val(strokes.as_ref()),
+                    Item::Polygon { points, .. } => size_of_val(points.as_ref()),
+                    _ => 0,
+                })
+                .sum::<usize>()
+    }
 }
 
 /// 用 `f` 写入的内容算出一个哈希值。
@@ -182,11 +292,13 @@ impl Item {
                 title: title.clone(),
             },
             Item::Link {
+                occurrence,
                 rect: r,
                 url,
                 text,
                 title,
             } => Item::Link {
+                occurrence: *occurrence,
                 rect: rect(r),
                 url: Arc::clone(url),
                 text: text.clone(),
@@ -301,14 +413,18 @@ impl Cx<'_, '_> {
     ) {
         let dc = self.chars;
         let ds = i64::from(source) - i64::from(piece.source);
+        let base = out.len();
         out.extend(piece.items.iter().map(|item| {
             let mut item = item.moved(x, y, dc);
             let shifted = |s: u32| u32::try_from(i64::from(s) + ds).unwrap_or(0);
             match &mut item {
+                Item::Link { occurrence, .. } => *occurrence += base,
                 Item::Text {
                     span: Some(span), ..
                 } if ds != 0 => span.source = span.source.map(shifted),
-                Item::Image { at: Some(at), .. } if ds != 0 => at.1 = shifted(at.1),
+                Item::Image { at: Some(at), .. } | Item::Spot { at, .. } if ds != 0 => {
+                    at.1 = shifted(at.1);
+                }
                 _ => {}
             }
             item
@@ -346,7 +462,7 @@ impl Cx<'_, '_> {
                     self.isolated(|cx, out| cx.flow_at(inline, 0.0, 0.0, width, para, out));
                 piece.source = source;
                 let piece = Arc::new(piece);
-                self.memo.flows.insert(key, Arc::clone(&piece));
+                self.memo.remember(key, &piece, false);
                 piece
             }
         };
@@ -371,7 +487,9 @@ impl Cx<'_, '_> {
             return hit;
         }
         let measured = self.measure_raw(inline, para);
-        self.memo.measures.insert(key, measured);
+        if self.memo.reserve(MEASURE_BYTES) && self.memo.measures.insert(key, measured).is_none() {
+            self.memo.order.push_back((2, key));
+        }
         measured
     }
 }

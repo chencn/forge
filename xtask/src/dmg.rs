@@ -67,7 +67,7 @@ pub fn app(target: Option<&str>, prebuilt: bool) -> Result<(PathBuf, String), St
     std::fs::copy(built.join("forge"), contents.join("MacOS/forge")).map_err(io)?;
     std::fs::copy(built.join("winc-pty"), &helper).map_err(io)?;
     // 主程序不链接 Sparkle，运行时从 `Contents/Frameworks` 加载；没有更新配置时也带着。
-    sparkle::embed(&contents)?;
+    sparkle::embed(&contents, &app_arch(&app)?)?;
     let updates = sparkle::UpdateConfig::load();
     // 图标必须在签名之前放进去：签名会封存 Resources 里的全部文件。
     let icon = contents.join("Resources").join(format!("{ICON_NAME}.icns"));
@@ -966,6 +966,8 @@ const TEXT_EXTENSIONS: &[&str] = &[
     "py",
     "pyi",
     "pyx",
+    "qml",
+    "qmltypes",
     "r",
     "rake",
     "rb",
@@ -1120,7 +1122,8 @@ fn document_types() -> String {
         document_type("Document", "Viewer", "Alternate", types, &documents),
         document_type("Document", "Editor", "Alternate", types, &["public.data"]),
         document_type("Folder", "Editor", "Alternate", types, &["public.folder"]),
-        document_type("Forge Project", "Editor", "Owner", types, &[PROJECT_TYPE]).icon(PROJECT_ICON),
+        document_type("Forge Project", "Editor", "Owner", types, &[PROJECT_TYPE])
+            .icon(PROJECT_ICON),
     ]
     .iter()
     .map(DocumentType::plist)

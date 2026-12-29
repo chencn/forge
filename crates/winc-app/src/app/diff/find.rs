@@ -7,9 +7,9 @@ use crate::app::scroll::set_scroll_line;
 
 impl App {
     /// 是否可以在当前标签中替换：右侧没有对应工作区文件的差异（例如从 Git 日志打开的提交）、
-    /// 「未提交的更改」和只读的表格预览不能替换。
+    /// 「未提交的更改」、只读的表格预览和插件页面不能替换。
     pub(crate) fn can_replace(&self) -> bool {
-        if self.table_find_subject() {
+        if self.table_find_subject() || self.searches_page() {
             return false;
         }
         let snapshot = (self.editor.active())
@@ -22,7 +22,7 @@ impl App {
                 )
                 .is_none()
             });
-        !snapshot && !self.combined_active()
+        !snapshot && !self.combined_active() && !self.preview_has_focus()
     }
 
     /// 当前标签是否为可编辑的差异：替换在右侧对应的工作区文件中进行（见
@@ -105,8 +105,15 @@ impl App {
         let text = &view.side(side).text;
         let (line, col) = text.pos_to_line_col(start);
         let last_line = text.line_of(end.saturating_sub(1).max(start));
-        let share = self.diff.split_share;
-        let parts = diff_parts(self.layout.editor, view, self.metrics.cell, share);
+        let layout = DiffLayout::for_view(
+            self.metrics.cell,
+            self.diff.split_share,
+            self.config.line_numbers != Some(false),
+            view,
+            self.git.status.as_ref(),
+            self.git.commit.staging(),
+        );
+        let parts = diff_parts(self.layout.editor, view, layout);
         let pane = parts.panes[side].text;
         let at = |col| {
             self.metrics
@@ -135,7 +142,7 @@ impl App {
         view.reveal_line(side, line);
         view.reveal_line(side, last_line);
         let row = view.row_of_col(side, line, col) as f64;
-        let (row, top) = if view.is_unified() {
+        let (row, top) = if view.shares_scroll() {
             (view.pos_of(side, row), doc.scroll_line)
         } else {
             (row, view.side_scroll(side, doc.scroll_line, visible))
@@ -143,7 +150,7 @@ impl App {
         let wrapping = view.is_wrapping();
         if row < top + covered.max(sticky) || row + 1.0 > top + visible {
             let top = (row - visible / 2.0).max(0.0);
-            let row = if view.is_unified() {
+            let row = if view.shares_scroll() {
                 top
             } else {
                 view.pos_of_top(side, top, visible)

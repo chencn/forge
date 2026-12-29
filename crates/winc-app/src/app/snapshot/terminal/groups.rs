@@ -35,7 +35,11 @@ fn a_shell_exiting_in_another_group_closes_it_there() {
     let (mut app, dir, _log) = grouped("terminal-groups-exit");
     move_to_group(&mut app);
     app.focus_terminal_group(0);
-    app.terminal_message(FromHelper::Exited { tab: 2, code: 0 });
+    app.terminal_message(FromHelper::Exited {
+        tab: 2,
+        code: 0,
+        signal: None,
+    });
     assert_eq!(tab_ids(&app), [vec![1]]);
     assert_eq!(app.terminal.tab().map(|t| t.id), Some(1));
     assert!(app.terminal.primary.open);
@@ -48,15 +52,72 @@ fn a_shell_exiting_in_another_group_closes_it_there() {
 fn typed_shell_closes_on_nonzero_exit_while_untyped_crash_stays_open() {
     let (mut app, dir, _log) = grouped("terminal-nonzero-exit");
     app.terminal.tabs[1].typed = true;
-    app.terminal_message(FromHelper::Exited { tab: 2, code: 1 });
+    app.terminal_message(FromHelper::Exited {
+        tab: 2,
+        code: 1,
+        signal: None,
+    });
     assert_eq!(tab_ids(&app), [vec![1]]);
 
     app.terminal.tabs[0].typed = false;
-    app.terminal_message(FromHelper::Exited { tab: 1, code: 1 });
+    app.terminal_message(FromHelper::Exited {
+        tab: 1,
+        code: 1,
+        signal: None,
+    });
     assert_eq!(tab_ids(&app), [vec![1]]);
     assert_eq!(
         app.terminal.tabs[0].ended,
         Some(crate::app::terminal::TabEnd::Exited(1))
     );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn wheel_speed_checks_hovered_terminal_and_exited_alt_screen() {
+    use winc_pty::protocol::Modes;
+    use winit::event::MouseScrollDelta;
+
+    let (mut app, dir, _log) = grouped("terminal-wheel-speed-groups");
+    app.config.mouse_wheel_scroll_sensitivity = Some(2.5);
+    move_to_group(&mut app);
+    app.focus_terminal_group(0);
+
+    // 另一分组（未聚焦）处于备用屏，当前聚焦分组处于普通屏。
+    app.terminal.groups[1].tabs[0].modes = Modes(Modes::ALT_SCREEN);
+    let cards = app.terminal_group_cards();
+    let normal_body = (cards[0].x + 20.0, cards[0].bottom() - 20.0);
+    let alt_body = (cards[1].x + 20.0, cards[1].bottom() - 20.0);
+    let alt_header = (cards[1].x + 20.0, cards[1].y + 8.0);
+    let delta = MouseScrollDelta::LineDelta(0.0, -1.0);
+
+    // 悬停普通终端内容区：应用 2.5 倍速。
+    app.pointer.mouse = normal_body;
+    let (_, normal_dy) = app.wheel_distance(delta, false);
+    // 悬停另一分组的备用屏内容区：读目标分组而非当前分组，保持 1.0 倍速。
+    app.pointer.mouse = alt_body;
+    let (_, alt_dy) = app.wheel_distance(delta, false);
+    assert!(
+        (normal_dy / alt_dy - 2.5).abs() < 1e-3,
+        "{normal_dy} vs {alt_dy}"
+    );
+
+    // 悬停备用屏终端的标签栏（TerminalStrip）：不是终端内容区，仍应用 2.5 倍速。
+    app.pointer.mouse = alt_header;
+    let (_, header_dy) = app.wheel_distance(delta, false);
+    assert!(
+        (header_dy - normal_dy).abs() < 1e-3,
+        "{header_dy} vs {normal_dy}"
+    );
+
+    // 备用屏进程退出后：恢复 2.5 倍速。
+    app.terminal.groups[1].tabs[0].ended = Some(crate::app::terminal::TabEnd::Exited(0));
+    app.pointer.mouse = alt_body;
+    let (_, ended_dy) = app.wheel_distance(delta, false);
+    assert!(
+        (ended_dy - normal_dy).abs() < 1e-3,
+        "{ended_dy} vs {normal_dy}"
+    );
+
     let _ = std::fs::remove_dir_all(&dir);
 }

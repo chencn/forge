@@ -7,7 +7,7 @@ use super::*;
 /// 判定为拖动的鼠标移动距离（逻辑像素），与文件树 `TreeDrag` 一致。
 const COMMIT_DRAG_THRESHOLD: f32 = 4.0;
 
-/// 变更列表中正在拖动的文件（仅勾选式且存在自定义列表时启用）。
+/// 提交视图中正在拖动的文件。
 #[derive(Debug, Clone)]
 pub(crate) struct CommitDrag {
     /// 拖动的文件列表（按在多选的文件上时为整个选区，否则仅该文件）。
@@ -20,8 +20,13 @@ pub(crate) struct CommitDrag {
     pub active: bool,
     /// 当前悬停的目标分组（`Changes` 或 `Custom(id)`）；放回原组或不在有效组上时为 `None`。
     pub target: Option<CommitGroup>,
-    /// 按在多选中的某一行上时暂缓缩窄选区：若松开前未超过拖动阈值，再按单击选中该文件。
-    pub deferred_click: Option<(PathBuf, Option<usize>)>,
+    /// 光标是否已离开窗口。离开期间松开时不放下，光标回到窗口后继续拖动。
+    outside: bool,
+    /// 未拖动时按原目标处理单击。刷新后下标可能指向别的文件，松开时核对路径。
+    source: CommitTarget,
+    path: PathBuf,
+    /// 只有当前仓库的勾选式列表允许在变更列表之间移动文件。
+    changelist_root: Option<PathBuf>,
 }
 
 /// 将绝对路径 `path` 转为相对仓库根目录 `root` 的路径。
@@ -80,8 +85,7 @@ impl CommitState {
     /// 返回文件 `path` 在仓库 `root` 中所属的自定义列表编号；归属默认列表时返回 `None`。
     pub(crate) fn file_changelist(&self, root: &Path, path: &Path) -> Option<u32> {
         let changelists = self.changelists.get(root)?;
-        let rel = relative_path(root, path);
-        changelists.owner(&rel)
+        changelists.owner(path.strip_prefix(root).unwrap_or(path))
     }
 
     /// 文件 `entry` 在仓库 `root` 下是否属于组 `group`。
@@ -125,6 +129,7 @@ impl CommitState {
 
     /// 从持久化数据恢复仓库 `root` 的勾选记录到当前 `picks`。
     pub(in crate::app::git) fn restore_picks_for(&mut self, root: &Path) {
+        self.restore_other_checks();
         if let Some(data) = self.changelists.get(root) {
             self.picks
                 .load_persisted(root, &data.unchecked, &data.checked_untracked);
@@ -133,11 +138,18 @@ impl CommitState {
         }
     }
 
-    /// 将仓库 `root` 中文件 `entry` 的勾选状态写入内存中的 `changelists` 映射。
-    pub(in crate::app::git) fn record_pick(&mut self, root: &Path, entry: &Entry, checked: bool) {
-        let rel = relative_path(root, &entry.path);
+    /// 将仓库 `root` 中 `entries` 各文件的勾选状态写入内存中的 `changelists` 映射。
+    pub(in crate::app::git) fn record_picks(
+        &mut self,
+        root: &Path,
+        entries: &[Entry],
+        checked: bool,
+    ) {
+        let files: Vec<(PathBuf, bool)> = (entries.iter())
+            .map(|e| (relative_path(root, &e.path), e.untracked()))
+            .collect();
         let data = self.changelists.entry(root.to_path_buf()).or_default();
-        data.set_checked(&rel, entry.untracked(), checked);
+        data.set_checked_all(&files, checked);
         if data.is_empty() {
             self.changelists.remove(root);
         }
@@ -212,17 +224,22 @@ impl CommitState {
 }
 
 impl App {
-    /// 启动时从 `self.state.changelists` 载入各仓库的自定义变更列表。
-    pub(in crate::app) fn load_changelists_from_state(&mut self) {
+    /// 新窗口读出状态之后，从 `self.state.changelists` 载入各仓库的自定义变更列表。
+    pub(crate) fn load_changelists_from_state(&mut self) {
+        self.sync_changelists();
+        if let Some(root) = self.git.root.clone() {
+            self.git.commit.restore_picks_for(&root);
+        }
+    }
+
+    /// 各仓库的变更列表换成 `self.state.changelists` 中的（其他窗口可能改过），当前的勾选不变。
+    pub(in crate::app) fn sync_changelists(&mut self) {
         self.git.commit.changelists = self
             .state
             .changelists
             .iter()
             .map(|(k, v)| (k.clone(), v.clone()))
             .collect();
-        if let Some(root) = self.git.root.clone() {
-            self.git.commit.restore_picks_for(&root);
-        }
         self.git.commit.layout += 1;
     }
 
@@ -244,6 +261,25 @@ impl App {
                 state.changelists.remove(&key);
             }
         });
+    }
+
+    /// 仓库 `root` 中的文件回滚成功：整个回滚到 `HEAD` 的 `whole` 移出变更列表，勾选回到默认。
+    /// 只放弃了勾上的改动的 `partial` 留下的都是勾掉的改动，取消勾选。
+    pub(super) fn forget_rolled_back(
+        &mut self,
+        root: &Path,
+        whole: &[PathBuf],
+        partial: &[PathBuf],
+    ) {
+        if self.git.commit.prune_changelist_paths(root, whole) {
+            self.persist_changelists(root);
+        }
+        if self.git.root.as_deref() == Some(root) {
+            self.git.commit.picks.forget(whole);
+            for path in partial {
+                self.git.commit.picks.set(path, false);
+            }
+        }
     }
 
     /// 打开新建变更列表的输入条；`move_paths` 非空时创建后立即将这些文件移入新列表。
@@ -397,26 +433,14 @@ impl App {
         paths: Vec<PathBuf>,
         target: Option<u32>,
     ) {
-        let conflicted = |path: &Path| -> bool {
-            if self.git.root.as_deref() == Some(root.as_path()) {
-                self.git
-                    .status
-                    .as_ref()
-                    .and_then(|s| s.entries.iter().find(|e| e.path == path))
-                    .is_some_and(Entry::conflicted)
-            } else {
-                self.git
-                    .summaries
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner)
-                    .get(&root)
-                    .and_then(|s| s.entries.iter().find(|e| e.path == path))
-                    .is_some_and(Entry::conflicted)
-            }
+        let conflicted = |status: &Status| -> HashSet<PathBuf> {
+            let entries = status.entries.iter().filter(|e| e.conflicted());
+            entries.map(|e| e.path.clone()).collect()
         };
+        let conflicted = self.status_in(&root, conflicted).unwrap_or_default();
         let rels: Vec<PathBuf> = paths
             .iter()
-            .filter(|p| !conflicted(p))
+            .filter(|p| !conflicted.contains(*p))
             .map(|p| relative_path(&root, p))
             .collect();
         if rels.is_empty() {
@@ -444,56 +468,60 @@ impl App {
         self.commit_dragging().and_then(|d| d.target)
     }
 
-    /// 按下改动列表中的第 `index` 个文件时准备拖动（仅勾选式且存在自定义列表时启用）。
-    /// 返回 `true` 表示按在了多选中的一行上并已暂缓单击缩窄选区。
-    pub(super) fn begin_commit_drag(&mut self, index: usize, row: Option<usize>) -> bool {
-        if self.git.commit.staging() {
+    fn commit_drag_file(&self, target: CommitTarget) -> Option<PathBuf> {
+        match target {
+            CommitTarget::File(i) if self.git.commit.hits_generation == self.git.generation => {
+                Some(self.commit_entry(i)?.path.clone())
+            }
+            CommitTarget::OtherFile(repo, i) | CommitTarget::OtherStagedFile(repo, i) => {
+                self.other_status(repo, |_, status| Some(status.entries.get(i)?.path.clone()))?
+            }
+            _ => None,
+        }
+    }
+
+    /// 松开时再处理单击，以免拖动打开差异预览或缩窄多选范围。
+    pub(in crate::app) fn begin_commit_drag(&mut self, source: CommitTarget) -> bool {
+        if self.command_held() || self.pointer.modifiers.shift_key() {
             return false;
         }
-        let Some(root) = self.git.root.as_deref() else {
+        let Some(path) = self.commit_drag_file(source) else {
             return false;
         };
-        if !self.git.commit.has_custom_changelists(root) {
-            return false;
-        }
-        let Some(entry) = self.commit_entry(index).cloned() else {
-            return false;
+        let changelist_root = match source {
+            CommitTarget::File(i)
+                if !self.git.commit.staging()
+                    && self.commit_entry(i).is_some_and(|e| !e.conflicted()) =>
+            {
+                self.git
+                    .root
+                    .as_ref()
+                    .filter(|root| self.git.commit.has_custom_changelists(root))
+                    .cloned()
+            }
+            _ => None,
         };
-        if entry.conflicted() {
+        if changelist_root.is_none() && self.terminal.tab_count() == 0 {
             return false;
         }
-        let multi = self.commit_multi_selected() && self.commit_is_selected(&entry.path);
-        let paths: Vec<PathBuf> = if multi {
+        let paths = if self.commit_is_selected(&path) && self.commit_multi_selected() {
             self.commit_selection()
         } else {
-            vec![entry.path.clone()]
+            vec![path.clone()]
         };
-        let status = self.git.status.as_ref();
-        let paths: Vec<PathBuf> = paths
-            .into_iter()
-            .filter(|p| {
-                status
-                    .and_then(|s| s.entries.iter().find(|e| e.path == *p))
-                    .is_some_and(|e| !e.conflicted())
-            })
-            .collect();
-        if paths.is_empty() {
-            return false;
-        }
-        let name = entry
-            .path
-            .file_name()
-            .map(|n| n.to_string_lossy().into_owned())
-            .unwrap_or_default();
+        let name = winc_editor::display_name(&path).into_owned();
         self.git.commit.drag = Some(CommitDrag {
             paths,
             name,
             origin: self.pointer.mouse,
             active: false,
             target: None,
-            deferred_click: multi.then_some((entry.path, row)),
+            outside: false,
+            source,
+            path,
+            changelist_root,
         });
-        multi
+        true
     }
 
     /// 鼠标移动时更新变更列表拖动状态与目标分组。
@@ -506,18 +534,33 @@ impl App {
                 return;
             }
             drag.active = true;
+            self.pointer.last_click = None;
+            self.git.preview_seq += 1;
         }
         let target = self.commit_drag_group_at(x, y);
         if let Some(drag) = self.git.commit.drag.as_mut() {
             drag.target = target;
+            drag.outside = false;
         }
         self.request_redraw();
+    }
+
+    /// 光标离开窗口时清除目标分组，保留拖动。
+    pub(in crate::app) fn leave_commit_drag(&mut self) {
+        if let Some(drag) = self.git.commit.drag.as_mut() {
+            drag.target = None;
+            drag.outside = true;
+            self.request_redraw();
+        }
     }
 
     /// 计算窗口坐标 `(x, y)` 处可投放的有效变更列表分组；所有被拖文件已在该组时返回 `None`。
     fn commit_drag_group_at(&self, x: f32, y: f32) -> Option<CommitGroup> {
         let root = self.git.root.as_deref()?;
         let drag = self.git.commit.drag.as_ref()?;
+        if drag.changelist_root.as_deref() != Some(root) {
+            return None;
+        }
         let hit = winc_layout::hit(&self.hits.commit, x, y)?;
         let group = match hit {
             CommitTarget::Group(g) | CommitTarget::GroupCheck(g) => Some(g),
@@ -556,8 +599,13 @@ impl App {
             return;
         };
         if drag.active {
-            if let Some(group) = drag.target
-                && let Some(root) = self.git.root.clone()
+            let (x, y) = self.pointer.mouse;
+            if drag.outside {
+                // 记录的光标位置仍在窗口内，不能作为落点。
+            } else if let Some(group) = self.terminal_drop_group(x, y) {
+                self.drop_paths_on_terminal(group, x, y, &drag.paths);
+            } else if let Some(group) = drag.target
+                && let Some(root) = drag.changelist_root
             {
                 let target = match group {
                     CommitGroup::Custom(id) => Some(id),
@@ -565,9 +613,8 @@ impl App {
                 };
                 self.move_paths_to_changelist(root, drag.paths, target);
             }
-        } else if let Some((path, row)) = drag.deferred_click {
-            self.set_commit_cursor(&path, row);
-            self.select_commit_file(path);
+        } else if self.commit_drag_file(drag.source).as_ref() == Some(&drag.path) {
+            self.press_commit(drag.source);
         }
         self.request_redraw();
     }
@@ -597,6 +644,7 @@ mod tests {
             unstaged,
             from: None,
             is_dir: false,
+            is_submodule: false,
         }
     }
 
@@ -640,7 +688,7 @@ mod tests {
             .unwrap()
             .move_files(&[PathBuf::from("src/local_config.rs")], Some(local_id));
         commit.set_checked(&cfg, false);
-        commit.record_pick(&root, &cfg, false);
+        commit.record_picks(&root, std::slice::from_ref(&cfg), false);
 
         // 冲突文件始终留在 Conflicts；各组勾选状态互不影响。
         assert!(commit.group_holds(Some(&root), CommitGroup::Conflicts, &conflict));

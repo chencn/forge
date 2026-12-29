@@ -69,6 +69,14 @@ pub fn windows_pdf_used() -> bool {
     }
 }
 
+/// 删除打开的文档写出的临时文件，在进程退出前调用，之后不再打开 PDF。
+///
+/// 只有调用 poppler-utils 的平台写临时文件，其他平台上不做任何事。
+pub fn remove_temporary_files() {
+    #[cfg(not(any(target_os = "macos", windows)))]
+    poppler::remove_temporary();
+}
+
 /// 读入整个 PDF 文件 `path`，供 [`Document::from_bytes`] 打开。应在后台线程调用。
 ///
 /// # Errors

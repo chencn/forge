@@ -5,19 +5,6 @@ use winc_backend::fs;
 use super::*;
 use winc_keymap::Action;
 
-const VERSION: &str = "1.0.0";
-
-fn enable(app: &mut App, ids: &[&str], catalog: Arc<PluginCatalog>) {
-    app.config.plugins_enabled = Some(true);
-    for id in ids {
-        app.config.plugins_active.insert((*id).to_owned(), true);
-        let development = catalog.development_folder(id);
-        let key = winc_config::ApprovalKey { id, development };
-        app.state.approve_plugin(key, VERSION, &[]);
-    }
-    app.receive_plugins(Some(catalog));
-}
-
 fn selection_ranges(app: &App) -> Vec<(usize, usize)> {
     app.editor
         .active()
@@ -89,7 +76,7 @@ fn plugin_snippets_reload_disable_escape_path_and_module_off() {
     assert!(!app.snippet_completion_available());
 
     // 开启模块并启用开发插件后，合法片段入索引，越界路径、缺失文件和错误正文记入问题列表。
-    enable(&mut app, &["acme.live"], initial);
+    enable_catalog(&mut app, &["acme.live"], initial);
     assert!(app.snippet_completions("rust", "old").next().is_some());
     assert!(app.snippet_completions("rust", "secret").next().is_none());
     assert!(app.snippet_completions("rust", "bad").next().is_none());
@@ -160,7 +147,7 @@ fn customize_snippet_appends_the_entry_and_keeps_existing_entries() {
     let mut app = app_with(&file, false);
     app.store.config_path = Some(dir.join("config/config.json"));
     let catalog = Arc::new(PluginCatalog::load(root, &[], || true));
-    enable(&mut app, &["acme.kit"], catalog);
+    enable_catalog(&mut app, &["acme.kit"], catalog);
     app.close_settings();
 
     // 片段选择器中按右键打开片段菜单，打开了目录时另有「自定义到项目」。
