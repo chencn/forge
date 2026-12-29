@@ -161,12 +161,12 @@ format-json-builtin = 內建 JSON
 
 format-install-title = 安裝格式化工具
 format-install-not-found-one = 未找到「{ $tool }」。
-format-install-not-found-many = 未找到格式化工具。安裝以下任一工具後，Winc 將使用第一個已安裝的工具：{ $tools }。
+format-install-not-found-many = 未找到格式化工具。安裝以下任一工具後，Forge 將使用第一個已安裝的工具：{ $tools }。
 format-install-quoted = 「{ $name }」
 format-install-list-separator = 、
 format-install-intro =
-    Winc 不內建格式化和修復工具，使用系統或專案中已安裝的工具。
-    安裝後重試，無需重啟 Winc。
+    Forge 不內建格式化和修復工具，使用系統或專案中已安裝的工具。
+    安裝後重試，無需重啟 Forge。
 format-install-run-any = 在終端機中執行以下任一命令（需先安裝對應的包管理器）：
 format-install-run-here = 在終端機中執行（本機可用）：
 format-install-other = 其他方式：

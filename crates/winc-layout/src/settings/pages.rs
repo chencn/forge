@@ -668,9 +668,6 @@ impl SettingsPage {
                     vec![
                         S::ReleaseNotes,
                         S::Repository,
-                        S::Community,
-                        S::Discord,
-                        S::Sponsor,
                     ],
                 ),
             ],
@@ -919,7 +916,7 @@ impl Setting {
             S::Version | S::Updates | S::ReleaseNotes | S::Website | S::Repository => {
                 SettingsPage::About
             }
-            S::Community | S::Discord | S::Sponsor | S::License => SettingsPage::About,
+            S::License => SettingsPage::About,
             S::Keymap | S::KeyMatches | S::KeySearch => SettingsPage::Keys,
         }
     }

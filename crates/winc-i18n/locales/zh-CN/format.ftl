@@ -131,7 +131,7 @@ format-tool-turned-off = 已在设置中停用 { $language } 的{ $task ->
     }
 format-command-empty = 命令为空
 format-command-winc-dir-remote = { "{winc-dir}" } 仅适用于在本机运行的工具
-format-command-winc-dir-failed = 无法确定 Winc 所在的目录
+format-command-winc-dir-failed = 无法确定 Forge 所在的目录
 format-command-unclosed-single-quote = 命令中的单引号未闭合
 format-command-unclosed-double-quote = 命令中的双引号未闭合
 format-no-formatter-installed = 未安装 { $language } 格式化工具（{ $names }）
@@ -167,12 +167,12 @@ format-json-builtin = 内置 JSON
 
 format-install-title = 安装格式化工具
 format-install-not-found-one = 未找到「{ $tool }」。
-format-install-not-found-many = 未找到格式化工具。安装以下任一工具后，Winc 将使用第一个已安装的工具：{ $tools }。
+format-install-not-found-many = 未找到格式化工具。安装以下任一工具后，Forge 将使用第一个已安装的工具：{ $tools }。
 format-install-quoted = 「{ $name }」
 format-install-list-separator = 、
 format-install-intro =
-    Winc 不内置格式化和修复工具，使用系统或项目中已安装的工具。
-    安装后重试，无需重启 Winc。
+    Forge 不内置格式化和修复工具，使用系统或项目中已安装的工具。
+    安装后重试，无需重启 Forge。
 format-install-run-any = 在终端中运行以下任一命令（需先安装对应的包管理器）：
 format-install-run-here = 在终端中运行（本机可用）：
 format-install-other = 其他方式：

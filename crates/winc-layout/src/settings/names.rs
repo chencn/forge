@@ -218,7 +218,7 @@ impl Setting {
             // 各键的归属合在 `vim.handleKeys` 一项中，逐键改写和恢复默认。
             S::VimKey(_) => return None,
             S::AddFixLanguage | S::Version | S::Updates | S::ReleaseNotes => return None,
-            S::Website | S::Repository | S::Community | S::Discord | S::Sponsor | S::License => {
+            S::Website | S::Repository | S::License => {
                 return None;
             }
             S::KeySearch => return None,
@@ -390,9 +390,6 @@ impl Setting {
             Setting::Version => t!("settings-version"),
             Setting::Website => t!("settings-website"),
             Setting::Repository => "GitHub",
-            Setting::Community => "Telegram",
-            Setting::Discord => "Discord",
-            Setting::Sponsor => t!("settings-sponsor"),
             Setting::License => t!("settings-license"),
             Setting::Updates => t!("settings-updates"),
             Setting::ReleaseNotes => t!("settings-release-notes"),

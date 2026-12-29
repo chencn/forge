@@ -299,12 +299,6 @@ pub enum Setting {
     Website,
     /// 「关于」页的源代码仓库（GitHub）链接。
     Repository,
-    /// 「关于」页的社区群组（Telegram）链接。
-    Community,
-    /// 「关于」页的 Discord 邀请链接。
-    Discord,
-    /// 「关于」页的赞助页链接。
-    Sponsor,
     /// 「关于」页的开源许可：许可证名称，链接到许可证全文。
     /// forge 仓库尚无 `LICENSE` 文件，关于页暂不列出此行。
     License,

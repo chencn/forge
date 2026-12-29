@@ -72,17 +72,17 @@ common-dialog-creating = 正在建立…
 
 ## 移到「應用程式」資料夾
 
-app-move-title = 要將 Winc 移到「應用程式」資料夾嗎？
-app-move-detail = Winc 目前在「{ $folder }」中直接執行，無法自動更新。移到「應用程式」資料夾後，原件將移到垃圾桶，系統中只保留這一份 Winc。
-app-move-detail-image = Winc 目前從磁碟映像執行，無法自動更新。移到「應用程式」資料夾後，磁碟映像將被推出，系統中只保留這一份 Winc。
+app-move-title = 要將 Forge 移到「應用程式」資料夾嗎？
+app-move-detail = Forge 目前在「{ $folder }」中直接執行，無法自動更新。移到「應用程式」資料夾後，原件將移到垃圾桶，系統中只保留這一份 Forge。
+app-move-detail-image = Forge 目前從磁碟映像執行，無法自動更新。移到「應用程式」資料夾後，磁碟映像將被推出，系統中只保留這一份 Forge。
 app-move-button = 移到「應用程式」資料夾
 app-move-stay = 不移動
 app-move-failed = 無法移到「應用程式」資料夾：{ $error }
-app-move-target-running = 「應用程式」資料夾中的 Winc 正在執行，請先將其結束
+app-move-target-running = 「應用程式」資料夾中的 Forge 正在執行，請先將其結束
 app-move-trash-failed = 無法將「{ $path }」移到垃圾桶
 app-move-copy-failed = 複製失敗（{ $status }）
-app-move-relaunch-failed = 無法重新啟動 Winc：{ $error }
-app-move-unknown-location = 無法確定 Winc 的位置
+app-move-relaunch-failed = 無法重新啟動 Forge：{ $error }
+app-move-unknown-location = 無法確定 Forge 的位置
 close-confirm-quit = 要結束嗎？
 close-confirm-window = 要關閉此視窗嗎？
 net-proxy = 連不上代理伺服器

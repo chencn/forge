@@ -356,9 +356,6 @@ impl Setting {
             Setting::ReleaseNotes
             | Setting::Website
             | Setting::Repository
-            | Setting::Community
-            | Setting::Discord
-            | Setting::Sponsor
             | Setting::License => SettingControl::Link,
             Setting::Updates
             | Setting::KeyMatches

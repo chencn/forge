@@ -394,7 +394,7 @@ cmd-show-preview-only = 仅显示预览
 cmd-preview-with = 选择预览方式…
 cmd-preview-reveal = 在预览中显示
 cmd-preview-source = 转到源代码
-cmd-preview-builtin = Winc 内置预览
+cmd-preview-builtin = Forge 内置预览
 
 ## 执行命令时的提示
 
@@ -425,7 +425,7 @@ cmd-cli-usage =
       winc plugin check [目录]
                             检查插件目录（默认为当前目录）并列出问题
       winc plugin pack [目录] [-o 文件.zip]
-                            检查插件目录并打包为 Winc 可以安装的压缩包（默认为「标识-版本.zip」）
+                            检查插件目录并打包为 Forge 可以安装的压缩包（默认为「标识-版本.zip」）
       winc plugin import-vscode 扩展目录 [-o 目录]
                             将 VS Code 扩展的代码片段、语言和配色主题转换为新的插件目录（默认为「发布者.名称-winc」）
       -g, --goto 文件:行[:列]
@@ -436,7 +436,7 @@ cmd-cli-usage =
                             三路合并，在结果文件中解决冲突（例如 git mergetool：winc -w -m "$LOCAL" "$REMOTE" "$BASE" "$MERGED"）
       -a, --add             将目录添加到当前窗口的项目中（例如 winc -a .）
       -w, --wait            文件的标签页全部关闭后再退出（例如 git config core.editor "winc -w"）
-      -n, --new-instance    不复用正在运行的 Winc，启动新进程（例如在 Winc 的终端中运行开发版本）
+      -n, --new-instance    不复用正在运行的 Forge，启动新进程（例如在 Forge 的终端中运行开发版本）
       -h, --help            显示帮助
       -v, --version         显示版本号
 cmd-cli-unknown-option = 无法识别的选项「{ $flag }」
@@ -471,7 +471,7 @@ cmd-cli-plugin-summary = { $errors } 个错误，{ $warnings } 个警告
 cmd-cli-plugin-pack-stopped = 插件存在错误，未打包
 cmd-cli-plugin-pack-several = 此目录包含多个插件，请分别打包每个插件目录
 cmd-cli-plugin-checking = 检查 { $path }
-cmd-cli-plugin-entry-uncertain = main.command 中的选项使 Winc 无法确定脚本入口。如果插件需要「{ $file }」，请在 main.files 中列出该文件。
+cmd-cli-plugin-entry-uncertain = main.command 中的选项使 Forge 无法确定脚本入口。如果插件需要「{ $file }」，请在 main.files 中列出该文件。
 cmd-cli-plugin-entry-file = 「{ $file }」必须是插件目录内的普通文件。请在 main.command 中写明脚本路径，在 main.files 中列出依赖文件。
 cmd-cli-plugin-pack-unpackable = 无法打包「{ $file }」：以点号开头的文件、符号链接和插件目录之外的文件不会打包
 cmd-cli-plugin-pack-case = 「{ $file }」与「{ $other }」仅大小写不同，安装时会被拒绝
@@ -484,7 +484,7 @@ cmd-cli-plugin-packed = 已将 { $count } 个文件打包到 { $path }
 cmd-cli-plugin-new-needs-id = new 需要指定插件标识，例如 acme.tools
 cmd-cli-plugin-new-invalid-id = 插件标识「{ $id }」无效：只能使用小写字母、数字、「.」「-」和「_」，不能以「.」结尾，也不能以 con、aux、com1 等 Windows 设备名开头
 cmd-cli-plugin-new-extra-argument = 多余的参数「{ $arg }」，new 只接受一个插件标识
-cmd-cli-plugin-new-created = 已创建 { $path }。在 Winc 中选择「设置 → 插件 → 添加插件 → 加载开发插件」以加载它。
+cmd-cli-plugin-new-created = 已创建 { $path }。在 Forge 中选择「设置 → 插件 → 添加插件 → 加载开发插件」以加载它。
 cmd-cli-plugin-import-needs-folder = import-vscode 需要指定 VS Code 扩展目录
 cmd-cli-plugin-import-unreadable = 无法读取扩展目录「{ $path }」：{ $error }
 cmd-cli-plugin-import-no-manifest = package.json 不是 JSON 对象
@@ -492,10 +492,10 @@ cmd-cli-plugin-import-outside = 不是扩展目录中的文件
 cmd-cli-plugin-import-too-large = 超过 { $limit } MiB
 cmd-cli-plugin-import-occupied = 输出目录「{ $path }」不为空
 cmd-cli-plugin-import-file-skipped = 已跳过 { $file }：{ $error }
-cmd-cli-plugin-import-snippet-syntax = 已跳过 { $file } 中的代码片段「{ $name }」：使用了 Winc 不支持的片段语法
+cmd-cli-plugin-import-snippet-syntax = 已跳过 { $file } 中的代码片段「{ $name }」：使用了 Forge 不支持的片段语法
 cmd-cli-plugin-import-snippet-fields = 已跳过 { $file } 中的代码片段「{ $name }」：前缀或正文缺失或无效
 cmd-cli-plugin-import-language = 已跳过 { $file }：语言「{ $language }」既不是内置语言，也不是扩展定义的语言
-cmd-cli-plugin-import-extension = 已跳过语言「{ $language }」的扩展名「{ $extension }」：Winc 只匹配单段扩展名
+cmd-cli-plugin-import-extension = 已跳过语言「{ $language }」的扩展名「{ $extension }」：Forge 只匹配单段扩展名
 cmd-cli-plugin-import-not-converted = 未转换：{ $items }
 cmd-cli-plugin-import-converted = 已写入 { $path }：{ $snippets } 个代码片段、{ $languages } 个语言条目、{ $themes } 个主题
 

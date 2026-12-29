@@ -110,11 +110,11 @@ fn build_version_info(version: &str) -> Vec<u8> {
     }
 
     let strings = [
-        ("CompanyName", "DEEIX"),
+        ("CompanyName", "chencn"),
         ("FileDescription", "Forge"),
         ("FileVersion", version),
         ("InternalName", "winc"),
-        ("LegalCopyright", "DEEIX"),
+        ("LegalCopyright", "chencn"),
         ("OriginalFilename", "forge.exe"),
         ("ProductName", "Forge"),
         ("ProductVersion", version),

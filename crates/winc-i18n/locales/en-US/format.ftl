@@ -146,7 +146,7 @@ format-tool-turned-off = { $task ->
     } is disabled for { $language } in Settings
 format-command-empty = The command is empty
 format-command-winc-dir-remote = { "{winc-dir}" } is only available for tools that run on this computer
-format-command-winc-dir-failed = Couldn’t find the folder that contains Winc
+format-command-winc-dir-failed = Couldn’t find the folder that contains Forge
 format-command-unclosed-single-quote = Unclosed single quote in the command
 format-command-unclosed-double-quote = Unclosed double quote in the command
 format-no-formatter-installed = No { $language } formatter installed ({ $names })
@@ -185,13 +185,13 @@ format-json-builtin = built-in JSON
 
 format-install-title = Install Formatter
 format-install-not-found-one = “{ $tool }” wasn’t found.
-format-install-not-found-many = No formatter found. Install any of the following; Winc uses the first one installed: { $tools }.
+format-install-not-found-many = No formatter found. Install any of the following; Forge uses the first one installed: { $tools }.
 format-install-quoted = “{ $name }”
 format-install-list-separator = { ", " }
 format-install-intro =
-    Winc has no built-in formatters or fixers; it uses tools installed
+    Forge has no built-in formatters or fixers; it uses tools installed
     on your system or in the project. After installing, just try again;
-    there’s no need to restart Winc.
+    there’s no need to restart Forge.
 format-install-run-any = Run any of these commands in Terminal (install the package manager first):
 format-install-run-here = Run in Terminal (available on this computer):
 format-install-other = Other ways:

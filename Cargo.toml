@@ -7,7 +7,7 @@ default-members = ["crates/winc"]
 edition = "2024"
 rust-version = "1.91"
 publish = false
-license = "GPL-3.0-or-later"
+license = "LicenseRef-MITNC-1.0"
 repository = "https://github.com/chencn/forge"
 homepage = "https://github.com/chencn/forge"
 

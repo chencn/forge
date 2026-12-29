@@ -12,13 +12,13 @@ terminal-module-disabled = 終端機模組未啟用
 
 ## 終端機元件
 
-terminal-helper-missing = 未找到終端機元件，請重新安裝 Winc
+terminal-helper-missing = 未找到終端機元件，請重新安裝 Forge
 terminal-helper-start-failed = 無法啟動終端機元件：{ $error }
 terminal-start-not-found = 未找到程式「{ $program }」
 terminal-start-failed = 無法啟動「{ $program }」：{ $error }
 terminal-needs-conpty = 終端機需要 Windows 10 1809 或更高版本
 terminal-helper-exited = 終端機元件已結束
-terminal-helper-version-mismatch = 終端機元件的版本與 Winc 不一致，請重新安裝 Winc
+terminal-helper-version-mismatch = 終端機元件的版本與 Forge 不一致，請重新安裝 Forge
 terminal-process-exited = 處理程序已結束（結束代碼 { $code }）
 terminal-disconnected = 終端機連線已斷開
 terminal-preparing = 正在準備 { $host } 上的終端機…
@@ -64,7 +64,7 @@ terminal-find-no-results = 無結果
 
 terminal-quit-confirm-one = 要結束並終止「{ $name }」嗎？
 terminal-quit-confirm-many = 要結束並終止 { $count } 個正在執行的程式嗎？
-terminal-quit-confirm-detail = 終端機中仍有程式在執行，結束 Winc 將結束這些程式。
+terminal-quit-confirm-detail = 終端機中仍有程式在執行，結束 Forge 將結束這些程式。
 terminal-close-window-confirm-one = 要關閉視窗並結束「{ $name }」嗎？
 terminal-close-window-confirm-many = 要關閉視窗並結束 { $count } 個正在執行的程式嗎？
 terminal-close-window-confirm-detail = 此視窗的終端機中仍有程式在執行，關閉視窗將結束這些程式。
@@ -96,7 +96,7 @@ terminal-run-select = 選擇執行設定
 terminal-run-again = 重新執行
 terminal-run-confirm = 要執行「{ $name }」嗎？
 terminal-run-confirm-detail = 此命令來自專案的 .winc/run.json，將以目前使用者的許可權執行。請僅在信任此專案時執行。
-terminal-run-confirm-detected = 此命令由 Winc 根據專案檔案生成，將執行專案中的程式碼。請僅在信任此專案時執行。
+terminal-run-confirm-detected = 此命令由 Forge 根據專案檔案生成，將執行專案中的程式碼。請僅在信任此專案時執行。
 terminal-run-confirm-command = 命令：{ $command }
 terminal-run-confirm-cwd = 工作目錄：{ $cwd }
 terminal-run-confirm-env = 環境變數：{ $variable }
